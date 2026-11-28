@@ -234,3 +234,15 @@ excluded). Bounds moved: `tests/avoidance.rs` judges jostle pairs against 0.58 m
 `push_out_is_position_only_capped_and_spares_class0` checks class-0 exemption in the shell and
 sharing in the core; `tests/exclusivity.rs` 11v11 nearest-teammate < 4 m bound 6 % -> 6.5 % (5.9 % ->
 6.2 %).
+
+## Human-controlled player (regression fix after the round-5 merge)
+
+The contact contest above applied to the human-controlled player as it does to CPU bodies: the
+jostle lock glued the user's dribbler to a defender for up to a second with friction pulling him along
+the defender's line, mass-shared displacement shoved him off his path, and contact stumbles could put
+him in a 14-36 tick stagger. On the stick that read as "movement got worse". `Body::human` (set in
+`resolve_player_separation` for the controlled player of a non-CPU side) now exempts him: a jostle
+never opens for or against him, he is pinned while carrying (the FIFA 10/11 carrier immunity the sim
+had before round 5, so the defender takes the whole correction), and `can_stumble` is false for him.
+The hard core still keeps bodies apart, so interpenetration does not return. CPU-vs-CPU bodies keep
+the full contest, so the analytics above are unchanged for the baseline presets.

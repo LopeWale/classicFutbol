@@ -200,6 +200,11 @@ const DIVE_DOWN_Z_MM: i64 = 40;
 /// Round 5: depth thresholds (m) for the `collisions.depth.*` deep-overlap tick counters.
 const DEPTH_GT5_M: f64 = 0.05;
 const DEPTH_GT10_M: f64 = 0.10;
+/// Round-5 fix: a goal conceded within this many ticks of the keeper's own parry / tip is a rebound.
+const REBOUND_GOAL_TICKS: u32 = 120;
+/// Round-5 fix: a grounded keeper counts as "down with a live ball" while the ball is in open play,
+/// not in his hands, and within this distance of him.
+const LIVE_BALL_RANGE_MM: i64 = 4_000;
 
 /// Round 5: one goalkeeper dive being followed from its first Diving tick.
 #[derive(Clone, Copy)]
@@ -647,6 +652,10 @@ struct SideAcc {
     dive_frozen_ticks: u64,
     dive_in_goal: u64,
     dive_kickoff_reset: u64,
+    /// Round-5 fix: Diving / GettingUp ticks with a live ball within LIVE_BALL_RANGE_MM.
+    dive_live_ball_down_ticks: u64,
+    /// Round-5 fix: goals conceded within REBOUND_GOAL_TICKS of this side's own parry / tip.
+    rebound_goals: u64,
 }
 
 /// An active defensive-transition episode of the side that lost the ball.
@@ -713,9 +722,12 @@ fn close_dive_phase(a: &mut SideAcc, t: &mut DiveTrack, end: u32) {
 
 /// Round 5: advances the dive lifecycle of `side`'s slot `slot` by one sampled tick (every phase,
 /// not only open play: the point is to see the keeper during `MatchPhase::GoalScored`).
-fn dive_step(a: &mut SideAcc, slot: usize, p: &PlayerState, tick: u32, gs: bool) {
+fn dive_step(a: &mut SideAcc, slot: usize, p: &PlayerState, tick: u32, gs: bool, live_near: bool) {
     if a.dive_tracks.len() <= slot {
         a.dive_tracks.resize(slot + 1, None);
+    }
+    if live_near && p.action.is_dive_lifecycle() {
+        a.dive_live_ball_down_ticks += 1;
     }
     let diving = matches!(p.action, PlayerActionState::Diving { .. });
     let down = p.z <= Fp::from_milli(DIVE_DOWN_Z_MM);
@@ -885,6 +897,7 @@ pub fn analyze_seed(cfg: &AnalyzeConfig, seed: u64) -> Result<SeedReport, String
     // GK distance from own goal line per tick (index = tick), for "GK off line at the shot".
     let mut gk_line_hist: Vec<[f32; 2]> = vec![[0.0, 0.0]];
     let mut last_shot_tick: [Option<u32>; 2] = [None, None];
+    let mut last_parry_tick: [Option<u32>; 2] = [None, None];
     let mut prev_score = sim.state().score;
     let mut prev_gk_owner = [false, false];
     let mut open_ticks_total: u64 = 0;
@@ -950,7 +963,10 @@ pub fn analyze_seed(cfg: &AnalyzeConfig, seed: u64) -> Result<SeedReport, String
         for side in [TeamSide::Home, TeamSide::Away] {
             let s = side.index();
             for (slot, p) in st.players[s].iter().enumerate() {
-                dive_step(&mut acc[s], slot, p, st.tick, goal_scored);
+                let live_near = open
+                    && st.ball.owner.map(|(os, oi)| (os.index(), oi)) != Some((s, slot))
+                    && p.pos.dist(st.ball.pos.xy()).to_milli() <= LIVE_BALL_RANGE_MM;
+                dive_step(&mut acc[s], slot, p, st.tick, goal_scored, live_near);
             }
         }
 
@@ -973,8 +989,10 @@ pub fn analyze_seed(cfg: &AnalyzeConfig, seed: u64) -> Result<SeedReport, String
                         acc[s].gk_catches += 1;
                     } else if ev.detail.contains("tips") {
                         acc[s].gk_tips += 1;
+                        last_parry_tick[s] = Some(ev.tick);
                     } else {
                         acc[s].gk_parries += 1;
+                        last_parry_tick[s] = Some(ev.tick);
                     }
                 }
                 _ => {}
@@ -988,6 +1006,11 @@ pub fn analyze_seed(cfg: &AnalyzeConfig, seed: u64) -> Result<SeedReport, String
             for _ in 0..scored {
                 let conceding = side.opponent().index();
                 acc[conceding].goals_conceded += 1;
+                if last_parry_tick[conceding]
+                    .is_some_and(|t| st.tick.saturating_sub(t) <= REBOUND_GOAL_TICKS)
+                {
+                    acc[conceding].rebound_goals += 1;
+                }
                 let shot_tick = last_shot_tick[s]
                     .filter(|&t| st.tick.saturating_sub(t) <= GOAL_SHOT_LOOKBACK_TICKS);
                 match shot_tick {
@@ -2020,6 +2043,14 @@ pub fn analyze_seed(cfg: &AnalyzeConfig, seed: u64) -> Result<SeedReport, String
         m.insert("gk.dive.gt90_count".into(), a.dive_gt90 as f64);
         m.insert("gk.dive.frozen_ticks".into(), a.dive_frozen_ticks as f64);
         m.insert(
+            "gk.dive.live_ball_down_ticks".into(),
+            a.dive_live_ball_down_ticks as f64,
+        );
+        m.insert(
+            "gk.dive.live_ball_down_ticks_per_10min".into(),
+            per10(a.dive_live_ball_down_ticks),
+        );
+        m.insert(
             "gk.dive.frozen_ticks_per_10min".into(),
             per10(a.dive_frozen_ticks),
         );
@@ -2049,6 +2080,7 @@ pub fn analyze_seed(cfg: &AnalyzeConfig, seed: u64) -> Result<SeedReport, String
             a.gk_gathers.saturating_sub(a.gk_catches) as f64,
         );
         m.insert("gk.goals_conceded".into(), a.goals_conceded as f64);
+        m.insert("gk.rebound_goals_conceded".into(), a.rebound_goals as f64);
         m.insert(
             "gk.goals_conceded_gk_gt3m_off_line".into(),
             a.goals_conceded_gk_off_line as f64,
@@ -2636,6 +2668,8 @@ pub fn metric_definitions() -> BTreeMap<String, String> {
         ("gk.gathers", "Open-play ticks where ball.owner becomes (side, 0) after not being (side, 0) on the previous open-play tick (any GK gaining possession: catches, claims, picking up loose balls)."),
         ("gk.claims_non_save", "gk.gathers - gk.catches (possession gains that were not a shot catch: crosses, loose balls, back passes; approximate)."),
         ("gk.goals_conceded", "Opponent score increments (includes own goals)."),
+        ("gk.rebound_goals_conceded", "Round-5 fix. Goals conceded within 120 ticks (2 s) of this side's keeper's own parry or tip-over (MatchEventType::Save not classified as a catch): the rebound the keeper could not get up for."),
+        ("gk.dive.live_ball_down_ticks / live_ball_down_ticks_per_10min", "Round-5 fix. Ticks the keeper spends in Diving or GettingUp while the ball is in open play, not in his hands, and within 4 m of him: time he is out of action with a live ball next to him. Per match and per 10 open-play minutes."),
         ("gk.goals_conceded_gk_gt3m_off_line", "Conceded goals where the GK's distance from his own goal line at the tick of the scoring side's last Shot event (within 10 s before the goal) was > 3 m."),
         ("gk.goals_conceded_no_shot_found", "Conceded goals with no Shot event by the scoring side in the preceding 10 s (own goals, deflections); excluded from the line-distance check."),
         ("gk.line_dist_at_conceded_shot_mean_m", "Mean GK line distance at the attributed shot tick over conceded goals with a shot found."),

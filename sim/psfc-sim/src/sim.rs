@@ -3392,6 +3392,13 @@ impl MatchSimulation {
                             }
                         }
                         PlayerActionState::Diving { .. } | PlayerActionState::GettingUp { .. } => {
+                            // Round-5 fix: with a live ball next to him the grounded keeper
+                            // scrambles up instead of finishing the dead-ball get-up budget.
+                            let gk_owns = self.state.ball.owner.map(|(os, oi)| (os.index(), oi))
+                                == Some((s_idx, idx));
+                            let ball_live =
+                                matches!(self.state.phase, MatchPhase::OpenPlay) && !gk_owns;
+                            scramble_for_live_ball(p, self.state.ball.pos.xy(), ball_live);
                             step_dive_lifecycle(p);
                         }
                         PlayerActionState::Stumbled { ticks_left } => {
@@ -7067,6 +7074,15 @@ impl MatchSimulation {
         let mut bodies: Vec<crate::avoidance::Body> = Vec::with_capacity(stride * 2);
         let mut slots: Vec<Option<(usize, usize)>> = Vec::with_capacity(stride * 2);
         for s in 0..2 {
+            // Round-5 fix: the human-controlled player keeps the pre-round-5 feel on the stick. He is
+            // never locked into a jostle, never displaced while carrying (FIFA 10/11 carrier
+            // immunity) and never put into a contact stumble; CPU bodies keep the full contest.
+            let side_cpu = if s == 0 {
+                self.state.rules.home_controller.is_cpu()
+            } else {
+                self.state.rules.away_controller.is_cpu()
+            };
+            let human_idx = if side_cpu { usize::MAX } else { self.state.controlled_idx[s] };
             for i in 0..stride {
                 let Some(p) = self.state.players[s].get(i) else {
                     slots.push(None);
@@ -7097,18 +7113,21 @@ impl MatchSimulation {
                     balance: crate::ai::agility(&p.attributes).clamp(0, 99) as u8,
                     team: s as u8,
                     carrier: owns,
-                    // A keeper on the turf (diving or getting up) is never displaced by contact.
+                    // A keeper on the turf (diving or getting up) is never displaced by contact,
+                    // and neither is the human-controlled carrier.
                     pinned: matches!(
                         p.action,
                         PlayerActionState::Diving { .. } | PlayerActionState::GettingUp { .. }
-                    ),
+                    ) || (i == human_idx && owns),
                     can_stumble: open_play
                         && i != 0
+                        && i != human_idx
                         && !p.sent_off
                         && matches!(p.action, PlayerActionState::Normal),
                     stamina_permille: p.stamina_permille,
                     jostle_with: frame.jostle.get(s * stride + i).copied().flatten(),
                     jostle_ticks: p.jostle_ticks,
+                    human: i == human_idx,
                 });
             }
         }
@@ -7207,7 +7226,14 @@ impl MatchSimulation {
             } else if let Some((o, _, _)) = contact[k] {
                 let mutual = contact[o].is_some_and(|(c, _, _)| c == k);
                 let opp = bodies[o].team != bodies[k].team;
-                if open_play && opp && mutual && old_partner[o] == 0 && jostle_gate(k.min(o), k.max(o)) {
+                if open_play
+                    && opp
+                    && mutual
+                    && old_partner[o] == 0
+                    && !bodies[k].human
+                    && !bodies[o].human
+                    && jostle_gate(k.min(o), k.max(o))
+                {
                     ((o + 1) as u8, 0)
                 } else {
                     (0, 0)
@@ -8438,6 +8464,56 @@ fn aerial_teammate_airborne(team: &[PlayerState]) -> bool {
 /// exit depends on `z` reaching a threshold, and a dive never outlasts its total. The body takes
 /// off at the launch edge with the vertical speed whose flight lands on the ground-contact edge;
 /// entering `GettingUp` puts it on the turf (`z = 0`, `vz = 0`) whatever the flight did.
+/// Round-5 fix: the dead-ball get-up budget (`GETUP_TOTAL_TICKS`, from coaching practice after a
+/// save) only applies when the keeper has the ball or the ball is dead. With a live rebound next to
+/// him he scrambles instead: the slide is cut right after ground contact and the get-up is capped
+/// to 20 ticks (a third of a second, the keeper acting from his knees as FIFA keepers do), rather than
+/// lying through a full-extension recovery while an attacker walks the loose ball in.
+pub const SCRAMBLE_GETUP_TICKS: u8 = 20;
+const SCRAMBLE_SLIDE_TICKS: u8 = 2;
+/// Ball distance (mm) within which a loose ball counts as a live rebound for the scramble.
+pub const SCRAMBLE_BALL_RANGE_MM: i64 = 4_000;
+
+fn scramble_for_live_ball(p: &mut PlayerState, ball_xy: Vec2, ball_live: bool) {
+    if !ball_live || p.pos.dist(ball_xy) > Fp::from_milli(SCRAMBLE_BALL_RANGE_MM) {
+        return;
+    }
+    match p.action {
+        PlayerActionState::Diving {
+            ticks_left,
+            dir,
+            kind,
+            burst_mm_s,
+            takeoff_vz_mm_s,
+        } => {
+            let k = effective_dive_kind(kind) as usize;
+            let grounded = dive_elapsed_ticks(ticks_left, kind) >= crate::state::DIVE_GROUND_TICKS[k]
+                && p.z <= Fp::from_milli(80);
+            if grounded && ticks_left > SCRAMBLE_SLIDE_TICKS {
+                p.action = PlayerActionState::Diving {
+                    ticks_left: SCRAMBLE_SLIDE_TICKS,
+                    dir,
+                    kind,
+                    burst_mm_s,
+                    takeoff_vz_mm_s,
+                };
+            }
+        }
+        PlayerActionState::GettingUp {
+            ticks_left,
+            dir,
+            kind,
+        } if ticks_left > SCRAMBLE_GETUP_TICKS => {
+            p.action = PlayerActionState::GettingUp {
+                ticks_left: SCRAMBLE_GETUP_TICKS,
+                dir,
+                kind,
+            };
+        }
+        _ => {}
+    }
+}
+
 fn step_dive_lifecycle(p: &mut PlayerState) {
     match p.action {
         PlayerActionState::Diving {

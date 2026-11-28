@@ -51,6 +51,9 @@ not packed into any render word.
   parry (kind 4) on a late reaction `k` can be up to 12 (`DIVE_REFLEX_LATE_COMPRESS_MAX_TICKS`,
   the whole push-off). Renderer: start the clip at that progress, never assume the first frame is
   `ticks_left == total`.
+- Regression fix: with a live ball within 4 m a grounded keeper's `ticks_left` can jump down once
+  (Diving to 4 remaining, GettingUp capped at 36, `docs/goalkeeper-dive-lifecycle.md`, "Live-ball
+  scramble"); the renderer derives progress from the counter every frame, never from elapsed frames.
 - `ticks_left` decrements every tick (no clamp, including during `MatchPhase::GoalScored`). When it
   reaches 0 the keeper enters `GettingUp { ticks_left: GETUP_TOTAL_TICKS[kind], dir, kind }` with
   `z = 0, vz = 0`; when that reaches 0 → Normal. Neither exit depends on `z` or on the ball.

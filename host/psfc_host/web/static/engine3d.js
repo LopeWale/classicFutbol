@@ -6004,6 +6004,12 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
       topHand.copy(d > 0 ? actor.diveHoldR : actor.diveHoldL);
     } else if (dvPhase === 3) {
       const w = smoothstep(0, 0.35, dvU);
+      if (!isBallCarrier) {
+        // No ball in hand (parry, or a collapse past the ball): the top arm reaches toward the live
+        // ball instead of gathering nothing to the chest, so a loose rebound never looks caught.
+        const rx = _toBallBS.x * 0.55;
+        _auxVecB.set(rx, Math.max(floorY(rx) + 0.06, 0.12), Math.max(0.12, _toBallBS.z * 0.55));
+      }
       bottomHand.copy(d > 0 ? actor.diveHoldL : actor.diveHoldR).lerp(_auxVecA, w);
       topHand.copy(d > 0 ? actor.diveHoldR : actor.diveHoldL).lerp(_auxVecB, w);
     } else {
@@ -6028,7 +6034,7 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
         else usePalmL = true;
       }
     }
-    gkFingerCurl = dvPhase === 3 ? 0.4 : 0.14;
+    gkFingerCurl = dvPhase === 3 && isBallCarrier ? 0.4 : 0.14;
     armSmoothTime = 0.06;
   } else if (useLegacyDive || isGroundedSave) {
     // 3D Ball-Predictive Goalkeeper Dive Hand IK (`IMG_0364.jpeg` Čech & `IMG_0358.webp` Eduardo!)

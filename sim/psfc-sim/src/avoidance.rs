@@ -1049,6 +1049,9 @@ pub struct Body {
     pub jostle_with: Option<usize>,
     /// `PlayerState::jostle_ticks` of this body (open `< JOSTLE_MAX_TICKS`, then cooldown).
     pub jostle_ticks: u8,
+    /// The human-controlled player of a human side: never opens a jostle, never stumbles from
+    /// contact, and is pinned while carrying (round-5 fix, pre-round-5 feel on the stick).
+    pub human: bool,
 }
 
 impl Default for Body {
@@ -1069,6 +1072,7 @@ impl Default for Body {
             stamina_permille: 1_000,
             jostle_with: None,
             jostle_ticks: 0,
+            human: false,
         }
     }
 }

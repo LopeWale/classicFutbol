@@ -167,3 +167,21 @@ in the two 5v5 presets that got worse were not classified one by one; in the goa
 a rebound conceded while the keeper was still getting up (0.6-1.5 s on the turf where the old code
 stood him up 0.2 s after landing), which is the expected cost of a realistic get-up. The constructed 216-shot
 battery (first shot only) goes from 148 saves / 68 goals to 204 / 12.
+
+## Live-ball scramble (regression fix after the round-5 merge)
+
+The get-up budget above (`GETUP_TOTAL_TICKS`, from coaching practice after a save) applied to every
+dive, so after a parry the keeper lay on the turf for 1.4-2.3 s while the ball was loose next to
+him, and attackers walked rebounds in from a keeper who, in the renderer, looked as if he had the
+ball in his hands. A real keeper pops up for the second save. `scramble_for_live_ball` in `sim.rs`
+now runs before the lifecycle step on every tick: when the phase is `OpenPlay`, the ball is not in
+the keeper's hands and it is within `SCRAMBLE_BALL_RANGE_MM = 4 m`, a grounded dive (past
+`DIVE_GROUND_TICKS`, body on the turf) is cut to `SCRAMBLE_SLIDE_TICKS = 2` remaining ticks and
+`GettingUp` is capped at `SCRAMBLE_GETUP_TICKS = 20` (a third of a second: the keeper acts from his knees, as FIFA keepers do on rebounds). A keeper who
+caught the ball, or whose save is dead (ball out, goal, far away), keeps the full budget. The
+renderer sees `ticks_left` jump down once; its progress is derived from the counter every frame, so
+it lands on the kneel of the get-up. The renderer also only plays the gather-to-chest arm pose when
+the sim says the keeper owns the ball; without it the top arm reaches toward the ball.
+
+Metrics for this: `gk.rebound_goals_conceded` (goals within 2 s of the keeper's own parry) and
+`gk.dive.live_ball_down_ticks_per_10min` (grounded ticks with a live ball within 4 m).
