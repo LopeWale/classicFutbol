@@ -1122,6 +1122,39 @@ function lerpAngleRad(a, b, t) {
 // ---------------------------------------------------------------------------
 const SIM_TICK_S = 1 / 60;
 
+// ============================================================================
+// MIRRORED FROM psfc-sim: round-5 dive lifecycle, get-up and contact word (docs/round5-sim-renderer-contract.md).
+// These numbers MUST be kept in sync with sim/psfc-sim (`DIVE_TOTAL_TICKS`, `GETUP_TOTAL_TICKS`, the dive
+// phase edges recorded in the contract) and the bit layouts in sim/psfc-wasm `sim_pack_render_state`.
+// Index = dive kind: 1 low collapse, 2 mid-height, 3 full extension, 4 reflex / parry; 0 = unknown (older WASM).
+// ============================================================================
+const SIM_DIVE_TOTAL_TICKS = [0, 57, 76, 96, 39];
+const SIM_GETUP_TOTAL_TICKS = [0, 54, 72, 90, 36];
+// Phase edges in ticks elapsed since launch: [launch end, hand contact, ground contact]. Phases: launch
+// [0, a), airborne [a, b), landing [b, c), slide [c, total] -- a/b/c as fractions = edge / total.
+const SIM_DIVE_PHASE_EDGE_TICKS = [
+  [0, 0, 0],
+  [21, 30, 39],
+  [25, 37, 52],
+  [31, 46, 66],
+  [12, 15, 24],
+];
+const SIM_ACTION_DIVING = 4;
+const SIM_ACTION_GETTING_UP = 8;
+const SIM_LEGACY_DIVE_TICKS = 22; // pre-round-5 WASM (dive_kind 0): progress = 1 - actionTicks / 22
+const SIM_GETUP_FALLBACK_TICKS = 60; // GettingUp reported with dive_kind 0 (e.g. after a fall)
+// Cue word bits 29..31 = dive_kind. Contact word (trailing array after the elev words):
+const CONTACT_DIR_MASK = 0xffff; // bits 0..15 contact_dir_bam (from this player toward the other body)
+const CONTACT_STRENGTH_SHIFT = 16; // bits 16..25 contact_strength_permille (1000 = closing at 6 m/s)
+const CONTACT_STRENGTH_MASK = 0x3ff;
+const CONTACT_IN_CONTACT_BIT = 26;
+const CONTACT_OTHER_CARRIER_BIT = 27;
+const CONTACT_YIELDED_BIT = 28;
+// Renderer-side tuning (not mirrored): ticks of an unchanged Diving/GettingUp counter (while the sim is
+// stepping) before the pose is advanced on its own, so a stalled counter never freezes the keeper mid-air.
+const DIVE_STALE_TICKS = 6;
+const GETUP_RETURN_TICKS = 18; // final return-to-ready blend inside GettingUp (report: 12-24 ticks)
+
 // Locomotion / pose smoothing constants (see docs/animation-smoothness.md for the measurements).
 const YAW_SMOOTH_CTRL_S = 0.058; // user-controlled player: unchanged, responsive
 const YAW_SMOOTH_AI_S = 0.074; // AI players: ~38% lower peak yaw accel on sim facing steps
@@ -1208,6 +1241,120 @@ function srgbPerceptualDist(hexA, hexB) {
   return Math.sqrt(wR * dr * dr + wG * dg * dg + wB * db * db) / 3.0;
 }
 
+// Kit assignment (IFAB Law 4 + PL rule M.22 / FIFA World Cup order): home outfield, away outfield, home GK,
+// away GK, referee, each checked against everything already assigned with the redmean perceptual distance.
+// Research: research_notes/FIFA PES keeper dives and contact/presentation_models_and_kits.md (KQ5) and
+// reports/FIFA PES keeper dives and contact.md ("Kit assignment for the resolver").
+const KIT_CLASH_DIST = 0.36;
+
+function makeSolidKit(shirt, trim, shorts, socks, numberColor, numberOutline) {
+  return {
+    shirt,
+    sleeves: shirt,
+    trim,
+    shorts,
+    shortsStripe: trim,
+    socks,
+    sockBand: trim,
+    numberColor,
+    numberOutline,
+    pattern: "solid",
+    boots: "#111827",
+    bootAccent: trim,
+  };
+}
+
+// Generic 2009-2012 goalkeeper alternates: saturated single colours rarely worn by outfield kits, at least one
+// light and one dark; never pitch green or dark yellow (FA colour-blindness guidance).
+const GK_ALT_KITS = [
+  makeSolidKit("#d9f20b", "#0f172a", "#0f172a", "#d9f20b", "#0f172a", "#f8fafc"), // fluorescent yellow
+  makeSolidKit("#f97316", "#111827", "#111827", "#f97316", "#111827", "#ffffff"), // orange
+  makeSolidKit("#9ca3af", "#111827", "#374151", "#9ca3af", "#111827", "#f8fafc"), // grey / silver
+  makeSolidKit("#7dd3fc", "#0c4a6e", "#0c4a6e", "#7dd3fc", "#0c4a6e", "#f8fafc"), // pale blue
+  makeSolidKit("#7c3aed", "#f5f3ff", "#2e1065", "#7c3aed", "#ffffff", "#2e1065"), // purple
+  makeSolidKit("#111111", "#facc15", "#111111", "#111111", "#facc15", "#111111"), // black
+  makeSolidKit("#ec4899", "#111827", "#111827", "#ec4899", "#111827", "#ffffff"), // pink
+  makeSolidKit("#f1f5f9", "#0f172a", "#0f172a", "#f1f5f9", "#0f172a", "#ffffff"), // white (light option)
+  makeSolidKit("#dc2626", "#111111", "#111111", "#dc2626", "#ffffff", "#111111"), // red (England 2012)
+];
+
+// Generic change strips when a visiting club's home and away kits both clash with the hosts (a "third kit").
+const OUTFIELD_THIRD_KITS = [
+  makeSolidKit("#f8fafc", "#0f172a", "#0f172a", "#f8fafc", "#0f172a", "#ffffff"),
+  makeSolidKit("#18181b", "#f8fafc", "#18181b", "#18181b", "#f8fafc", "#18181b"),
+  makeSolidKit("#facc15", "#0f172a", "#0f172a", "#facc15", "#0f172a", "#ffffff"),
+];
+
+// Referee palette in priority order: black first (the traditional and 2018+ base), then yellow, blue, red,
+// green, purple (World Cup / Premier League rotations; PES 2013 ships the same set).
+const REFEREE_KIT_PALETTE = [
+  makeSolidKit("#111111", "#f8fafc", "#111111", "#111111", "#f8fafc", "#111111"),
+  makeSolidKit("#facc15", "#111111", "#111111", "#111111", "#111111", "#f8fafc"),
+  makeSolidKit("#1d4ed8", "#f8fafc", "#111111", "#111111", "#f8fafc", "#111111"),
+  makeSolidKit("#dc2626", "#111111", "#111111", "#111111", "#111111", "#f8fafc"),
+  makeSolidKit("#16a34a", "#111111", "#111111", "#111111", "#111111", "#f8fafc"),
+  makeSolidKit("#7e22ce", "#f8fafc", "#111111", "#111111", "#f8fafc", "#111111"),
+];
+
+/** Smallest shirt distance between `kit` and any of `others` (Infinity when there are none). */
+function minShirtDist(kit, others) {
+  let d = Infinity;
+  for (const o of others) d = Math.min(d, srgbPerceptualDist(kit.shirt, o.shirt));
+  return d;
+}
+
+/** Secondary check: how many of shorts / socks are within the clash distance of the same item on `others`. */
+function lowerKitClashCount(kit, others) {
+  let n = 0;
+  for (const o of others) {
+    if (kit.shorts && o.shorts && srgbPerceptualDist(kit.shorts, o.shorts) < KIT_CLASH_DIST) n++;
+    if (kit.socks && o.socks && srgbPerceptualDist(kit.socks, o.socks) < KIT_CLASH_DIST) n++;
+  }
+  return n;
+}
+
+/**
+ * First candidate whose shirt clears every kit in `mustClear` (and, as a tie-break among the clear ones,
+ * the fewest shorts/socks clashes, keeping candidate order otherwise). Falls back to clearing only
+ * `fallbackClear` (e.g. accept a goalkeeper clash before an outfield clash), preferring the candidate
+ * furthest from the full set, then to the candidate with the largest minimum shirt distance.
+ */
+function pickClearKit(candidates, mustClear, fallbackClear = null) {
+  const pickFrom = (against) => {
+    let firstClear = null;
+    for (const c of candidates) {
+      if (!c || minShirtDist(c, against) < KIT_CLASH_DIST) continue;
+      if (!firstClear) firstClear = c;
+      // Secondary: skip a clear shirt whose shorts AND socks both match an assigned kit's, if another fits.
+      if (lowerKitClashCount(c, against) < 2) return c;
+    }
+    return firstClear;
+  };
+  const clear = pickFrom(mustClear);
+  if (clear) return clear;
+  // Nothing clears everything: among the candidates that clear the must-not-clash subset, take the one
+  // furthest from the full set; failing that, the one furthest from that subset (or from the full set).
+  const maxMin = (pool, against) => {
+    let best = null;
+    let bestD = -1;
+    for (const c of pool) {
+      if (!c) continue;
+      const d = minShirtDist(c, against);
+      if (d > bestD) {
+        best = c;
+        bestD = d;
+      }
+    }
+    return best;
+  };
+  if (fallbackClear) {
+    const partial = candidates.filter((c) => c && minShirtDist(c, fallbackClear) >= KIT_CLASH_DIST);
+    if (partial.length) return maxMin(partial, mustClear);
+    return maxMin(candidates, fallbackClear);
+  }
+  return maxMin(candidates, mustClear);
+}
+
 export function resolveMatchKits(homeClubId, awayClubId, homePrimaryFallback, awayPrimaryFallback) {
   const hEntry = KIT_CATALOGUE[homeClubId] || {
     home: {
@@ -1245,17 +1392,26 @@ export function resolveMatchKits(homeClubId, awayClubId, homePrimaryFallback, aw
     gk: KIT_CATALOGUE.arsenal.gk,
   };
 
+  // 1. home outfield wears its home kit
   const homeOut = hEntry.home;
-  const clash =
-    homeClubId === awayClubId ||
-    srgbPerceptualDist(homeOut.shirt, aEntry.home.shirt) < 0.36;
-  const awayOut = clash && aEntry.away ? aEntry.away : aEntry.home;
+  // 2. away outfield: home kit unless it clashes with (1), then away, then third
+  const awayCandidates =
+    homeClubId === awayClubId ? [aEntry.away, aEntry.third] : [aEntry.home, aEntry.away, aEntry.third];
+  const awayOut =
+    pickClearKit([...awayCandidates.filter(Boolean), ...OUTFIELD_THIRD_KITS], [homeOut]) || aEntry.home;
+  // 3./4. goalkeepers: own GK kit first, then the generic GK palette, clearing everything assigned so far
+  const homeGk = pickClearKit([hEntry.gk, ...GK_ALT_KITS], [homeOut, awayOut]);
+  // Law 4 tolerates two keepers in the same colour before a keeper/outfield clash.
+  const awayGk = pickClearKit([aEntry.gk, ...GK_ALT_KITS], [homeOut, awayOut, homeGk], [homeOut, awayOut]);
+  // 5. referee: first palette colour clearing all four; accept a GK clash before an outfield clash
+  const referee = pickClearKit(REFEREE_KIT_PALETTE, [homeOut, awayOut, homeGk, awayGk], [homeOut, awayOut]);
 
   return {
     homeOutfield: homeOut,
     awayOutfield: awayOut,
-    homeGk: hEntry.gk,
-    awayGk: aEntry.gk,
+    homeGk,
+    awayGk,
+    referee,
     homeBanner: hEntry.banner || "HOME SUPPORTERS END",
     awayBanner: aEntry.banner || "AWAY TRAVELLING KOP",
   };
@@ -1275,17 +1431,37 @@ function extractSurname(fullName) {
 const SOLE_HEIGHT = 0.062;
 const LOWER_LEG_LEN = 0.425; // Ankle at y = 0.062 -> Knee at y = 0.487
 const UPPER_LEG_LEN = 0.435; // Knee at y = 0.487 -> Hip socket at y = 0.922
-const UPPER_ARM_LEN = 0.255; // Shoulder at y = 1.410 -> Elbow at y = 1.155
-const LOWER_ARM_LEN = 0.235; // Elbow at y = 1.155 -> Wrist at y = 0.920
+// Round 5 proportions (ANSUR II 50th-percentile male via research_notes/.../presentation_models_and_kits.md):
+// shoulder-wrist ~0.60 m so hanging elbows sit at ~61.7% and knuckles at ~42% of stature (the old
+// 0.255 + 0.235 arm left idle hands floating at hip height), biacromial joint spacing ~0.41 m (23.6%).
+// The glenohumeral joint centre sits ~3.5 cm below the acromion (shoulder silhouette top ~1.47).
+const UPPER_ARM_LEN = 0.325; // Shoulder at y = 1.430 -> Elbow at y = 1.105
+const LOWER_ARM_LEN = 0.275; // Elbow at y = 1.105 -> Wrist at y = 0.830
 const HIPS_BIND_Y = 0.945;
 const HIP_SOCKET_L = new THREE.Vector3(0.089, -0.023, 0);
 const HIP_SOCKET_R = new THREE.Vector3(-0.089, -0.023, 0);
-const SH_SOCKET_L = new THREE.Vector3(0.186, 0.125, 0);
-const SH_SOCKET_R = new THREE.Vector3(-0.186, 0.125, 0);
+const SH_SOCKET_L = new THREE.Vector3(0.205, 0.145, 0);
+const SH_SOCKET_R = new THREE.Vector3(-0.205, 0.145, 0);
+// Bind-pose arm landmarks (body space) and the pre-round-5 values the arm loft was authored against.
+const SH_BIND_Y = 1.285 + 0.145;
+const EL_BIND_Y = SH_BIND_Y - UPPER_ARM_LEN;
+const WR_BIND_Y = EL_BIND_Y - LOWER_ARM_LEN;
+const LEGACY_SH_Y = 1.41;
+const LEGACY_EL_Y = 1.155;
+const LEGACY_WR_Y = 0.92;
+const LEGACY_SH_X = 0.186;
 
 // Bone indices in the 18-bone wrist-articulated humanoid skeleton
 // Header contact whip duration (s): weight holds ~0.14s then releases over 0.10s.
 const HEADER_SNAP_SECONDS = 0.24;
+// Officials keep at least this far from the ball (live) and are hidden in replays inside it.
+const REF_MIN_BALL_DIST_M = 3.5;
+// Head assembly placement on the head bone (bind y 1.534): centre at ~1.638 so the chin lands at
+// ~1.52 (86-87% of stature) and the crown at ~1.755; breadth 0.179 -> 0.157 m (0.66 H), depth 0.203 m.
+const HEAD_RIG_OFFSET_Y = 0.104;
+const HEAD_RIG_OFFSET_Z = 0.012;
+const HEAD_RIG_SCALE_X = 0.875;
+const HEAD_RIG_SCALE_Z = 0.985;
 
 const B_ROOT = 0;
 const B_HIPS = 1;
@@ -1858,9 +2034,10 @@ function createSkinnedTorsoGeometry() {
     [1.195, 0.173, 0.111, 0.009], // Lower latissimus flare
     [1.275, 0.186, 0.117, 0.011], // Pectoral fullness
     [1.345, 0.193, 0.113, 0.006], // Broad athletic chest/shoulder line
-    [1.405, 0.180, 0.100, 0.0],
-    [1.448, 0.128, 0.080, -0.003], // Sloped trapezius
-    [1.482, 0.071, 0.064, -0.004], // Neck collar opening
+    [1.400, 0.188, 0.102, 0.0],
+    [1.428, 0.160, 0.092, -0.002], // Trapezius slope falling from the neck to the acromion
+    [1.452, 0.112, 0.076, -0.005],
+    [1.470, 0.070, 0.064, -0.008], // Neck collar opening ~0.36 head heights below the chin
   ];
 
   const radialSegs = 28;
@@ -1873,7 +2050,7 @@ function createSkinnedTorsoGeometry() {
 
   for (let r = 0; r < rings.length; r++) {
     const [y, rx, rz, zShift] = rings[r];
-    const vCoord = Math.min(1, Math.max(0, (y - 0.904) / (1.482 - 0.904)));
+    const vCoord = Math.min(1, Math.max(0, (y - 0.904) / (1.470 - 0.904)));
 
     // Smooth 3-bone spinal weighting (Hips -> Spine -> Chest)
     let wHips = 0;
@@ -2035,6 +2212,24 @@ function createSkinnedArmsGeometry(isGk) {
   };
   const forearmMat = isGk ? 0 : 2;
 
+  // The loft below is authored against the legacy joint heights; remap each ring onto the round-5
+  // skeleton piecewise-linearly (forearm, upper arm, shoulder dome) and shift laterally to the new socket.
+  const remapArmY = (y) => {
+    if (y >= LEGACY_SH_Y) return SH_BIND_Y + (y - LEGACY_SH_Y) * 0.75; // flatter deltoid cap
+    if (y >= LEGACY_EL_Y) {
+      return EL_BIND_Y + ((y - LEGACY_EL_Y) / (LEGACY_SH_Y - LEGACY_EL_Y)) * (SH_BIND_Y - EL_BIND_Y);
+    }
+    return WR_BIND_Y + ((y - LEGACY_WR_Y) / (LEGACY_EL_Y - LEGACY_WR_Y)) * (EL_BIND_Y - WR_BIND_Y);
+  };
+  const unmapArmY = (y) => {
+    if (y >= SH_BIND_Y) return LEGACY_SH_Y + (y - SH_BIND_Y) / 0.75;
+    if (y >= EL_BIND_Y) {
+      return LEGACY_EL_Y + ((y - EL_BIND_Y) / (SH_BIND_Y - EL_BIND_Y)) * (LEGACY_SH_Y - LEGACY_EL_Y);
+    }
+    return LEGACY_WR_Y + ((y - WR_BIND_Y) / (EL_BIND_Y - WR_BIND_Y)) * (LEGACY_EL_Y - LEGACY_WR_Y);
+  };
+  const dX = SH_SOCKET_L.x - LEGACY_SH_X;
+
   for (const sideSign of [1, -1]) {
     const cx = sideSign * 0.186;
     const bSh = sideSign > 0 ? B_SH_L : B_SH_R;
@@ -2052,12 +2247,23 @@ function createSkinnedArmsGeometry(isGk) {
       { cx, y: 1.196, cz: 0, rx: 0.055, rz: 0.054, mat: 1 }, // Open jersey sleeve cuff overhang!
       { cx, y: 1.218, cz: 0, rx: 0.058, rz: 0.057, mat: 0 },
       { cx, y: 1.310, cz: 0, rx: 0.062, rz: 0.060, mat: 0 }, // Bicep / tricep sleeve
-      { cx: sideSign * 0.180, y: 1.395, cz: 0, rx: 0.065, rz: 0.062, mat: 0 }, // Deltoid contour
+      { cx: sideSign * 0.180, y: 1.395, cz: 0, rx: 0.060, rz: 0.062, mat: 0 }, // Deltoid contour (bideltoid <= ~0.52 m)
       { cx: sideSign * 0.154, y: 1.442, cz: 0, rx: 0.050, rz: 0.050, mat: 0 }, // Acromion blend into chest!
       { cx: sideSign * 0.140, y: 1.454, cz: 0, rx: 0.002, rz: 0.002, mat: 0 },
     ];
 
-    appendSkinnedTube(acc, rings, 14, (y) => {
+    for (const ring of rings) {
+      ring.y = remapArmY(ring.y);
+      ring.cx += sideSign * dX;
+    }
+    // Deltoid cap: keep it flush with the trapezius slope (no "balloon" sleeve tops above the shoulder line).
+    const nR = rings.length;
+    Object.assign(rings[nR - 3], { y: SH_BIND_Y - 0.024, cx: sideSign * 0.198 });
+    Object.assign(rings[nR - 2], { y: SH_BIND_Y + 0.004, cx: sideSign * 0.176, rx: 0.046, rz: 0.048 });
+    Object.assign(rings[nR - 1], { y: SH_BIND_Y + 0.014, cx: sideSign * 0.158 });
+
+    appendSkinnedTube(acc, rings, 14, (yNew) => {
+      const y = unmapArmY(yNew);
       if (y < 1.075) {
         // Radioulnar pronation/supination twist tapers smoothly from wrist (58%) up forearm (0%)
         const wrTwist = (1.0 - smoothstep(0.920, 1.075, y)) * 0.58;
@@ -2307,7 +2513,7 @@ function createSculptedHeadGeometry() {
 
     if (y < 0) {
       const t = Math.min(1, -y / 0.118);
-      x *= 1.0 - t * 0.30; // Defined athletic jawline taper
+      x *= 1.0 - t * 0.22; // Athletic jawline taper (head rig narrows the whole skull to 0.66 H)
       if (z > 0) {
         z *= 1.0 - t * 0.12;
         if (t > 0.65 && Math.abs(x) < 0.034) {
@@ -2659,9 +2865,11 @@ const SHARED_GEO = (() => {
   const gkFinger = retainGpu(new THREE.CapsuleGeometry(0.0105, 0.042, 4, 6));
   const gkCuff = retainGpu(new THREE.CylinderGeometry(0.042, 0.039, 0.044, 12));
 
-  const neck = retainGpu(new THREE.CylinderGeometry(0.050, 0.061, 0.095, 12));
-  const collar = retainGpu(new THREE.TorusGeometry(0.069, 0.0135, 8, 18));
+  // Short, thick neck (diameter ~0.8 of head breadth, ~0.12 m) flaring into the trapezius at its base.
+  const neck = retainGpu(new THREE.CylinderGeometry(0.056, 0.066, 0.16, 14, 2));
+  const collar = retainGpu(new THREE.TorusGeometry(0.068, 0.012, 8, 20));
   collar.rotateX(Math.PI * 0.5);
+  collar.scale(1.04, 1, 0.94);
   const head = retainGpu(createSculptedHeadGeometry());
   const nose = retainGpu(new THREE.SphereGeometry(0.0145, 8, 8));
   nose.scale(0.74, 1.08, 1.12);
@@ -3492,14 +3700,19 @@ function createJerseyTextures(kit, shirtNumber, surname, clubShort) {
         ctx.fillText(cleanName, 128, 62);
       }
 
-      const numStr = String(shirtNumber || 9);
-      ctx.font = "900 112px 'Arial Narrow', Impact, sans-serif";
-      ctx.textAlign = "center";
-      ctx.lineWidth = 8;
-      ctx.strokeStyle = kit.numberOutline;
-      ctx.strokeText(numStr, 128, 174);
-      ctx.fillStyle = kit.numberColor;
-      ctx.fillText(numStr, 128, 174);
+      // Print what we were given; fall back to 9 only when no number was passed at all (never for
+      // the referee's "" / 0, which used to paint a light-blue official as a phantom "number 9").
+      const numStr =
+        shirtNumber === undefined || shirtNumber === null ? "9" : shirtNumber === 0 ? "" : String(shirtNumber);
+      if (numStr) {
+        ctx.font = "900 112px 'Arial Narrow', Impact, sans-serif";
+        ctx.textAlign = "center";
+        ctx.lineWidth = 8;
+        ctx.strokeStyle = kit.numberOutline;
+        ctx.strokeText(numStr, 128, 174);
+        ctx.fillStyle = kit.numberColor;
+        ctx.fillText(numStr, 128, 174);
+      }
     }
 
     const tex = new THREE.CanvasTexture(c);
@@ -3723,6 +3936,9 @@ function createFootballerActor(spec) {
   const soma = isReferee
     ? SOMATOTYPE_SCALES.athletic
     : SOMATOTYPE_SCALES[likeness.build] || SOMATOTYPE_SCALES.athletic;
+  // Goalkeepers average ~189-191 cm (CIES) vs ~181 cm outfield: +4.5% height, +3% width (FIFA 11 bias).
+  const gkH = isGk ? 1.045 : 1.0;
+  const gkW = isGk ? 1.03 : 1.0;
 
   const clothNormScale = new THREE.Vector2(0.46, 0.46);
   const skinMat = new THREE.MeshStandardMaterial({ color: likeness.skinHex, roughness: 0.60 });
@@ -3907,35 +4123,43 @@ function createFootballerActor(spec) {
   }
 
   // Apply FIFA 11 Personality+ Somatotype & Format Scale AFTER skeleton bind!
-  bodyScaleGroup.scale.set(soma.w * scale, soma.h * scale, soma.d * scale);
+  bodyScaleGroup.scale.set(soma.w * scale * gkW, soma.h * scale * gkH, soma.d * scale * gkW);
 
-  // Collar, Neck & Sculpted 1 : 7.56 Head attached to Neck/Head Bones
+  // Collar, Neck & Head (round 5: ANSUR II / Loomis proportions). The jersey collar rides the chest,
+  // the neck is a short thick cylinder tilted ~11 deg forward (enters the skull higher at the back),
+  // and the head assembly is an ellipsoid 0.66 H wide x 0.86 H deep (H = 0.236 m) whose chin sits
+  // ~0.36 H above the shoulder line instead of resting on the collar.
   const collar = new THREE.Mesh(SHARED_GEO.collar, trimMat);
-  collar.position.set(0, 0.002, -0.003);
-  bones[B_NECK].add(collar);
+  collar.position.set(0, 0.187, -0.008);
+  bones[B_CHEST].add(collar);
 
   const neckMesh = new THREE.Mesh(SHARED_GEO.neck, skinMat);
-  neckMesh.position.set(0, 0.028, -0.003);
+  neckMesh.position.set(0, 0.035, 0.004);
+  neckMesh.rotation.x = 0.19;
   bones[B_NECK].add(neckMesh);
 
+  const headRig = new THREE.Group();
+  headRig.position.set(0, HEAD_RIG_OFFSET_Y, HEAD_RIG_OFFSET_Z);
+  headRig.scale.set(HEAD_RIG_SCALE_X, 1.0, HEAD_RIG_SCALE_Z);
+  bones[B_HEAD].add(headRig);
+
   const headMesh = new THREE.Mesh(SHARED_GEO.head, headFaceMat);
-  headMesh.position.set(0, 0.086, 0);
   headMesh.castShadow = true;
-  bones[B_HEAD].add(headMesh);
+  headRig.add(headMesh);
 
   const nose = new THREE.Mesh(SHARED_GEO.nose, skinMat);
-  nose.position.set(0, 0.082, 0.098);
-  bones[B_HEAD].add(nose);
+  nose.position.set(0, -0.004, 0.098);
+  nose.scale.set(1 / HEAD_RIG_SCALE_X, 1, 1);
+  headRig.add(nose);
 
   for (const sgn of [-1, 1]) {
     const ear = new THREE.Mesh(SHARED_GEO.ear, skinMat);
-    ear.position.set(sgn * 0.090, 0.084, -0.004);
-    bones[B_HEAD].add(ear);
+    ear.position.set(sgn * 0.090, -0.002, -0.004);
+    headRig.add(ear);
   }
 
   const hair = buildHairMesh(likeness.style, likeness.hairHex, kit.trim);
-  hair.position.set(0, 0.086, 0);
-  bones[B_HEAD].add(hair);
+  headRig.add(hair);
 
   // Wrist-Articulated Semi-Pronated Hands & Spread/Curl-Capable GK Latex Gloves (`IMG_0358`, `IMG_0364`, `IMG_0366`)
   const gloveTex = isGk ? createGkGloveTexture(kit.bootAccent || "#facc15", side) : null;
@@ -4405,6 +4629,11 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
     hasAuthoritativeKickCue = false,
     actionTicks = 0,
     actionDirRad = null,
+    diveKind = 0,
+    subTick = 1,
+    simStepped = true,
+    hasContactWord = false,
+    contactWord = 0,
     ballX,
     ballY,
     ballZ = 0,
@@ -4498,11 +4727,66 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
   damp(actor, "smoothAccelFwd", rawAccelFwd, ACCEL_SMOOTH_S, dt);
   damp(actor, "smoothAccelLat", rawAccelLat, ACCEL_SMOOTH_S, dt);
 
-  // Physical Opponent Jostling Proximity (`IMG_0363.jpeg` — shoulder lean + non-penetrating shielding arm IK!)
-  const jostleWeight = !actor.isReferee && !actor.isGk ? 1.0 - smoothstep(0.68, 1.48, oppDist) : 0;
-  const oppLocalLeft = oppWorldDx * leftX + oppWorldDy * leftZ;
-  const oppLocalFwd = oppWorldDx * fwdX + oppWorldDy * fwdZ;
+  // Physical Opponent Jostling (`IMG_0363.jpeg` — shoulder lean + non-penetrating shielding arm IK!)
+  // Round 5: with the sim's contact word the pose follows real contact (report "Renderer targets"): ease the
+  // near arm and a 5 deg lean in between 0.8 and 0.6 m centre distance, full pose inside 0.6 m or while
+  // `in_contact` (10-20 deg lean scaled by strength, toward the contact normal), loser's stagger when
+  // `yielded_this_tick` is set against a non-carrier. Older WASM keeps the distance-only weight.
+  const canJostle = !actor.isReferee && !actor.isGk;
+  const cInContact = ((contactWord >>> CONTACT_IN_CONTACT_BIT) & 1) === 1;
+  const cStrength = ((contactWord >>> CONTACT_STRENGTH_SHIFT) & CONTACT_STRENGTH_MASK) / 1000;
+  const cYielded = ((contactWord >>> CONTACT_YIELDED_BIT) & 1) === 1;
+  const cOtherCarrier = ((contactWord >>> CONTACT_OTHER_CARRIER_BIT) & 1) === 1;
+  const contactDriven = canJostle && hasContactWord;
+  let jostleWeight;
+  let jostleLean;
+  let jDx = oppWorldDx;
+  let jDy = oppWorldDy;
+  let jDist = oppDist;
+  if (contactDriven) {
+    const ease = 1.0 - smoothstep(0.6, 0.8, oppDist);
+    const full = cInContact || oppDist < 0.6 ? 1 : 0;
+    damp(actor, "smoothContactFull", full, full > (actor.smoothContactFull || 0) ? 0.05 : 0.14, dt);
+    const fullW = actor.smoothContactFull || 0;
+    jostleWeight = Math.max(ease * 0.6, fullW);
+    jostleLean = 0.087 * ease * (1 - fullW) + (0.175 + 0.175 * Math.min(1, cStrength)) * fullW;
+    if (cInContact || cStrength > 0) {
+      const cDir = ((contactWord & CONTACT_DIR_MASK) * Math.PI * 2) / 65536;
+      jDist = Math.max(0.45, Math.min(1.0, oppDist));
+      jDx = Math.cos(cDir) * jDist;
+      jDy = Math.sin(cDir) * jDist;
+    }
+  } else {
+    jostleWeight = canJostle ? 1.0 - smoothstep(0.68, 1.48, oppDist) : 0;
+    jostleLean = jostleWeight * 0.062;
+  }
+  const oppLocalLeft = jDx * leftX + jDy * leftZ;
+  const oppLocalFwd = jDx * fwdX + jDy * fwdZ;
   const oppSideSign = oppLocalLeft >= 0 ? 1 : -1;
+  // Never lean through the other body: two players leaning toward each other close their shoulder gap by
+  // 2 * shoulderHeight * sin(lean), so the whole-body lean is capped by the lateral gap left at shoulder
+  // level (bideltoid ~0.52 m, 3 cm cloth tolerance). The rest of the requested 10-20 deg goes into a
+  // spine/chest roll that drops the near shoulder into the contact without moving it across the gap.
+  let jostleShoulderRoll = 0;
+  if (contactDriven) {
+    const sc0 = actor.bodyScaleGroup.scale;
+    const latDist = Math.abs(oppLocalLeft);
+    const shoulderH = 1.45 * sc0.y;
+    const sinMax = (latDist - 0.52 * sc0.x + 0.03) / (2 * shoulderH);
+    const latFrac = jDist > 1e-3 ? latDist / jDist : 0;
+    const bodyLeanMax = Math.asin(Math.max(0, Math.min(0.35, sinMax)));
+    const wanted = jostleLean * latFrac;
+    const bodyLean = Math.min(wanted, bodyLeanMax);
+    jostleShoulderRoll = Math.min(0.3, wanted - bodyLean);
+    jostleLean = bodyLean;
+  }
+  // Loser's stagger: a one-shot roll/dip impulse away from the contact when displaced by a non-carrier.
+  if (contactDriven && cYielded && !cOtherCarrier && simStepped && !actor.prevYielded) {
+    const kick = 0.6 + 1.4 * Math.min(1, cStrength);
+    actor.torsoRollSpring.v += oppSideSign * kick;
+    actor.hipBobSpring.v -= 0.25 * kick;
+  }
+  if (simStepped) actor.prevYielded = contactDriven && cYielded;
 
   // Jump takeoff lead-leg selection + Landing 2nd-Order Spring Impulses!
   if (discontinuousMove) {
@@ -4526,15 +4810,16 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
   actor.prevJumpY = jumpZ;
 
   // Whole-body centripetal lateral bank when cutting/turning + leaning into shoulder-to-shoulder jostles!
+  const bankLimit = contactDriven ? 0.36 : 0.2;
   const goalBankRoll =
-    action === 3 || action === 4 || action === 5
+    action === 3 || action === 4 || action === 5 || action === 8
       ? 0
       : Math.max(
-          -0.20,
+          -bankLimit,
           Math.min(
-            0.20,
+            bankLimit,
             (-actor.smoothAccelLat * 0.0085 - yawRate * 0.018) * locoWeight -
-              oppSideSign * jostleWeight * 0.062 +
+              oppSideSign * jostleLean +
               skillRollExtra
           )
         );
@@ -4794,7 +5079,9 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
   const bones = actor.bones;
   // Per-actor breathing rate and slow weight shift so a line of idle players never bobs in sync.
   const idleRate = 0.72 + ((actor.phaseSeed * 0.6180339) % 1) * 0.4;
-  const idleBreathe = seededNoise2D(actor.phaseSeed, nowSec * idleRate) * 0.006 * (1 - locoWeight);
+  // Breath period 3.0-3.6 s (17-20/min, alert idle), inhale ~58% of the cycle, ~1 cm hip/chest travel.
+  const idleBreathe =
+    (showcaseBreathCurve(nowSec + actor.phaseSeed * 1.3, 2.4 + idleRate * 1.5) - 0.5) * 0.01 * (1 - locoWeight);
   const idleShift =
     seededNoise2D(actor.phaseSeed * 1.7 + 11.3, nowSec * (0.16 + idleRate * 0.08)) *
     (1 - locoWeight) *
@@ -4813,24 +5100,132 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
   let chestRz = 0;
 
   // Dive lateral sign (`+1` = diving to keeper's left `+X`, `-1` = diving to keeper's right `-X`)
+  // Goalkeeper dive lifecycle. Round 5 (contract sections 2-3): with `diveKind` > 0 the dive is posed phase by
+  // phase (launch -> airborne -> landing on the ball-side hip/forearm -> slide) and action 8 (GettingUp) rises
+  // from side-lying through a "top hand + bottom knee" push to a 12-24 tick return to ready. `diveKind` 0
+  // (older WASM) keeps the legacy `1 - actionTicks / 22` mapping. If the sim keeps reporting the same counter
+  // while it is stepping (stalled lifecycle), the pose advances on its own toward lying so it never freezes.
+  if (simStepped) {
+    const inSave = action === SIM_ACTION_DIVING || action === SIM_ACTION_GETTING_UP;
+    if (inSave && action === actor.saveStaleAction && actionTicks === actor.saveStaleTicks) {
+      actor.saveStaleCount = (actor.saveStaleCount || 0) + 1;
+    } else {
+      actor.saveStaleCount = 0;
+    }
+    actor.saveStaleAction = action;
+    actor.saveStaleTicks = actionTicks;
+  }
+  const saveStaleExtra = Math.max(0, (actor.saveStaleCount || 0) - DIVE_STALE_TICKS);
+  const useLegacyDive = action === SIM_ACTION_DIVING && diveKind === 0 && saveStaleExtra === 0;
+  const isGroundedSave =
+    (action === SIM_ACTION_DIVING && !useLegacyDive) || action === SIM_ACTION_GETTING_UP;
   let diveLatDir = 1;
   let highDiveBlend = 0;
   let diveProgress = 0.5;
-  if (action === 4) {
-    const dVecX = actionDirRad !== null ? Math.cos(actionDirRad) : vx;
-    const dVecZ = actionDirRad !== null ? Math.sin(actionDirRad) : vy;
-    const latProj = dVecX * leftX + dVecZ * leftZ;
-    diveLatDir = Math.abs(latProj) > 0.04 ? (latProj >= 0 ? 1 : -1) : ballLocalX >= 0 ? 1 : -1;
-    diveProgress = actionTicks > 0 ? Math.max(0, Math.min(1, 1.0 - actionTicks / 22.0)) : 0.45;
+  let dvPhase = 0; // 0 launch, 1 airborne, 2 landing, 3 slide, 4 getting up
+  let dvU = 0; // progress inside the current phase
+  let dvHipY = 0.8;
+  let dvRoll = 0;
+  let dvPitch = 0;
+  let dvLie = 0; // 1 = lying on the turf
+  let dvGetUpW = 0; // 0 lying -> 1 standing (GettingUp only)
+  let dvKind = 2;
+  if (action === SIM_ACTION_DIVING || action === SIM_ACTION_GETTING_UP) {
+    if (actionDirRad !== null || action === SIM_ACTION_DIVING) {
+      const dVecX = actionDirRad !== null ? Math.cos(actionDirRad) : vx;
+      const dVecZ = actionDirRad !== null ? Math.sin(actionDirRad) : vy;
+      const latProj = dVecX * leftX + dVecZ * leftZ;
+      diveLatDir = Math.abs(latProj) > 0.04 ? (latProj >= 0 ? 1 : -1) : ballLocalX >= 0 ? 1 : -1;
+      actor.lastDiveLatDir = diveLatDir;
+    } else {
+      diveLatDir = actor.lastDiveLatDir || 1;
+    }
+  }
+  if (useLegacyDive) {
+    diveProgress = actionTicks > 0 ? Math.max(0, Math.min(1, 1.0 - actionTicks / SIM_LEGACY_DIVE_TICKS)) : 0.45;
     const diveArcLift = Math.sin(Math.min(1, diveProgress * 1.15) * Math.PI);
     targetJumpLift = Math.max(jumpZ, (0.08 + jumpZ * 0.92) * (0.45 + 0.55 * diveArcLift));
     highDiveBlend = smoothstep(0.14, 0.52, targetJumpLift + Math.max(0, ballZ - 0.35) * 0.45);
+  } else if (isGroundedSave) {
+    dvKind = diveKind >= 1 && diveKind <= 4 ? diveKind : actor.lastDiveKind || 2;
+    actor.lastDiveKind = dvKind;
+    const rollLie = dvKind === 4 ? 1.28 : 1.5;
+    const lieH = dvKind === 4 ? 0.2 : 0.155; // pelvis centre height when side-lying (body space)
+    if (action === SIM_ACTION_DIVING) {
+      const total = SIM_DIVE_TOTAL_TICKS[dvKind];
+      const [eL, eH, eG] = SIM_DIVE_PHASE_EDGE_TICKS[dvKind];
+      let e = diveKind > 0 ? total - actionTicks - 1 + subTick : eG;
+      e = Math.max(0, Math.min(total, e + saveStaleExtra));
+      const peak = [0, 0.4, 0.52, 0.6, 0.64][dvKind]; // pelvis height at hand contact
+      const launchEndH = dvKind === 1 ? 0.56 : 0.7;
+      const rollC = [0, 1.2, 1.28, 1.36, 0.72][dvKind]; // body roll at hand contact
+      highDiveBlend = [0, 0, 0.45, 1, 0.5][dvKind];
+      if (e < eL) {
+        dvPhase = 0;
+        dvU = e / Math.max(1, eL);
+        dvHipY = 0.8 + (launchEndH - 0.8) * smoothstep(0, 1, dvU);
+        dvRoll = rollC * 0.45 * smoothstep(0.25, 1, dvU);
+      } else if (e < eH) {
+        dvPhase = 1;
+        dvU = (e - eL) / Math.max(1, eH - eL);
+        dvHipY = launchEndH + (peak - launchEndH) * Math.sin(dvU * Math.PI * 0.5);
+        dvRoll = rollC * (0.45 + 0.55 * smoothstep(0, 1, dvU));
+      } else if (e < eG) {
+        // Landing: hold the ball-contact pose while the body falls onto the ball-side hip (collapse) or
+        // forearm then shoulder (extension); the fall accelerates.
+        dvPhase = 2;
+        dvU = (e - eH) / Math.max(1, eG - eH);
+        dvHipY = peak + (lieH - peak) * dvU * dvU;
+        dvRoll = rollC + (rollLie - rollC) * smoothstep(0, 1, dvU);
+        dvLie = smoothstep(0.6, 1, dvU);
+      } else {
+        dvPhase = 3;
+        dvU = (e - eG) / Math.max(1, total - eG);
+        dvHipY = lieH;
+        dvRoll = rollLie;
+        dvLie = 1;
+      }
+      // Sim z (dive arc) rides on top through launch/airborne and fades out over the landing.
+      targetJumpLift = Math.max(0, jumpZ) * (1 - smoothstep(eH, eG, e));
+    } else {
+      dvPhase = 4;
+      const gTotal = diveKind > 0 ? SIM_GETUP_TOTAL_TICKS[diveKind] : SIM_GETUP_FALLBACK_TICKS;
+      let g = (gTotal - actionTicks - 1 + subTick) / Math.max(1, gTotal);
+      g = Math.max(0, Math.min(1, g + saveStaleExtra / Math.max(1, gTotal)));
+      dvU = g;
+      const rise = Math.min(0.5, GETUP_RETURN_TICKS / Math.max(1, gTotal));
+      const pushEnd = (1 - rise) * 0.45;
+      const kneelEnd = 1 - rise;
+      if (g < pushEnd) {
+        const u = smoothstep(0, 1, g / pushEnd);
+        dvRoll = rollLie + (0.95 - rollLie) * u;
+        dvHipY = lieH + (0.3 - lieH) * u;
+        dvPitch = 0.42 * u;
+        dvLie = 1 - 0.5 * u;
+        dvGetUpW = 0.2 * u;
+      } else if (g < kneelEnd) {
+        const u = smoothstep(0, 1, (g - pushEnd) / Math.max(1e-3, kneelEnd - pushEnd));
+        dvRoll = 0.95 + (0.14 - 0.95) * u;
+        dvHipY = 0.3 + (0.52 - 0.3) * u;
+        dvPitch = 0.42 + (0.34 - 0.42) * u;
+        dvLie = 0.5 * (1 - u);
+        dvGetUpW = 0.2 + 0.4 * u;
+      } else {
+        const u = smoothstep(0, 1, (g - kneelEnd) / Math.max(1e-3, rise));
+        dvRoll = 0.14 * (1 - u);
+        dvHipY = 0.52 + (0.8 - 0.52) * u;
+        dvPitch = 0.34 + (0.06 - 0.34) * u;
+        dvGetUpW = 0.6 + 0.4 * u;
+      }
+      targetJumpLift = 0;
+    }
   }
 
   damp(actor, "smoothJumpY", targetJumpLift, 0.040, dt);
   damp(actor, "smoothJumpVel", jumpVel, 0.065, dt);
   actor.bodyScaleGroup.position.y = actor.smoothJumpY;
-  const airborneBlend = action === 4 ? 0 : smoothstep(0.05, 0.30, actor.smoothJumpY);
+  const airborneBlend =
+    action === SIM_ACTION_DIVING || action === SIM_ACTION_GETTING_UP ? 0 : smoothstep(0.05, 0.30, actor.smoothJumpY);
   const jumpAscent = airborneBlend > 0.02 ? smoothstep(0.25, 1.85, actor.smoothJumpVel) : 0;
   const jumpDescent = airborneBlend > 0.02 ? smoothstep(-0.25, -1.85, actor.smoothJumpVel) : 0;
   // Header wind-up intent from TIME-TO-CONTACT (not raw distance): ball closing on the forehead band
@@ -4898,7 +5293,24 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
     chestRy = -0.06;
     chestRz = -0.05;
     actor.contactShadow.scale.set(1.42, 1.32, 1);
-  } else if (action === 4) {
+  } else if (isGroundedSave) {
+    // Round-5 phased dive / get-up: pelvis height and side roll from the lifecycle above. The body lies
+    // along the dive direction (head toward `diveLatDir`), rolled onto the ball-side hip and shoulder.
+    const rollSign = -diveLatDir;
+    const upright = dvGetUpW;
+    targetHipY = dvHipY;
+    hipsRx = dvPitch + (dvPhase <= 1 ? 0.08 * (1 - highDiveBlend) : 0);
+    hipsRy = -diveLatDir * 0.09 * (1 - upright);
+    hipsRz = rollSign * dvRoll;
+    spineRx = 0.04 * (1 - highDiveBlend) + dvPitch * 0.45;
+    spineRy = -diveLatDir * 0.06 * (1 - upright);
+    spineRz = rollSign * 0.15 * (1 - upright) * (dvPhase === 4 ? 1 - dvU : 1);
+    chestRx = -0.04 * highDiveBlend * (dvPhase <= 2 ? 1 : 0) + dvPitch * 0.3;
+    chestRy = -diveLatDir * 0.06 * (1 - upright);
+    chestRz = rollSign * 0.12 * (1 - upright);
+    const airShadow = Math.max(0.62, 1.0 - Math.max(0, dvHipY - 0.4) * 0.8);
+    actor.contactShadow.scale.set(airShadow * (1.0 + 0.9 * dvLie), airShadow * 0.85, 1);
+  } else if (useLegacyDive) {
     // Goalkeeper Airborne Layout Dive (`IMG_0364`) vs. Low Turf Reaction Lunge (`IMG_0358`)
     const rollSign = -diveLatDir; // Tilts +Y head/torso toward +X when diveLatDir = +1 (left)!
     targetHipY = 0.36 + highDiveBlend * 0.24;
@@ -5018,7 +5430,12 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
   // ~0.1 s (hip height 0.36 -> 0.88). Hold a recovery window during which the pelvis/torso ease up.
   if (discontinuousMove) {
     actor.recoverTimer = 0;
-  } else if ((actor.prevPoseAction === 4 || actor.prevPoseAction === 5) && action !== 4 && action !== 5) {
+  } else if (
+    (actor.prevPoseAction === 4 || actor.prevPoseAction === 5 || actor.prevPoseAction === 8) &&
+    action !== 4 &&
+    action !== 5 &&
+    action !== 8
+  ) {
     actor.recoverTimer = GETUP_RECOVER_S;
   } else if (actor.recoverTimer > 0) {
     actor.recoverTimer = Math.max(0, actor.recoverTimer - dt);
@@ -5034,6 +5451,11 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
   bones[B_HIPS].position.set(idleShift * 0.014, actor.smoothHipY, 0);
   const torsoSmooth = (headerSnapWeight > 0.3 ? 0.034 : 0.048) + 0.12 * recoverW;
   dampBoneEuler(bones[B_HIPS], hipsRx, hipsRy, hipsRz, 0.048 + 0.12 * recoverW, dt);
+  if (jostleShoulderRoll > 0 && action !== 3 && action !== 4 && action !== 5 && action !== 8) {
+    // Shoulder into the contact (top of the chest rolls toward the other body; see the lean cap above).
+    spineRz -= oppSideSign * jostleShoulderRoll * 0.4;
+    chestRz -= oppSideSign * jostleShoulderRoll * 0.6;
+  }
   dampBoneEuler(bones[B_SPINE], spineRx, spineRy, spineRz, torsoSmooth, dt);
   dampBoneEuler(bones[B_CHEST], chestRx, chestRy, chestRz, torsoSmooth, dt);
 
@@ -5074,7 +5496,12 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
   );
   const neckSmooth = headerSnapWeight > 0.3 ? 0.032 : 0.065;
 
-  dampBoneEuler(bones[B_NECK], clampedHeadPitch * 0.32, clampedHeadYaw * 0.30, 0, neckSmooth, dt);
+  // Keep the head near level while the shoulder rolls into a contact (eyes stay on the ball).
+  const neckRollComp =
+    jostleShoulderRoll > 0 && action !== 3 && action !== 4 && action !== 5 && action !== 8
+      ? oppSideSign * jostleShoulderRoll * 0.85
+      : 0;
+  dampBoneEuler(bones[B_NECK], clampedHeadPitch * 0.32, clampedHeadYaw * 0.30, neckRollComp, neckSmooth, dt);
   dampBoneEuler(bones[B_HEAD], clampedHeadPitch * 0.68, clampedHeadYaw * 0.70, 0, neckSmooth, dt);
 
   // ==========================================================================
@@ -5126,7 +5553,51 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
     pitchL = 0.48;
     pitchR = 0.34;
     legSmoothTime = 0.042;
-  } else if (action === 4) {
+  } else if (isGroundedSave && dvPhase >= 3) {
+    // Slide: bottom (ball-side) leg extended along the turf, top leg tucking forward. Get-up: the bottom
+    // knee goes down (shin along the turf behind), the top foot plants forward, then both return to stance.
+    actor.footPinL.active = false;
+    actor.footPinR.active = false;
+    const d = diveLatDir;
+    const tuck = dvPhase === 3 ? smoothstep(0, 0.6, dvU) : 1;
+    let bx = -d * 0.66;
+    let bz = -0.04;
+    let tx = -d * (0.64 - 0.22 * tuck);
+    let tz = 0.04 + 0.22 * tuck;
+    let tLift = 0.05 * tuck;
+    let bPitch = 0.3;
+    let tPitch = 0.3 + 0.2 * tuck;
+    if (dvPhase === 4) {
+      const kneelW = smoothstep(0, 0.6, dvGetUpW);
+      const standW = smoothstep(0.6, 1.0, dvGetUpW);
+      bx = bx + (d * 0.1 - bx) * kneelW;
+      bz = bz + (-0.4 - bz) * kneelW;
+      tx = tx + (-d * 0.16 - tx) * kneelW;
+      tz = tz + (0.3 - tz) * kneelW;
+      tLift *= 1 - kneelW;
+      bPitch = 0.3 + 0.9 * kneelW * (1 - standW);
+      tPitch = tPitch * (1 - kneelW);
+      bx = bx + (d * 0.16 - bx) * standW;
+      bz = bz + (-0.02 - bz) * standW;
+      tx = tx + (-d * 0.16 - tx) * standW;
+      tz = tz + (0.03 - tz) * standW;
+      bPitch *= 1 - standW;
+    }
+    const bottomFoot = d > 0 ? _tmpFootL : _tmpFootR;
+    const topFoot = d > 0 ? _tmpFootR : _tmpFootL;
+    bottomFoot.set(bx, minBodyYForWorldFloor(bx, ankleWorldFloorY, actor), bz);
+    topFoot.set(tx, minBodyYForWorldFloor(tx, ankleWorldFloorY, actor) + tLift, tz);
+    if (d > 0) {
+      pitchL = bPitch;
+      pitchR = tPitch;
+    } else {
+      pitchR = bPitch;
+      pitchL = tPitch;
+    }
+    _dynPoleL.set(0.12, 0.1, 1.0).normalize();
+    _dynPoleR.set(-0.12, 0.1, 1.0).normalize();
+    legSmoothTime = 0.05;
+  } else if (useLegacyDive || isGroundedSave) {
     // GK Dive Legs (`IMG_0364` airborne extension vs. `IMG_0358` turf push-off anchor!)
     actor.footPinL.active = false;
     actor.footPinR.active = false;
@@ -5513,7 +5984,53 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
   let gkFingerCurl = 0.14;
   let armSmoothTime = 0.036;
 
-  if (action === 4) {
+  if (isGroundedSave && dvPhase >= 2) {
+    // Landing: hold the ball-contact arms (body-space snapshot). Slide: the ball-side arm stays extended along
+    // the turf beyond the head and the top arm gathers the ball to the chest (both on a collapse).
+    // Get-up: top hand pushes on the turf in front of the chest, bottom forearm props, then hands to ready.
+    if (!actor.diveHoldL) {
+      actor.diveHoldL = new THREE.Vector3(0.4, 0.6, 0.3);
+      actor.diveHoldR = new THREE.Vector3(-0.4, 0.6, 0.3);
+    }
+    const d = diveLatDir;
+    const bottomHand = d > 0 ? _tmpHandL : _tmpHandR;
+    const topHand = d > 0 ? _tmpHandR : _tmpHandL;
+    const floorY = (x) => minBodyYForWorldFloor(x, wristWorldFloorY, actor);
+    _auxVecA.set(d * 0.86, floorY(d * 0.86) + 0.03, 0.12); // bottom arm along the turf
+    if (dvKind === 1) _auxVecA.set(d * 0.42, floorY(d * 0.42) + 0.12, 0.26);
+    _auxVecB.set(d * 0.4, Math.max(floorY(d * 0.4) + 0.14, 0.3), 0.24); // top arm: ball to chest
+    if (dvPhase === 2) {
+      bottomHand.copy(d > 0 ? actor.diveHoldL : actor.diveHoldR);
+      topHand.copy(d > 0 ? actor.diveHoldR : actor.diveHoldL);
+    } else if (dvPhase === 3) {
+      const w = smoothstep(0, 0.35, dvU);
+      bottomHand.copy(d > 0 ? actor.diveHoldL : actor.diveHoldR).lerp(_auxVecA, w);
+      topHand.copy(d > 0 ? actor.diveHoldR : actor.diveHoldL).lerp(_auxVecB, w);
+    } else {
+      const pushW = smoothstep(0, 0.2, dvGetUpW);
+      const kneelW = smoothstep(0.2, 0.6, dvGetUpW);
+      const standW = smoothstep(0.6, 1.0, dvGetUpW);
+      // push: bottom forearm under the shoulder, top palm on the turf in front of the chest
+      _auxVecA.lerp(_vEffTarget.set(d * 0.5, floorY(d * 0.5) + 0.02, 0.06), pushW);
+      _auxVecB.lerp(_vEffTarget.set(d * 0.3, floorY(d * 0.3) + 0.02, 0.34), pushW);
+      // kneel: top hand to the top knee, bottom arm hangs
+      _auxVecA.lerp(_vEffTarget.set(d * 0.24, 0.62, 0.16), kneelW);
+      _auxVecB.lerp(_vEffTarget.set(-d * 0.12, 0.58, 0.32), kneelW);
+      // stand: GK ready hands
+      _auxVecA.lerp(_vEffTarget.set(d * 0.25, 0.94, 0.22), standW);
+      _auxVecB.lerp(_vEffTarget.set(-d * 0.25, 0.94, 0.22), standW);
+      bottomHand.copy(_auxVecA);
+      topHand.copy(_auxVecB);
+      if (pushW > 0.3 && kneelW < 0.6) {
+        const topPalm = d > 0 ? _palmNormR : _palmNormL;
+        topPalm.set(0, -1, 0.1).normalize();
+        if (d > 0) usePalmR = true;
+        else usePalmL = true;
+      }
+    }
+    gkFingerCurl = dvPhase === 3 ? 0.4 : 0.14;
+    armSmoothTime = 0.06;
+  } else if (useLegacyDive || isGroundedSave) {
     // 3D Ball-Predictive Goalkeeper Dive Hand IK (`IMG_0364.jpeg` Čech & `IMG_0358.webp` Eduardo!)
     const bSpeed3D = Math.hypot(ballVx, ballVy, ballVz);
     const lookAhead = Math.min(0.13, ballDistHoriz / Math.max(6.5, bSpeed3D));
@@ -5566,6 +6083,15 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
     usePalmR = true;
     gkFingerCurl = 0.08; // Wide spread shot-stopping fingers!
     armSmoothTime = 0.028;
+    if (isGroundedSave) {
+      // Remember the ball-contact arm pose (body space) so the landing can hold it.
+      if (!actor.diveHoldL) {
+        actor.diveHoldL = new THREE.Vector3();
+        actor.diveHoldR = new THREE.Vector3();
+      }
+      actor.diveHoldL.copy(_tmpHandL);
+      actor.diveHoldR.copy(_tmpHandR);
+    }
   } else if (actor.isGk && airborneBlend > 0.22) {
     // Towering Goalkeeper High-Cross Pluck / Punch (`IMG_0365.jpeg` Oblak: gloves locked onto aerial ball!)
     _tmpHandL.set(_ballBS.x + 0.105, Math.max(_pChestBS.y + 0.34, _ballBS.y), _ballBS.z);
@@ -5721,15 +6247,17 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
     const fwdSwingL = -s;
     const fwdSwingR = s;
 
-    const baseHandX = 0.205 + cutFlare + (1 - locoWeight) * 0.012;
+    // Idle: ~6-8 deg shoulder abduction so the hands clear the shorts; run carriage stays near the ribs.
+    const baseHandX = 0.215 + cutFlare + (1 - locoWeight) * 0.022;
     const crossInL = Math.max(0, fwdSwingL) * 0.065 * locoWeight;
     const crossInR = Math.max(0, fwdSwingR) * 0.065 * locoWeight;
 
-    const idleHandY = 0.955 + idleBreathe * 1.4;
+    // Wrist ~0.85 (knuckles ~0.77, fingertips mid-thigh) with ~15 deg elbow flexion, not at hip height.
+    const idleHandY = 0.852 + idleBreathe * 1.4;
     const runHandYL = 1.03 + speedNorm * 0.07 + fwdSwingL * 0.095 * locoWeight + armInertL * 0.14;
     const runHandYR = 1.03 + speedNorm * 0.07 + fwdSwingR * 0.095 * locoWeight + armInertR * 0.14;
 
-    const idleHandZ = 0.085;
+    const idleHandZ = 0.06;
     const runHandZL = 0.13 + fwdSwingL * amp;
     const runHandZR = 0.13 + fwdSwingR * amp;
 
@@ -5805,15 +6333,15 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
     // Non-Penetrating Opponent Shoulder/Rib Shielding Arm IK (`jostleWeight > 0.12`, fixes `v9_03`!)
     if (
       jostleWeight > 0.12 &&
-      oppDist > 0.05 &&
+      jDist > 0.05 &&
       Math.abs(oppLocalFwd) < 0.95 &&
       airborneBlend < 0.3 // aerial duels keep the raised balance arms (no chest-height shielding)
     ) {
       // Contact barrier sits 0.29m outside opponent's torso center so the forearm NEVER pierces their chest!
-      const invOpp = 1.0 / oppDist;
-      const surfWorldX = wx + oppWorldDx - oppWorldDx * invOpp * 0.29;
-      const surfWorldZ = wy + oppWorldDy - oppWorldDy * invOpp * 0.29;
-      worldToBodySpace(surfWorldX, 1.14, surfWorldZ, actor, _oppSurfaceBS);
+      const invOpp = 1.0 / jDist;
+      const surfWorldX = wx + jDx - jDx * invOpp * 0.29;
+      const surfWorldZ = wy + jDy - jDy * invOpp * 0.29;
+      worldToBodySpace(surfWorldX, 1.1, surfWorldZ, actor, _oppSurfaceBS);
 
       // Keep elbow bent athletically (~65°-85°) in the space between the two athletes
       const shieldBlend = Math.min(0.88, jostleWeight * 0.92);
@@ -5895,6 +6423,223 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
     wristWorldFloorY,
     actor
   );
+}
+
+// ============================================================================
+// 4b. PRE-MATCH SHOWCASE STANCE (TV line-up archetypes: folded arms / hands on hips)
+// ============================================================================
+// Research: research_notes/FIFA PES keeper dives and contact/presentation_models_and_kits.md (KQ1, KQ3).
+// TV line-up poses: folded arms (slightly off-centre, forearms crossed just below the pectorals) and
+// stoic hands-on-hips (palms on the iliac crest, elbows out and a little back). Idle layers: breathing
+// 15-20/min with 1-2 cm chest travel (inhale ~58% of the cycle, shoulders lag the chest ~0.15 s),
+// contrapposto with a 4-8 s lateral weight transfer, a few mm of head float, head turned slightly to
+// camera. Hips stay at bind height (only the free knee softens). Timers are non-commensurate.
+const SHOWCASE_BREATH_PERIOD_S = [3.4, 3.7]; // 17.6 and 16.2 breaths/min
+const SHOWCASE_INHALE_FRAC = 0.58;
+const SHOWCASE_SHOULDER_LAG_S = 0.16;
+const SHOWCASE_WEIGHT_PERIOD_S = [6.3, 7.4]; // lateral weight-transfer cycle (4-8 s band)
+// Targets for the folded-arms pose, chest-bone local (chest bone at bind y = 1.285, pecs end ~1.25).
+// Right forearm crosses on top, left tucked beneath; the whole fold sits ~1.5 cm off-centre.
+const SC_FOLD_WRIST_L = new THREE.Vector3(-0.098, -0.07, 0.172);
+const SC_FOLD_WRIST_R = new THREE.Vector3(0.122, -0.046, 0.2);
+const SC_FOLD_POLE_L = new THREE.Vector3(0.34, -0.88, 0.32).normalize();
+const SC_FOLD_POLE_R = new THREE.Vector3(-0.3, -0.88, 0.38).normalize();
+const SC_FOLD_PALM_L = new THREE.Vector3(-0.25, 0.1, -0.96).normalize();
+const SC_FOLD_FINGER_L = new THREE.Vector3(-0.85, -0.2, -0.25).normalize();
+const SC_FOLD_PALM_R = new THREE.Vector3(0.25, 0.05, -0.96).normalize();
+const SC_FOLD_FINGER_R = new THREE.Vector3(0.8, -0.45, -0.2).normalize();
+// Hands-on-hips targets, hips-bone local (hips bone at bind y = 0.945; iliac crest ~ +0.06).
+const SC_HIPS_WRIST_X = 0.171;
+const SC_HIPS_WRIST_Y = 0.07;
+const SC_HIPS_WRIST_Z = -0.018;
+const SC_HIPS_POLE_L = new THREE.Vector3(0.86, -0.08, -0.5).normalize();
+const SC_HIPS_POLE_R = new THREE.Vector3(-0.86, -0.08, -0.5).normalize();
+const SC_HIPS_PALM_L = new THREE.Vector3(-1, 0, 0.08).normalize();
+const SC_HIPS_PALM_R = new THREE.Vector3(1, 0, 0.08).normalize();
+const SC_HIPS_FINGER = new THREE.Vector3(0, -0.62, 0.78).normalize();
+const _scShL = new THREE.Vector3();
+const _scShR = new THREE.Vector3();
+const _scHandL = new THREE.Vector3();
+const _scHandR = new THREE.Vector3();
+
+function showcaseBreathCurve(tSec, period) {
+  const p = (((tSec / period) % 1) + 1) % 1;
+  return p < SHOWCASE_INHALE_FRAC
+    ? 0.5 - 0.5 * Math.cos((Math.PI * p) / SHOWCASE_INHALE_FRAC)
+    : 0.5 + 0.5 * Math.cos((Math.PI * (p - SHOWCASE_INHALE_FRAC)) / (1 - SHOWCASE_INHALE_FRAC));
+}
+
+/**
+ * Animates one showcase captain. `style` 0 = folded arms, 1 = hands on hips. `towardCentre` is +1 for
+ * the captain standing left of centre (turns his torso right toward the middle), -1 for the other.
+ */
+function animateShowcaseCaptain(cap, style, towardCentre, nowSec, dt, camX, camY, camZ) {
+  const bones = cap.bones;
+  const sgn = towardCentre;
+  const seed = cap.phaseSeed;
+  const tOff = nowSec + seed * 1.7;
+
+  // Breathing: chest leads, shoulders lag, 0..1 (inhale = 1)
+  const period = SHOWCASE_BREATH_PERIOD_S[style];
+  const breath = showcaseBreathCurve(tOff, period);
+  const breathSh = showcaseBreathCurve(tOff - SHOWCASE_SHOULDER_LAG_S, period);
+
+  // Contrapposto: weight mostly on `loadSign` leg, drifting over a 6-7 s cycle (feet stay planted).
+  const loadSign = style === 0 ? 1 : -1; // +1 = athlete's left leg carries the weight
+  const wPeriod = SHOWCASE_WEIGHT_PERIOD_S[style];
+  const weightW = 0.62 + 0.38 * Math.sin((tOff * Math.PI * 2) / wPeriod);
+  const pelvisShiftX = loadSign * (0.008 + 0.017 * weightW);
+  const hipsRz = loadSign * (0.012 + 0.03 * weightW); // loaded hip rides up
+  const spineRz = -loadSign * 0.012 * weightW;
+  const chestRz = -loadSign * (0.008 + 0.018 * weightW); // shoulders counter-tilt
+
+  const twist = -sgn * 0.05;
+  bones[B_HIPS].position.set(pelvisShiftX, HIPS_BIND_Y - 0.006 - 0.004 * weightW, 0.004 * breath);
+  dampBoneEuler(bones[B_HIPS], 0.0, twist * 1.1, hipsRz, 0.12, dt);
+  dampBoneEuler(bones[B_SPINE], 0.015 - 0.008 * breath, twist, spineRz, 0.12, dt);
+  // Inhale extends the thoracic spine slightly and lifts the sternum ~1.5 cm (chest bone y offset).
+  const chestRxBase = style === 0 ? 0.0 : -0.015;
+  dampBoneEuler(bones[B_CHEST], chestRxBase - 0.022 * breath, twist, chestRz, 0.1, dt);
+  bones[B_CHEST].position.set(0, 0.2 + 0.006 * breath, 0.003 * breath);
+
+  _qSpineBS.multiplyQuaternions(bones[B_HIPS].quaternion, bones[B_SPINE].quaternion);
+  _qChestBS.multiplyQuaternions(_qSpineBS, bones[B_CHEST].quaternion);
+  _pSpineBS.set(0, 0.14, 0).applyQuaternion(bones[B_HIPS].quaternion).add(bones[B_HIPS].position);
+  _pChestBS.copy(bones[B_CHEST].position).applyQuaternion(_qSpineBS).add(_pSpineBS);
+
+  const capScaleY = Math.max(0.5, cap.bodyScaleGroup.scale.y);
+  const capAnkleWorldY = cap.root.position.y + SOLE_HEIGHT * capScaleY;
+  const capKneeWorldY = cap.root.position.y + 0.056 * capScaleY;
+  const capWristWorldY = cap.root.position.y + 0.046 * capScaleY;
+
+  // Feet: loaded foot under its hip, free foot a little forward/out with the toe turned out.
+  const loadedX = loadSign * 0.098;
+  const freeX = -loadSign * 0.132;
+  const footLx = loadSign > 0 ? loadedX : freeX;
+  const footRx = loadSign > 0 ? freeX : loadedX;
+  const footLz = loadSign > 0 ? 0.0 : 0.085;
+  const footRz = loadSign > 0 ? 0.085 : 0.0;
+  const yawL = loadSign > 0 ? 0.08 : 0.24;
+  const yawR = loadSign > 0 ? -0.24 : -0.08;
+  solveAndDampLegIK(
+    bones[B_HIPS],
+    bones[B_HIP_L],
+    bones[B_KNEE_L],
+    bones[B_ANKLE_L],
+    HIP_SOCKET_L,
+    _tmpFootL.set(footLx, minBodyYForWorldFloor(footLx, capAnkleWorldY, cap), footLz),
+    _poleL,
+    0.0,
+    0.08,
+    dt,
+    yawL,
+    0,
+    capAnkleWorldY,
+    capKneeWorldY,
+    cap
+  );
+  solveAndDampLegIK(
+    bones[B_HIPS],
+    bones[B_HIP_R],
+    bones[B_KNEE_R],
+    bones[B_ANKLE_R],
+    HIP_SOCKET_R,
+    _tmpFootR.set(footRx, minBodyYForWorldFloor(footRx, capAnkleWorldY, cap), footRz),
+    _poleR,
+    0.0,
+    0.08,
+    dt,
+    yawR,
+    0,
+    capAnkleWorldY,
+    capKneeWorldY,
+    cap
+  );
+
+  // Shoulders rise ~7 mm on the (lagged) inhale; hands-on-hips also draws them slightly back.
+  const shBack = style === 1 ? -0.008 : 0.004;
+  _scShL.copy(SH_SOCKET_L);
+  _scShL.y += 0.007 * breathSh;
+  _scShL.z += shBack;
+  _scShR.copy(SH_SOCKET_R);
+  _scShR.y += 0.007 * breathSh;
+  _scShR.z += shBack;
+  bones[B_SH_L].position.copy(_scShL);
+  bones[B_SH_R].position.copy(_scShR);
+
+  let poleL;
+  let poleR;
+  let palmL;
+  let palmR;
+  let fingerL;
+  let fingerR;
+  if (style === 0) {
+    _scHandL.copy(SC_FOLD_WRIST_L).applyQuaternion(_qChestBS).add(_pChestBS);
+    _scHandR.copy(SC_FOLD_WRIST_R).applyQuaternion(_qChestBS).add(_pChestBS);
+    poleL = SC_FOLD_POLE_L;
+    poleR = SC_FOLD_POLE_R;
+    palmL = _palmNormL.copy(SC_FOLD_PALM_L).applyQuaternion(_qChestBS);
+    palmR = _palmNormR.copy(SC_FOLD_PALM_R).applyQuaternion(_qChestBS);
+    fingerL = _fingerDirL.copy(SC_FOLD_FINGER_L).applyQuaternion(_qChestBS);
+    fingerR = _fingerDirR.copy(SC_FOLD_FINGER_R).applyQuaternion(_qChestBS);
+  } else {
+    const hq = bones[B_HIPS].quaternion;
+    const hp = bones[B_HIPS].position;
+    _scHandL.set(SC_HIPS_WRIST_X, SC_HIPS_WRIST_Y, SC_HIPS_WRIST_Z).applyQuaternion(hq).add(hp);
+    _scHandR.set(-SC_HIPS_WRIST_X, SC_HIPS_WRIST_Y, SC_HIPS_WRIST_Z).applyQuaternion(hq).add(hp);
+    poleL = SC_HIPS_POLE_L;
+    poleR = SC_HIPS_POLE_R;
+    palmL = _palmNormL.copy(SC_HIPS_PALM_L).applyQuaternion(hq);
+    palmR = _palmNormR.copy(SC_HIPS_PALM_R).applyQuaternion(hq);
+    fingerL = _fingerDirL.copy(SC_HIPS_FINGER).applyQuaternion(hq);
+    fingerR = _fingerDirR.copy(SC_HIPS_FINGER).applyQuaternion(hq);
+  }
+  solveAndDampArmIK(
+    _qChestBS,
+    _pChestBS,
+    bones[B_SH_L],
+    bones[B_EL_L],
+    bones[B_WRIST_L],
+    _scShL,
+    _scHandL,
+    poleL,
+    1,
+    0.09,
+    dt,
+    palmL,
+    fingerL,
+    capWristWorldY,
+    cap
+  );
+  solveAndDampArmIK(
+    _qChestBS,
+    _pChestBS,
+    bones[B_SH_R],
+    bones[B_EL_R],
+    bones[B_WRIST_R],
+    _scShR,
+    _scHandR,
+    poleR,
+    -1,
+    0.09,
+    dt,
+    palmR,
+    fingerR,
+    capWristWorldY,
+    cap
+  );
+
+  // Head: level (counter the contrapposto roll), a slight turn toward the camera, a few mm of float.
+  const dxC = camX - cap.root.position.x;
+  const dzC = camZ - cap.root.position.z;
+  const camYawRel = wrapAngleRad(Math.atan2(dxC, dzC) - cap.root.rotation.y - twist * 3.1);
+  const headYaw = Math.max(-0.45, Math.min(0.45, camYawRel * 0.75)) + seededNoise2D(seed, tOff * 0.23) * 0.05;
+  const eyeY = cap.root.position.y + 1.62 * capScaleY;
+  const headPitch = Math.max(-0.12, Math.min(0.12, -Math.atan2(camY - eyeY, Math.hypot(dxC, dzC)) * 0.5)) +
+    seededNoise2D(tOff * 0.31, seed) * 0.018 + 0.012 * breath;
+  const rollComp = -(hipsRz + spineRz + chestRz);
+  dampBoneEuler(bones[B_NECK], headPitch * 0.4, headYaw * 0.35, rollComp * 0.6, 0.16, dt);
+  dampBoneEuler(bones[B_HEAD], headPitch * 0.6, headYaw * 0.65, rollComp * 0.4, 0.16, dt);
 }
 
 // ============================================================================
@@ -7412,30 +8157,12 @@ export class ClassicFifa3DEngine {
       }
     }
 
-    // 3D On-Pitch Match Official (`IMG_0354.jpeg`): high-contrast yellow or electric-cyan referee kit
-    const awayShirtLc = String(kits.awayOutfield.shirt || "").toLowerCase();
-    const homeShirtLc = String(kits.homeOutfield.shirt || "").toLowerCase();
-    const yellowClash = [awayShirtLc, homeShirtLc].some(
-      (c) => c.includes("ea") || c.includes("fa") || c.includes("fd") || c.includes("eb") || c.includes("f5")
-    );
-    const refShirtHex = yellowClash ? "#06b6d4" : "#facc15";
-    const refKit = {
-      shirt: refShirtHex,
-      sleeves: refShirtHex,
-      trim: "#0f172a",
-      shorts: "#0f172a",
-      shortsStripe: refShirtHex,
-      socks: "#0f172a",
-      sockBand: refShirtHex,
-      boots: "#0f172a",
-      bootAccent: "#f8fafc",
-      numberColor: "#0f172a",
-      numberOutline: "#f8fafc",
-      pattern: "solid",
-    };
+    // 3D On-Pitch Match Official: kit from the five-step resolver (black, yellow, blue, red, green, purple;
+    // first colour perceptually clear of both outfield kits and both goalkeepers, IFAB Law 4).
+    const refKit = kits.referee;
     this.refereeActor = createFootballerActor({
       kit: refKit,
-      shirtNumber: 0,
+      shirtNumber: "",
       surname: "REFEREE",
       footballerId: "official-referee-1",
       clubShort: "REF",
@@ -7599,106 +8326,8 @@ export class ClassicFifa3DEngine {
 
       if (this.showcaseCaptains) {
         this.showcaseCaptains.forEach((cap, cIdx) => {
-          const sgn = cIdx === 0 ? 1 : -1;
-          const breathe = seededNoise2D(cap.phaseSeed, nowSec * 0.8) * 0.008;
-          const bones = cap.bones;
-          bones[B_HIPS].position.set(0, HIPS_BIND_Y - 0.042 + breathe, 0);
-          dampBoneEuler(bones[B_HIPS], 0.03, -sgn * 0.06, sgn * 0.02, 0.08, dt);
-          dampBoneEuler(bones[B_SPINE], 0.03, -sgn * 0.05, -sgn * 0.015, 0.08, dt);
-          dampBoneEuler(bones[B_CHEST], 0.02, -sgn * 0.05, -sgn * 0.015, 0.08, dt);
-
-          _qSpineBS.multiplyQuaternions(bones[B_HIPS].quaternion, bones[B_SPINE].quaternion);
-          _qChestBS.multiplyQuaternions(_qSpineBS, bones[B_CHEST].quaternion);
-          _pSpineBS
-            .set(0, 0.14, 0)
-            .applyQuaternion(bones[B_HIPS].quaternion)
-            .add(bones[B_HIPS].position);
-          _pChestBS.set(0, 0.20, 0).applyQuaternion(_qSpineBS).add(_pSpineBS);
-
-          const capScaleY = Math.max(0.5, cap.bodyScaleGroup.scale.y);
-          const capAnkleWorldY = cap.root.position.y + SOLE_HEIGHT * capScaleY;
-          const capKneeWorldY = cap.root.position.y + 0.056 * capScaleY;
-          const capWristWorldY = cap.root.position.y + 0.046 * capScaleY;
-
-          solveAndDampLegIK(
-            bones[B_HIPS],
-            bones[B_HIP_L],
-            bones[B_KNEE_L],
-            bones[B_ANKLE_L],
-            HIP_SOCKET_L,
-            _tmpFootL.set(0.116, minBodyYForWorldFloor(0.116, capAnkleWorldY, cap), 0.048 * sgn),
-            _poleL,
-            0.0,
-            0.06,
-            dt,
-            -0.06,
-            0,
-            capAnkleWorldY,
-            capKneeWorldY,
-            cap
-          );
-          solveAndDampLegIK(
-            bones[B_HIPS],
-            bones[B_HIP_R],
-            bones[B_KNEE_R],
-            bones[B_ANKLE_R],
-            HIP_SOCKET_R,
-            _tmpFootR.set(-0.116, minBodyYForWorldFloor(-0.116, capAnkleWorldY, cap), -0.042 * sgn),
-            _poleR,
-            0.0,
-            0.06,
-            dt,
-            0.06,
-            0,
-            capAnkleWorldY,
-            capKneeWorldY,
-            cap
-          );
-
-          _elPoleL.set(0.45, -0.25, -0.86).normalize();
-          _elPoleR.set(-0.45, -0.25, -0.86).normalize();
-          solveAndDampArmIK(
-            _qChestBS,
-            _pChestBS,
-            bones[B_SH_L],
-            bones[B_EL_L],
-            bones[B_WRIST_L],
-            SH_SOCKET_L,
-            _tmpHandL.set(0.215, 0.96 + breathe, 0.08),
-            _elPoleL,
-            1,
-            0.07,
-            dt,
-            null,
-            null,
-            capWristWorldY,
-            cap
-          );
-          solveAndDampArmIK(
-            _qChestBS,
-            _pChestBS,
-            bones[B_SH_R],
-            bones[B_EL_R],
-            bones[B_WRIST_R],
-            SH_SOCKET_R,
-            _tmpHandR.set(-0.215, 0.96 + breathe, 0.07),
-            _elPoleR,
-            -1,
-            0.07,
-            dt,
-            null,
-            null,
-            capWristWorldY,
-            cap
-          );
-          dampBoneEuler(
-            bones[B_HEAD],
-            0.03,
-            Math.sin(nowSec * 1.2 + cap.phaseSeed) * 0.08 - sgn * 0.08,
-            0,
-            0.08,
-            dt
-          );
+          // Home captain (left of centre): arms folded; away captain: hands on hips.
+          animateShowcaseCaptain(cap, cIdx, cIdx === 0 ? 1 : -1, nowSec, dt, this.camPos.x, this.camPos.y, this.camPos.z);
         });
       }
 
@@ -7820,6 +8449,16 @@ export class ClassicFifa3DEngine {
       const elevBase = cueBase + pps * 2;
       const hasPlayerElevWords = currPacked.length >= elevBase + pps * 2;
       const prevHasElevWords = p0.length >= elevBase + pps * 2;
+      // Round-5 contact words follow the elev words (absent on older WASM -> distance-only jostle).
+      const contactBase = elevBase + pps * 2;
+      const hasPlayerContactWords = currPacked.length >= contactBase + pps * 2;
+      // Did the sim advance since the last rendered frame? (cheap fingerprint: clock, ball, player positions)
+      let simFingerprint = currPacked[1] * 31 + currPacked[9] * 7 + currPacked[10] * 3 + currPacked[11];
+      for (let m = 0; m < pps * 2 && 18 + m * 10 + 5 < currPacked.length; m++) {
+        simFingerprint = (simFingerprint * 33 + currPacked[18 + m * 10 + 4] + currPacked[18 + m * 10 + 5]) | 0;
+      }
+      const simStepped = simFingerprint !== this._lastSimFingerprint;
+      this._lastSimFingerprint = simFingerprint;
 
       this.ballMesh.position.set(ballX, this.ballRadius + Math.max(0, ballZ), ballY);
       const bSpeed = Math.hypot(ballVx, ballVy);
@@ -7949,6 +8588,8 @@ export class ClassicFifa3DEngine {
         const cueDirBam = (cueWord >>> 12) & 0xffff;
         const cueHasDir = ((cueWord >>> 28) & 0x1) === 1;
         const actionDirRad = cueHasDir ? (cueDirBam * Math.PI * 2) / 65536 : null;
+        const diveKind = (cueWord >>> 29) & 0x7;
+        const contactWord = hasPlayerContactWords ? currPacked[contactBase + n] >>> 0 : 0;
 
         const actor = this.actors[n];
         if (sentOff) {
@@ -8025,6 +8666,11 @@ export class ClassicFifa3DEngine {
             hasAuthoritativeKickCue: hasPlayerElevWords,
             actionTicks,
             actionDirRad,
+            diveKind,
+            subTick: tInterp,
+            simStepped,
+            hasContactWord: hasPlayerContactWords,
+            contactWord,
             ballX,
             ballY,
             ballZ,
@@ -8118,20 +8764,39 @@ export class ClassicFifa3DEngine {
 
       // Animate 3D On-Pitch Referee (`IMG_0354.jpeg`): smooth diagonal officiating run + restart whistle signal
       if (this.refereeActor) {
-        this.refereeActor.root.visible = true;
-        let goalRefX = Math.max(-halfL + 3.0, Math.min(halfL - 3.0, ballX * 0.64 - 3.8));
-        let goalRefY = Math.max(-halfW + 2.2, Math.min(halfW - 2.2, ballY * 0.48 - 5.4));
-        const dBall = Math.hypot(goalRefX - ballX, goalRefY - ballY);
-        if (dBall < 3.4) {
-          goalRefY = ballY >= 0 ? Math.max(-halfW + 2.0, ballY - 4.8) : Math.min(halfW - 2.0, ballY + 4.8);
-        }
+        // Instant replays re-render recorded frames that carry no referee state: freeze the official
+        // where he stood when the replay started instead of re-simulating him from the replayed ball
+        // (he used to shadow the carrier), and hide him if the replayed ball comes within 3.5 m.
+        const inReplay = !!(replayOpts && replayOpts.active);
         const prevRx = this.refPos.x;
         const prevRy = this.refPos.y;
-        const stepBlend = 1.0 - Math.exp(-dt * 2.8);
-        const nextRx = prevRx + (goalRefX - prevRx) * stepBlend;
-        const nextRy = prevRy + (goalRefY - prevRy) * stepBlend;
-        const rvx = (nextRx - prevRx) / Math.max(0.004, dt);
-        const rvy = (nextRy - prevRy) / Math.max(0.004, dt);
+        let nextRx = prevRx;
+        let nextRy = prevRy;
+        if (!inReplay) {
+          let goalRefX = Math.max(-halfL + 3.0, Math.min(halfL - 3.0, ballX * 0.64 - 3.8));
+          let goalRefY = Math.max(-halfW + 2.2, Math.min(halfW - 2.2, ballY * 0.48 - 5.4));
+          const dBall = Math.hypot(goalRefX - ballX, goalRefY - ballY);
+          if (dBall < REF_MIN_BALL_DIST_M) {
+            goalRefY = ballY >= 0 ? Math.max(-halfW + 2.0, ballY - 4.8) : Math.min(halfW - 2.0, ballY + 4.8);
+          }
+          const stepBlend = 1.0 - Math.exp(-dt * 2.8);
+          nextRx = prevRx + (goalRefX - prevRx) * stepBlend;
+          nextRy = prevRy + (goalRefY - prevRy) * stepBlend;
+          // Never stand inside the play: push radially out to the minimum distance from the ball.
+          const dx = nextRx - ballX;
+          const dy = nextRy - ballY;
+          const d = Math.hypot(dx, dy);
+          if (d < REF_MIN_BALL_DIST_M) {
+            const ux = d > 1e-3 ? dx / d : 0;
+            const uy = d > 1e-3 ? dy / d : ballY >= 0 ? -1 : 1;
+            nextRx = Math.max(-halfL + 1.0, Math.min(halfL - 1.0, ballX + ux * REF_MIN_BALL_DIST_M));
+            nextRy = Math.max(-halfW + 1.0, Math.min(halfW - 1.0, ballY + uy * REF_MIN_BALL_DIST_M));
+          }
+        }
+        this.refereeActor.root.visible =
+          !inReplay || Math.hypot(nextRx - ballX, nextRy - ballY) >= REF_MIN_BALL_DIST_M;
+        const rvx = inReplay ? 0 : (nextRx - prevRx) / Math.max(0.004, dt);
+        const rvy = inReplay ? 0 : (nextRy - prevRy) / Math.max(0.004, dt);
         const rax = (rvx - this.refVel.x) / Math.max(0.01, dt);
         const ray = (rvy - this.refVel.y) / Math.max(0.01, dt);
         this.refPos.set(nextRx, nextRy);
