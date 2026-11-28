@@ -92,6 +92,27 @@ after the elev words. Detection: `hasPlayerContactWords = currPacked.length >= c
 The renderer uses `in_contact`/`contact_dir`/`strength` to drive the shoulder lean, shielding arm and head
 turn instead of the current distance-only `jostleWeight`.
 
+**Q's final values (round 5, `sim/psfc-sim/src/avoidance.rs`, `state.rs::ContactInfo`; details in
+`docs/body-contact-and-jostling.md`):**
+- Packing: `ContactInfo::pack_word()` / `unpack_word()` (psfc-sim), pushed as `i32` per player in
+  `st.players` order (home 0..n, then away 0..n), exactly the bit layout above; bits 29..=31 are always 0.
+- `contact_strength_permille = clamp(closing / 6 m/s, 0, 1) * 1000` (`CONTACT_FULL_MM_S = 6000`), so the
+  sim's 4.8 m/s hard-contact threshold is 800. `closing` = the larger of the start-of-tick velocity
+  closing along the contact normal and the centre approach rate over the tick. While the contact persists
+  the value is `max(now, previous * 0.92)` (`CONTACT_DECAY_MILLI = 920`, half-life about 8 ticks); it is
+  0 whenever `in_contact = 0`. Suggested renderer bands (report): < 170 jostle, 170-500 firm shoulder,
+  > 500 impact.
+- `in_contact`: centre distance after resolution `< 0.81 m + 0.01 m = 0.82 m` (shell sum + `CONTACT_SLOP_MM`),
+  to the nearest body (teammate or opponent); `contact_dir_bam` points at that body, 0 when not in contact.
+- `other_is_carrier`: the touching body owns the ball this tick.
+- `yielded_this_tick`: the separation solver (shell or core) moved this body by more than 1 mm this tick
+  (also set when not in contact, e.g. the tick a pair separates).
+- Distances the renderer can expect: an open side-by-side jostle settles centres at about 0.58 m
+  (`JOSTLE_RADIUS_MM = 290`); all other contacts at about 0.80 m (shell); torso centres never below 0.49 m
+  (hard core `CORE_RADIUS_MM = 250`, 1 cm slop). Attach the contact pose below about 0.60 m, ease in from 0.8 m.
+- The contact fields are sim state (the outcome ladder reads last tick's `in_contact`): serialized with
+  `serde(default)`, hashed only when non-default.
+
 ## 4. File ownership (to keep merges clean)
 - **P**: `sim.rs` dive/GettingUp lifecycle and the `GoalScored` branch of `tick()`, `state.rs` enum changes,
   `lib.rs` action code 8 and cue bits 29..=31, tests under `sim/psfc-sim/tests/goalkeeper_*`.

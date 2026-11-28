@@ -85,9 +85,24 @@ fn run_match(snap: &FixtureSnapshot, m: &mut ContactMetrics) {
                 }
                 let d = ((pos[a].0 - pos[b].0).powi(2) + (pos[a].1 - pos[b].1).powi(2)).sqrt();
                 let k = a * n + b;
-                if d < BODY_SUM_M {
+                // Round 5: an open side-by-side jostle pair legitimately settles at the 0.58 m
+                // shoulder-contact distance (docs/body-contact-and-jostling.md); measured against
+                // the 0.8 m disc it would read as a 20+ cm "overlap" stuck for up to 60 ticks at
+                // < 0.5 m/s relative speed (first run: 32-35 "slow stuck" pairs, max 0.230 m), so
+                // such pairs are judged against their own radius.
+                let stride = st.players[0].len().max(st.players[1].len());
+                let fid = |i: usize| flat[i].team.index() * stride + flat[i].index;
+                let jostling = flat[a].jostle_partner as usize == fid(b) + 1
+                    && flat[b].jostle_partner as usize == fid(a) + 1
+                    && flat[a].jostle_ticks < psfc_sim::avoidance::JOSTLE_MAX_TICKS;
+                let body_sum = if jostling {
+                    2.0 * psfc_sim::avoidance::JOSTLE_RADIUS_MM as f64 / 1000.0 - 0.02
+                } else {
+                    BODY_SUM_M
+                };
+                if d < body_sum {
                     m.overlap_pair_ticks += 1;
-                    m.max_overlap_m = m.max_overlap_m.max(BODY_SUM_M - d);
+                    m.max_overlap_m = m.max_overlap_m.max(body_sum - d);
                     if streak[k] == 0 {
                         m.collision_onsets += 1;
                     }
@@ -374,14 +389,30 @@ fn push_out_is_position_only_capped_and_spares_class0() {
         mass: 90,
         active: true,
         stuck_ticks: 0,
+        ..Body::default()
     };
-    let mut b = vec![mk(0, 0), mk(300, 2), mk(600, 3)];
+    // Round 5: the class-0 exemption is a soft-shell (personal space, 0.5-0.81 m) rule. Centres
+    // 0.6 m apart overlap only the shell (21 cm deep), so class 0 stays put and the others move at
+    // most the 6 cm deep-shell cap.
+    let mut b = vec![mk(0, 0), mk(600, 2), mk(1_200, 3)];
     let before = b.clone();
     let d = avoidance::resolve_overlaps(&mut b);
     assert_eq!(b[0].pos, before[0].pos, "class 0 displaced");
     for (i, x) in b.iter().enumerate() {
         assert_eq!(x.vel, before[i].vel);
         assert!(d[i].len() <= Fp::from_milli(avoidance::PUSH_CAP_DEEP_MM + 1));
+    }
+    // Inside the hard core (0.3 m < 0.5 m, the torso) nobody is exempt any more (FIFA 12 Player
+    // Impact Engine: the carrier is displaced too); equal bodies share the projection and nobody
+    // exceeds the shell cap plus the 5 m/s depenetration cap. Velocities are still untouched.
+    let mut b = vec![mk(0, 0), mk(300, 2)];
+    let before = b.clone();
+    let d = avoidance::resolve_overlaps(&mut b);
+    assert!(b[0].pos.x < Fp::ZERO, "core: class 0 shares the correction");
+    assert!((b[1].pos - b[0].pos).len() >= Fp::from_milli(2 * avoidance::CORE_RADIUS_MM - avoidance::CORE_SLOP_MM));
+    for (i, x) in b.iter().enumerate() {
+        assert_eq!(x.vel, before[i].vel);
+        assert!(d[i].len() <= Fp::from_milli(avoidance::PUSH_CAP_DEEP_MM + avoidance::CORE_CAP_MM + 1));
     }
     // A shallow overlap moves at most the 3 cm cap per tick.
     let mut b = vec![mk(0, 2), mk(700, 2)];
@@ -476,6 +507,7 @@ fn run_scenario(mut rs: Vec<Runner>, ticks: u32) -> ScenarioResult {
                 mass: 90,
                 active: true,
                 stuck_ticks: stuck[i],
+                ..Body::default()
             })
             .collect();
         let before: Vec<Vec2> = bodies.iter().map(|b| b.vel).collect();

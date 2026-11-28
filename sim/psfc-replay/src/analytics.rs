@@ -35,6 +35,10 @@ const GOAL_SHOT_LOOKBACK_TICKS: u32 = 10 * TICKS_PER_SECOND;
 // Movement-coordination metrics (round 3, see docs/04 / the research report "What to measure").
 /// Centre-to-centre distance below which two players overlap (the sim's `min_sep`, 2 x body radius 0.4 m).
 const OVERLAP_DIST_M: f64 = 0.8;
+/// Round 5: rest distance of an open side-by-side jostle (2 x `avoidance::JOSTLE_RADIUS_MM`). A pair
+/// whose `PlayerState::jostle_partner` fields point at each other (and `jostle_ticks` is still open)
+/// is judged against this instead of `OVERLAP_DIST_M`, so legal shoulder contact is not an overlap.
+const JOSTLE_DIST_M: f64 = 0.58;
 /// An overlap episode longer than this many consecutive open-play ticks is a "stuck pair".
 const STUCK_TICKS: u32 = 10;
 /// Overlap depth above which a contact counts as real penetration rather than resting contact
@@ -210,6 +214,9 @@ struct DiveTrack {
     in_goal: bool,
     /// The previous sampled tick was `MatchPhase::GoalScored`.
     prev_gs: bool,
+    /// The action on the previous sampled tick: a Diving / GettingUp / Cooldown counter that does
+    /// not change between GoalScored ticks is the frozen-keeper signal.
+    prev_action: PlayerActionState,
 }
 
 /// Round 5: depth-aware overlap accumulator (match-level, open play, all on-pitch pairs).
@@ -230,6 +237,9 @@ struct DepthAcc {
     onset_speed_shallow: Mean,
     /// Episodes already overlapping on the first open-play tick after a stoppage.
     restart_eps: u64,
+    /// Round 5: pair-ticks of an open mutual jostle closer than 0.8 m (judged against
+    /// `JOSTLE_DIST_M`, so excluded from the depth measures above).
+    jostle_pair_ticks: u64,
 }
 
 /// Per-pair state of the current overlap episode for [`DepthAcc`].
@@ -723,13 +733,13 @@ fn dive_step(a: &mut SideAcc, slot: usize, p: &PlayerState, tick: u32, gs: bool)
         None => {
             if diving {
                 a.dives += 1;
-                a.dive_frozen_ticks += u64::from(gs);
                 track = Some(DiveTrack {
                     start: tick,
                     dive_end: None,
                     down: u32::from(down),
                     in_goal: gs,
                     prev_gs: gs,
+                    prev_action: p.action,
                 });
             }
         }
@@ -743,12 +753,18 @@ fn dive_step(a: &mut SideAcc, slot: usize, p: &PlayerState, tick: u32, gs: bool)
                     close_dive_phase(a, t, tick);
                 }
             }
+            // Frozen = grounded action whose state (counter) did not advance since the previous
+            // sampled tick while the phase is GoalScored. Before round 5 tick() returned early in
+            // that phase, so every such tick counted; now a counting-down dive or get-up does not.
             let busy = matches!(
                 p.action,
-                PlayerActionState::Diving { .. } | PlayerActionState::Cooldown { .. }
+                PlayerActionState::Diving { .. }
+                    | PlayerActionState::GettingUp { .. }
+                    | PlayerActionState::Cooldown { .. }
             );
-            a.dive_frozen_ticks += u64::from(busy && gs);
+            a.dive_frozen_ticks += u64::from(busy && gs && t.prev_gs && p.action == t.prev_action);
             t.prev_gs = gs;
+            t.prev_action = p.action;
             if matches!(p.action, PlayerActionState::Normal) {
                 a.dive_to_normal.add(f64::from(tick.saturating_sub(t.start)));
                 track = None;
@@ -1364,6 +1380,14 @@ pub fn analyze_seed(cfg: &AnalyzeConfig, seed: u64) -> Result<SeedReport, String
                     .map_or((0.0, 0.0), |p| v2(p.vel))
             };
             let carrier_flat = carrier.map(|(cs, ci)| cs.index() * per_side + ci);
+            // Round 5: open jostle partner as a flat index (`side * per_side + slot`, the sim's
+            // frame id, since per_side == the avoidance frame stride).
+            let jostle_of = |k: usize| -> Option<usize> {
+                let p = st.players[k / per_side].get(k % per_side)?;
+                (p.jostle_partner > 0
+                    && p.jostle_ticks < psfc_sim::avoidance::JOSTLE_MAX_TICKS)
+                    .then(|| usize::from(p.jostle_partner) - 1)
+            };
             let mut tick_hit = [false; 4];
             let mut tick_deep = [false; 4];
             let (mut tick_gt5, mut tick_gt10) = (false, false);
@@ -1378,8 +1402,11 @@ pub fn analyze_seed(cfg: &AnalyzeConfig, seed: u64) -> Result<SeedReport, String
                     let d = pair.map_or(f64::INFINITY, |(x, y)| {
                         ((x.0 - y.0).powi(2) + (x.1 - y.1).powi(2)).sqrt()
                     });
-                    if d < OVERLAP_DIST_M {
-                        let depth_m = OVERLAP_DIST_M - d;
+                    let jostle = jostle_of(a) == Some(b) && jostle_of(b) == Some(a);
+                    let rest_m = if jostle { JOSTLE_DIST_M } else { OVERLAP_DIST_M };
+                    depth.jostle_pair_ticks += u64::from(jostle && d < OVERLAP_DIST_M);
+                    if d < rest_m {
+                        let depth_m = rest_m - d;
                         let with_carrier = carrier_flat.is_some_and(|c| c == a || c == b);
                         depth.depth_cm.add(depth_m * 100.0);
                         depth.depth_max_cm = depth.depth_max_cm.max(depth_m * 100.0);
@@ -2177,6 +2204,10 @@ pub fn analyze_seed(cfg: &AnalyzeConfig, seed: u64) -> Result<SeedReport, String
             "collisions.depth.restart_onset_episodes_per_10min".into(),
             per10(depth.restart_eps),
         );
+        m.insert(
+            "collisions.depth.jostle_pair_ticks_per_10min".into(),
+            per10(depth.jostle_pair_ticks),
+        );
         let mut cv = a.corr_vel.clone();
         let over = cv
             .iter()
@@ -2579,14 +2610,15 @@ pub fn metric_definitions() -> BTreeMap<String, String> {
         ("gk.line_dist_mean_m / gk.line_dist_max_m", "GK distance |gk.x - own_goal_x| in metres over open-play ticks (mean / max)."),
         ("gk.dive.per_10min / gk.dive.count", "Round 5. A dive starts on a sampled tick (every phase, not only open play) on which a player of the side (in practice the GK slot) is in PlayerActionState::Diving and was not on the previous tick's dive track. Count per match and per 10 open-play minutes."),
         ("gk.dive.duration_mean_ticks / duration_max_ticks", "Dive duration = ticks from the first Diving tick to the first following tick that is not Diving (Cooldown, Normal after the kickoff reset, ...): the time the keeper is committed to the dive. Mean over the side's dives and match maximum. Dives still Diving at full time are closed at the final tick."),
-        ("gk.dive.down_mean_ticks / down_max_ticks", "Diving ticks with z <= 40 mm (on the turf: the sim's dive-exit gate ticks_left <= 1 && z <= 40 mm), per dive; mean and match maximum."),
+        ("gk.dive.down_mean_ticks / down_max_ticks", "Diving ticks with z <= 40 mm (on the turf; before round 5 this was the sim's dive-exit gate, since round 5 the dive runs its kind's table length and lands at its ground-contact edge), per dive; mean and match maximum."),
         ("gk.dive.to_normal_mean_ticks", "Ticks from the first Diving tick until the player is next in PlayerActionState::Normal (Diving + Cooldown + any other non-Normal action in between); mean over dives. A dive not back in Normal at full time counts up to the final tick."),
-        ("gk.dive.gt90_count", "Dives whose duration (as in duration_mean_ticks) exceeds 90 ticks (the GoalScored celebration length), per match."),
-        ("gk.dive.frozen_ticks / frozen_ticks_per_10min", "Ticks on which a diving player (between his dive start and his return to Normal) is in Diving or Cooldown while the phase is MatchPhase::GoalScored: the sim's tick() returns early in that phase (only step_celebration_drift runs), so this is the frozen-keeper time. Per match, and per 10 open-play minutes."),
+        ("gk.dive.gt90_count", "Dives whose duration (as in duration_mean_ticks) exceeds 90 ticks, per match. Before round 5 that was the GoalScored celebration length, so it flagged dives frozen by the celebration; since round 5 a full-extension dive is 96 ticks by design (DIVE_TOTAL_TICKS[3]), so this now counts those and the frozen signals are frozen_ticks and reset_by_kickoff_pct."),
+        ("gk.dive.frozen_ticks / frozen_ticks_per_10min", "Ticks on which a diving player (between his dive start and his return to Normal) is in Diving, GettingUp or Cooldown while the phase is MatchPhase::GoalScored AND his action state is identical to the previous sampled GoalScored tick (the counter did not advance). Before round 5 tick() returned early in that phase so every such tick counted; since round 5 the lifecycle keeps counting down, so this is the frozen-keeper time proper. Per match, and per 10 open-play minutes."),
         ("gk.dive.in_goal_scored_pct", "% of dives with at least one Diving tick sampled while the phase is GoalScored (the dive runs into the goal celebration)."),
         ("gk.dive.reset_by_kickoff_pct", "% of dives whose Diving state ended on a tick right after a GoalScored tick (the next phase's kickoff arrangement reset the action to Normal): the keeper never got up on his own during the celebration. Expected to drop to 0 once dives keep running during GoalScored."),
         ("collisions.depth.mean_cm / max_cm", "Round 5. Conditional means in gk.dive.* and collisions.depth.* (*_mean_*) are omitted from a match with no samples, so seed means average over the matches that have them. Match-level (identical in both side maps). Penetration depth = 0.8 m - centre distance, in cm, over every overlapping on-pitch pair (both teams, GKs included) on every open-play tick (the same pair-ticks as collision.any.depth_*): mean and match maximum."),
         ("collisions.depth.ticks_gt5cm_per_10min / ticks_gt10cm_per_10min", "Open-play ticks with at least one pair deeper than 5 cm / 10 cm, per 10 open-play minutes."),
+        ("collisions.depth.jostle_pair_ticks_per_10min", "Round 5. Pair-ticks of an open mutual jostle (PlayerState::jostle_partner pointing at each other, jostle_ticks < 60) whose centres are closer than 0.8 m. Such a pair rests at 0.58 m by design (2 x JOSTLE_RADIUS_MM), so every collision.* and collisions.depth.* measure judges it against 0.58 m instead of 0.8 m; this key shows how much legal shoulder contact was excluded that way."),
         ("collisions.depth.carrier_ticks_gt5cm_per_10min / carrier_ticks_gt10cm_per_10min", "Same, counting only pairs one of whose bodies is the ball carrier (MatchState.ball.owner on that tick; no carrier while the ball is loose or in flight)."),
         ("collisions.depth.running_ticks_gt5cm_per_10min / running_ticks_gt10cm_per_10min", "Same as ticks_gt5cm / ticks_gt10cm, counting only pairs whose overlap episode began in running play (not on the first open-play tick after a stoppage; see restart_onset_episodes_per_10min): interpenetration produced by movement rather than by the restart arrangement."),
         ("collisions.depth.carrier_episode_mean_ticks", "Mean length in ticks of overlap episodes (a pair's maximal run of consecutive open-play ticks below 0.8 m, as collision.<class>.events_per_min) in which one body of the pair was the ball carrier on at least one tick."),

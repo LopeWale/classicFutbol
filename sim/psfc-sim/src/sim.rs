@@ -129,6 +129,10 @@ impl MatchSimulation {
                     yellow_cards: 0,
                     sent_off: false,
                     steer_debug: crate::state::SteerDebug::default(),
+                    contact: crate::state::ContactInfo::default(),
+                    balance_budget: crate::state::full_balance_budget(),
+                    jostle_partner: 0,
+                    jostle_ticks: 0,
                 });
                 stats.push(PlayerMatchStats {
                     footballer_id: p.footballer_id.clone(),
@@ -605,6 +609,8 @@ impl MatchSimulation {
                 let just_pressed = action_btns != 0 && (prev & CHARGE_MASK) == 0;
 
                 self.step_set_piece_movement(kind, team, taker_idx, spot);
+                // Players walking to shared marks must not end the tick inside each other.
+                self.deoverlap_restart_placement();
 
                 let taker_is_cpu = match team {
                     TeamSide::Home => self.state.rules.home_controller.is_cpu(),
@@ -935,7 +941,7 @@ impl MatchSimulation {
         }
 
         // 6. Player-player soft body separation so models never stack on identical coordinates
-        self.resolve_player_separation();
+        self.resolve_player_separation(&avoid_frame);
 
         // 7. Check goal scored or out-of-bounds (throw-in, corner, goal kick)
         if matches!(self.state.phase, MatchPhase::OpenPlay) {
@@ -1068,7 +1074,117 @@ impl MatchSimulation {
         }
     }
 
+    /// Restart arrangement (kick-off) followed by the round-5 placement de-overlap.
     fn arrange_kickoff(&mut self, kicking_team: TeamSide) {
+        self.arrange_kickoff_raw(kicking_team);
+        self.deoverlap_restart_placement();
+    }
+
+    /// Set-piece arrangement followed by the round-5 placement de-overlap.
+    fn setup_set_piece(&mut self, kind: RestartKind, team: TeamSide, spot: Vec2) {
+        self.setup_set_piece_raw(kind, team, spot);
+        self.deoverlap_restart_placement();
+    }
+
+    /// Deterministic de-overlap of a restart placement (round 5): no two players start within the
+    /// 0.81 m shell sum. Pairs are visited in ascending flattened index (home 0..n, away 0..n) for
+    /// a fixed number of sweeps; the later-indexed player moves (the earlier one if the later is
+    /// the taker / ball owner). Candidates, first legal one wins: along the formation's lateral axis
+    /// (pitch y, keeping x so halves and offside lines are unchanged), on the side it already
+    /// leans to, then the other side, then straight away from the ball. A candidate is legal when
+    /// it stays on the pitch, is not closer to the ball than the player was (keeps the 10-yard
+    /// exclusion, the kick-off circle and the penalty-area / arc clearance), and does not land on
+    /// a player already settled in this sweep. Free-kick wall members keep their deliberate 0.58 m
+    /// shoulder-to-shoulder spacing. Fixed point only; idempotent on an overlap-free placement.
+    fn deoverlap_restart_placement(&mut self) {
+        let sum = Fp::from_milli(2 * crate::avoidance::BODY_RADIUS_MM + 5);
+        let half_len = self.state.format.half_length() - Fp::from_milli(200);
+        let half_wid = self.state.format.half_width() - Fp::from_milli(200);
+        let ball = self.state.ball.pos.xy();
+        let (wall_team, wall): (Option<usize>, Vec<usize>) = match self.state.phase {
+            MatchPhase::SetPiece {
+                kind: RestartKind::FreeKick,
+                team,
+                spot,
+                ..
+            } => (
+                Some(team.opponent().index()),
+                self.compute_free_kick_wall(RestartKind::FreeKick, team, spot)
+                    .iter()
+                    .map(|w| w.0)
+                    .collect(),
+            ),
+            _ => (None, Vec::new()),
+        };
+        let taker: Option<(usize, usize)> = match self.state.phase {
+            MatchPhase::SetPiece { team, taker_idx, .. } => Some((team.index(), taker_idx)),
+            _ => self.state.ball.owner.map(|(s, i)| (s.index(), i)),
+        };
+        let ids: Vec<(usize, usize)> = (0..2)
+            .flat_map(|s| (0..self.state.players[s].len()).map(move |i| (s, i)))
+            .filter(|&(s, i)| !self.state.players[s][i].sent_off)
+            .collect();
+        let in_wall = |id: (usize, usize)| wall_team == Some(id.0) && wall.contains(&id.1);
+        for _sweep in 0..6 {
+            let mut moved = false;
+            for ai in 0..ids.len() {
+                for bi in (ai + 1)..ids.len() {
+                    let (ia, ib) = (ids[ai], ids[bi]);
+                    if in_wall(ia) && in_wall(ib) {
+                        continue;
+                    }
+                    let pa = self.state.players[ia.0][ia.1].pos;
+                    let pb = self.state.players[ib.0][ib.1].pos;
+                    if (pb - pa).len() >= sum {
+                        continue;
+                    }
+                    // Move the later one unless it takes the restart.
+                    let (anchor, mpos, mid) = if Some(ib) == taker { (pb, pa, ia) } else { (pa, pb, ib) };
+                    let dx = mpos.x - anchor.x;
+                    let need = sum.mul(sum) - dx.mul(dx);
+                    let lean = if mpos.y >= anchor.y { Fp::ONE } else { Fp::NEG_ONE };
+                    let mut cands: Vec<Vec2> = Vec::with_capacity(3);
+                    if need > Fp::ZERO {
+                        let dy = need.sqrt() + Fp::from_milli(5);
+                        cands.push(Vec2::new(mpos.x, anchor.y + dy.mul(lean)));
+                        cands.push(Vec2::new(mpos.x, anchor.y - dy.mul(lean)));
+                    }
+                    let away = (mpos - ball).normalize_or_zero();
+                    let away = if away == Vec2::ZERO { Vec2::new(Fp::ZERO, lean) } else { away };
+                    cands.push(anchor + away.scale(sum + Fp::from_milli(5)));
+                    let d_ball = (mpos - ball).len();
+                    let mut chosen: Option<Vec2> = None;
+                    for c in cands {
+                        if c.x.abs() > half_len || c.y.abs() > half_wid {
+                            continue;
+                        }
+                        if (c - ball).len() + Fp::from_milli(1) < d_ball {
+                            continue;
+                        }
+                        let clash = ids.iter().take(bi.max(ai) + 1).any(|&o| {
+                            o != mid && (self.state.players[o.0][o.1].pos - c).len() < sum
+                        });
+                        if !clash {
+                            chosen = Some(c);
+                            break;
+                        }
+                    }
+                    let c = chosen.unwrap_or_else(|| {
+                        // Last resort: straight away from the ball, clamped to the pitch.
+                        (mpos + away.scale(sum)).clamp_box(half_len, half_wid)
+                    });
+                    let p = &mut self.state.players[mid.0][mid.1];
+                    p.pos = c;
+                    moved = true;
+                }
+            }
+            if !moved {
+                break;
+            }
+        }
+    }
+
+    fn arrange_kickoff_raw(&mut self, kicking_team: TeamSide) {
         let half_len = self.state.format.half_length();
         let half_wid = self.state.format.half_width();
         let circle_clear_r = self.state.format.center_circle_radius() + Fp::from_milli(350);
@@ -1170,7 +1286,7 @@ impl MatchSimulation {
         };
     }
 
-    fn setup_set_piece(&mut self, kind: RestartKind, team: TeamSide, spot: Vec2) {
+    fn setup_set_piece_raw(&mut self, kind: RestartKind, team: TeamSide, spot: Vec2) {
         let half_len = self.state.format.half_length();
         let half_wid = self.state.format.half_width();
         let attack_sign = team.attack_sign(self.state.second_half_swapped());
@@ -6920,10 +7036,14 @@ impl MatchSimulation {
         }
     }
 
-    /// Body-radius push-out (position only) plus gated body-contact rules. Never writes velocity.
-    fn resolve_player_separation(&mut self) {
+    /// Two-radius body contact (soft shell + hard core, `docs/body-contact-and-jostling.md`) plus
+    /// the gated body-contact rules. Positions come from the solver; velocities change only through
+    /// the hard-core response (mass-weighted closing removal, friction) and the outcome ladder.
+    /// `start` is the frame snapshot taken at the start of the tick (renderer contact strength).
+    fn resolve_player_separation(&mut self, start: &crate::avoidance::Frame) {
         let frame = crate::avoidance::build_frame(&self.state);
         let stride = frame.stride;
+        let open_play = matches!(self.state.phase, MatchPhase::OpenPlay);
         let mut bodies: Vec<crate::avoidance::Body> = Vec::with_capacity(stride * 2);
         let mut slots: Vec<Option<(usize, usize)>> = Vec::with_capacity(stride * 2);
         for s in 0..2 {
@@ -6931,12 +7051,10 @@ impl MatchSimulation {
                 let Some(p) = self.state.players[s].get(i) else {
                     slots.push(None);
                     bodies.push(crate::avoidance::Body {
-                        pos: Vec2::ZERO,
-                        vel: Vec2::ZERO,
                         class: 0,
                         mass: 1,
                         active: false,
-                        stuck_ticks: 0,
+                        ..Default::default()
                     });
                     continue;
                 };
@@ -6955,21 +7073,221 @@ impl MatchSimulation {
                     mass: 68 + (p.attributes.strength as i64) * 3 / 10 + shield_bonus,
                     active: !p.sent_off,
                     stuck_ticks: p.overlap_ticks,
+                    strength: p.attributes.strength.min(99),
+                    balance: crate::ai::agility(&p.attributes).clamp(0, 99) as u8,
+                    team: s as u8,
+                    carrier: owns,
+                    // A keeper on the turf (diving or getting up) is never displaced by contact.
+                    pinned: matches!(
+                        p.action,
+                        PlayerActionState::Diving { .. } | PlayerActionState::GettingUp { .. }
+                    ),
+                    can_stumble: open_play
+                        && i != 0
+                        && !p.sent_off
+                        && matches!(p.action, PlayerActionState::Normal),
+                    stamina_permille: p.stamina_permille,
+                    jostle_with: frame.jostle.get(s * stride + i).copied().flatten(),
                 });
             }
         }
 
         if self.resolve_body_contacts(&bodies, &slots) {
             // A foul stopped play and repositioned everyone: nothing left to push out.
+            for side in &mut self.state.players {
+                for p in side {
+                    p.contact = crate::state::ContactInfo::default();
+                }
+            }
             return;
         }
 
-        crate::avoidance::resolve_overlaps(&mut bodies);
-        for (b, slot) in bodies.iter().zip(&slots) {
-            if let Some((s, i)) = *slot {
-                let p = &mut self.state.players[s][i];
-                p.pos = b.pos;
-                p.overlap_ticks = b.stuck_ticks;
+        let pre: Vec<Vec2> = bodies.iter().map(|b| b.pos).collect();
+        let res = crate::avoidance::resolve_contacts(&mut bodies);
+        let n = bodies.len();
+        // 1. Positions, stuck counters and the hard-core velocity response.
+        for (k, (b, slot)) in bodies.iter().zip(&slots).enumerate() {
+            let Some((s, i)) = *slot else {
+                continue;
+            };
+            let p = &mut self.state.players[s][i];
+            p.pos = b.pos;
+            p.overlap_ticks = b.stuck_ticks;
+            if res.dvel[k] != Vec2::ZERO
+                && matches!(
+                    p.action,
+                    PlayerActionState::Normal
+                        | PlayerActionState::Cooldown { .. }
+                        | PlayerActionState::Charging { .. }
+                        | PlayerActionState::Stumbled { .. }
+                )
+            {
+                p.vel += res.dvel[k];
+            }
+        }
+        // 2. Contact geometry per body: partner, closing speed (the larger of the start-of-tick
+        //    velocity closing and the centre approach rate over this tick), glancing flag.
+        let vel0 = |k: usize| start.agents.get(k).map(|a| a.vel).unwrap_or(Vec2::ZERO);
+        let pos0 = |k: usize| start.agents.get(k).map(|a| a.pos).unwrap_or(pre[k]);
+        let mut contact: Vec<Option<(usize, Fp, bool)>> = vec![None; n];
+        for k in 0..n {
+            let Some(o) = res.nearest[k] else {
+                continue;
+            };
+            if slots[k].is_none() || !bodies[k].active {
+                continue;
+            }
+            let rel = bodies[o].pos - bodies[k].pos;
+            let n_dir = rel.normalize_or_zero();
+            let v_close = (vel0(k) - vel0(o)).dot(n_dir).max(Fp::ZERO);
+            let d_start = (pos0(o) - pos0(k)).len();
+            let d_pre = (pre[o] - pre[k]).len();
+            let approach = (d_start - d_pre).max(Fp::ZERO).mul(Fp::from_int(60));
+            let closing = v_close.max(approach);
+            let t = Vec2::new(-n_dir.y, n_dir.x);
+            let glancing = (vel0(o) - vel0(k)).dot(t).abs() > closing;
+            contact[k] = Some((o, closing, glancing));
+        }
+        // 3. Jostle state (side-by-side opponents running together), mutual partners only.
+        let jostle_gate = |a: usize, b: usize| -> bool {
+            let (va, vb) = (bodies[a].vel, bodies[b].vel);
+            let min_sp = Fp::from_milli(crate::avoidance::JOSTLE_MIN_SPEED_MM_S);
+            if va.len() <= min_sp || vb.len() <= min_sp {
+                return false;
+            }
+            let (ua, ub) = (va.normalize_or_zero(), vb.normalize_or_zero());
+            let travel = (ua + ub).normalize_or_zero();
+            let nrm = (bodies[b].pos - bodies[a].pos).normalize_or_zero();
+            ua.dot(ub) >= Fp::from_milli(crate::avoidance::JOSTLE_PARALLEL_COS_MILLI)
+                && nrm.dot(travel).abs() <= Fp::from_milli(crate::avoidance::JOSTLE_SQUARE_SIN_MILLI)
+        };
+        let old_partner: Vec<u8> = slots
+            .iter()
+            .map(|sl| sl.map(|(s, i)| self.state.players[s][i].jostle_partner).unwrap_or(0))
+            .collect();
+        for k in 0..n {
+            let Some((s, i)) = slots[k] else {
+                continue;
+            };
+            let ticks = self.state.players[s][i].jostle_ticks;
+            let partner = old_partner[k];
+            let touching = |o: usize| contact[k].is_some_and(|(c, _, _)| c == o);
+            let (np, nt) = if partner > 0 {
+                let o = partner as usize - 1;
+                let t = ticks.saturating_add(1);
+                if t >= crate::avoidance::JOSTLE_MAX_TICKS + crate::avoidance::JOSTLE_COOLDOWN_TICKS
+                    || (t < crate::avoidance::JOSTLE_MAX_TICKS && !touching(o))
+                    || !open_play
+                {
+                    (0, 0)
+                } else {
+                    (partner, t)
+                }
+            } else if let Some((o, _, _)) = contact[k] {
+                let mutual = contact[o].is_some_and(|(c, _, _)| c == k);
+                let opp = bodies[o].team != bodies[k].team;
+                if open_play && opp && mutual && old_partner[o] == 0 && jostle_gate(k.min(o), k.max(o)) {
+                    ((o + 1) as u8, 0)
+                } else {
+                    (0, 0)
+                }
+            } else {
+                (0, 0)
+            };
+            let p = &mut self.state.players[s][i];
+            p.jostle_partner = np;
+            p.jostle_ticks = nt;
+        }
+        // 4. Contact word, Balance budget and the outcome ladder (evaluated at contact onset).
+        let mut outcomes: Vec<(usize, u8, i64)> = Vec::new();
+        for k in 0..n {
+            let Some((s, i)) = slots[k] else {
+                continue;
+            };
+            let prev = self.state.players[s][i].contact;
+            let yielded = res.disp[k].len() > Fp::from_milli(1);
+            let mut budget = self.state.players[s][i].balance_budget as i64;
+            let info = match contact[k] {
+                Some((o, closing, glancing)) => {
+                    let rel = bodies[o].pos - bodies[k].pos;
+                    let dir_bam = if rel.len() > Fp::from_milli(1) { rel.to_bam() } else { 0 };
+                    let closing_mm_s = closing.to_milli();
+                    let now = (closing_mm_s * 1_000 / crate::avoidance::CONTACT_FULL_MM_S).clamp(0, 1_000);
+                    let decayed = if prev.in_contact {
+                        prev.strength_permille as i64 * crate::avoidance::CONTACT_DECAY_MILLI / 1_000
+                    } else {
+                        0
+                    };
+                    if bodies[o].team != bodies[k].team {
+                        let share = crate::avoidance::absorbed_share(&bodies[k], &bodies[o]);
+                        let loses = share >= Fp::HALF;
+                        if loses {
+                            let bal = bodies[k].balance as i64;
+                            let drain = (crate::avoidance::BUDGET_DRAIN_BASE
+                                + closing_mm_s / crate::avoidance::BUDGET_DRAIN_DIV)
+                                * (150 - bal).max(50)
+                                / 100;
+                            budget = (budget - drain).max(0);
+                        }
+                        // Only a torso impact can knock a player over: the ladder runs when the hard
+                        // core was reached this tick (the 0.81 m shell is personal space, the bodies
+                        // have not touched), or at a new contact once the Balance budget is empty.
+                        let impact = res.core[k] || (!prev.in_contact && budget == 0);
+                        if impact && loses && closing_mm_s >= crate::avoidance::JOSTLE_CLOSING_MM_S {
+                            let absorbed = closing.mul(share).to_milli();
+                            let (tier, loss) = crate::avoidance::stumble_outcome(
+                                &bodies[k],
+                                absorbed,
+                                glancing,
+                                budget == 0,
+                            );
+                            if tier > 0 {
+                                outcomes.push((k, tier, loss));
+                                budget = budget.max(500);
+                            }
+                        }
+                    } else {
+                        budget = (budget + crate::avoidance::BUDGET_REFILL).min(1_000);
+                    }
+                    crate::state::ContactInfo {
+                        dir_bam,
+                        strength_permille: now.max(decayed) as u16,
+                        in_contact: true,
+                        other_is_carrier: bodies[o].carrier,
+                        yielded_this_tick: yielded,
+                    }
+                }
+                None => {
+                    budget = (budget + crate::avoidance::BUDGET_REFILL).min(1_000);
+                    crate::state::ContactInfo {
+                        yielded_this_tick: yielded,
+                        ..Default::default()
+                    }
+                }
+            };
+            let p = &mut self.state.players[s][i];
+            p.contact = info;
+            p.balance_budget = budget as u16;
+        }
+        // 5. Apply outcomes: speed loss 20-40 %; stumble duration scales inversely with Agility;
+        //    a stumbling carrier keeps the ball (push/pull slow-down), only a fall releases it.
+        for (k, tier, loss) in outcomes {
+            let Some((s, i)) = slots[k] else {
+                continue;
+            };
+            let carrier = bodies[k].carrier;
+            let p = &mut self.state.players[s][i];
+            p.vel = p.vel.scale(Fp::from_milli(1_000 - loss));
+            let agi = crate::ai::agility(&p.attributes).clamp(0, 99);
+            let base: i64 = if tier >= 2 { 24 } else { 14 };
+            let ticks = (base * (150 - agi) / 100).clamp(base / 2, base * 3 / 2) as u8;
+            if carrier && tier < 2 {
+                self.state.push_pull_slow_ticks[s] = self.state.push_pull_slow_ticks[s].max(ticks);
+            } else {
+                p.action = PlayerActionState::Stumbled { ticks_left: ticks };
+                if carrier {
+                    self.state.ball.owner = None;
+                }
             }
         }
     }
@@ -7028,15 +7346,21 @@ impl MatchSimulation {
                     let c_str = carrier.attributes.strength as i64
                         + if shielding { 8 + (carrier.stamina_permille as i64 * 8) / 1_000 } else { 0 };
                     let d_str = def.attributes.strength as i64;
-                    if d_str - c_str >= 8 {
-                        let drib_mit = carrier.attributes.dribbling / 14;
-                        self.state.push_pull_slow_ticks[c.0] =
-                            self.state.push_pull_slow_ticks[c.0].max(14_u8.saturating_sub(drib_mit));
+                    // Round 5: a smoothstep in the Strength difference (0 at 0, 0.5 at the old step
+                    // of 8, 1 at 16) scales the off-balance time instead of a hard step at 8.
+                    let k = crate::avoidance::strength_contest_milli(d_str - c_str);
+                    let drib_mit = carrier.attributes.dribbling / 14;
+                    let full = 14_u8.saturating_sub(drib_mit) as i64;
+                    let slow = (full * k / 1_000) as u8;
+                    if slow >= 2 {
+                        self.state.push_pull_slow_ticks[c.0] = self.state.push_pull_slow_ticks[c.0].max(slow);
                     }
                 } else if bearing > Fp::from_milli(480)
                     && d_speed > c_speed + Fp::from_milli(1_500)
                     && closing > Fp::from_milli(2_500)
                     && bodies[di].stuck_ticks == 0
+                    // An open side-by-side jostle is legal contact (round 5 never adds fouls).
+                    && bodies[di].jostle_with != Some(ci)
                     && foul.is_none()
                     && d.1 != 0
                     && matches!(self.state.phase, MatchPhase::OpenPlay)
@@ -12392,6 +12716,98 @@ mod tests {
                 u16::from(sim.state().ball.pending_shot_on_target.is_some()),
                 "shot-on-target credit must follow the predicted trajectory"
             );
+        }
+    }
+
+    /// Round 5: no restart arrangement starts two players within the 0.81 m shell sum (except the
+    /// free-kick wall, whose 0.58 m shoulder-to-shoulder spacing is deliberate), both right after
+    /// the arrangement and while players walk to their marks.
+    #[test]
+    fn restart_placements_never_overlap() {
+        fn min_dist(sim: &MatchSimulation) -> (Fp, String) {
+            let st = sim.state();
+            let wall: Vec<(usize, usize)> = match st.phase {
+                MatchPhase::SetPiece {
+                    kind: RestartKind::FreeKick,
+                    team,
+                    spot,
+                    ..
+                } => sim
+                    .compute_free_kick_wall(RestartKind::FreeKick, team, spot)
+                    .iter()
+                    .map(|w| (team.opponent().index(), w.0))
+                    .collect(),
+                _ => Vec::new(),
+            };
+            let ids: Vec<(usize, usize)> = (0..2)
+                .flat_map(|s| (0..st.players[s].len()).map(move |i| (s, i)))
+                .filter(|&(s, i)| !st.players[s][i].sent_off)
+                .collect();
+            let mut best = (Fp::from_int(999), String::new());
+            for a in 0..ids.len() {
+                for b in (a + 1)..ids.len() {
+                    if wall.contains(&ids[a]) && wall.contains(&ids[b]) {
+                        continue;
+                    }
+                    let d = (st.players[ids[a].0][ids[a].1].pos - st.players[ids[b].0][ids[b].1].pos).len();
+                    if d < best.0 {
+                        best = (d, format!("{:?}-{:?} in {:?}", ids[a], ids[b], st.phase));
+                    }
+                }
+            }
+            best
+        }
+        let body_sum = Fp::from_milli(810);
+        for eleven in [false, true] {
+            for seed in 1..=3_u64 {
+                let mut snap = if eleven {
+                    FixtureSnapshot::sample_eleven_a_side(seed)
+                } else {
+                    FixtureSnapshot::sample_five_a_side(seed)
+                };
+                snap.rules.home_controller = SideController::Human;
+                snap.rules.away_controller = SideController::Human;
+                let base = MatchSimulation::new(&snap).unwrap();
+                let hl = base.state().format.half_length().to_milli();
+                let hw = base.state().format.half_width().to_milli();
+                let pen = if eleven { 11_000 } else { 6_000 };
+                let mut cases: Vec<(Option<RestartKind>, TeamSide, Vec2)> = Vec::new();
+                for team in [TeamSide::Home, TeamSide::Away] {
+                    cases.push((None, team, Vec2::ZERO));
+                    for sx in [-1_i64, 1] {
+                        for sy in [-1_i64, 1] {
+                            cases.push((Some(RestartKind::CornerKick), team, Vec2::from_milli(sx * (hl - 500), sy * (hw - 500))));
+                            cases.push((Some(RestartKind::ThrowIn), team, Vec2::from_milli(sx * hl / 3, sy * hw)));
+                            cases.push((Some(RestartKind::ThrowIn), team, Vec2::from_milli(sx * (hl - 3_000), sy * hw)));
+                        }
+                        cases.push((Some(RestartKind::GoalKick), team, Vec2::from_milli(sx * (hl - 4_200), 0)));
+                        cases.push((Some(RestartKind::PenaltyKick), team, Vec2::from_milli(sx * (hl - pen), 0)));
+                        for (fx, fy) in [(hl / 2, 0), (hl - 18_000, 4_000), (hl / 4, -hw / 2), (hl - 25_000, 0)] {
+                            cases.push((Some(RestartKind::FreeKick), team, Vec2::from_milli(sx * fx, fy)));
+                        }
+                    }
+                }
+                for (kind, team, spot) in cases {
+                    let mut sim = base.clone();
+                    match kind {
+                        None => sim.arrange_kickoff(team),
+                        Some(k) => sim.setup_set_piece(k, team, spot),
+                    }
+                    let (d, who) = min_dist(&sim);
+                    assert!(d >= body_sum, "{kind:?} {spot:?} eleven={eleven} seed {seed}: {who} at {} mm", d.to_milli());
+                    for _ in 0..90 {
+                        if !matches!(sim.state().phase, MatchPhase::SetPiece { .. } | MatchPhase::KickOff { .. }) {
+                            break;
+                        }
+                        sim.tick(&[InputFrame::IDLE, InputFrame::IDLE]);
+                        if !matches!(sim.state().phase, MatchPhase::SetPiece { .. } | MatchPhase::KickOff { .. }) {
+                            break;
+                        }
+                        let (d, who) = min_dist(&sim);
+                        assert!(d >= body_sum, "walking {kind:?} {spot:?} eleven={eleven} seed {seed}: {who} at {} mm", d.to_milli());
+                    }
+                }
+            }
         }
     }
 }

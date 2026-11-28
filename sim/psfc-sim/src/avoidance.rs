@@ -9,9 +9,12 @@
 //! 3. [`motion_step`] applies the two-regime acceleration curve, mode-dependent braking caps and a
 //!    speed-dependent heading-rate cap; [`contact_constrain`] then removes only the velocity
 //!    component that would drive into a body already in contact (tangential slide is kept).
-//! 4. [`resolve_overlaps`] removes residual body overlap by moving positions only (slop, relaxation,
-//!    fixed iterations, per-tick cap, yield/mass weights, lateral nudge for stuck pairs). It never
-//!    reads or writes a velocity that feeds the simulation.
+//! 4. [`resolve_contacts`] removes residual body overlap with a two-radius body model: the soft
+//!    shell (0.81 m personal space; slop, relaxation, fixed iterations, 3 cm per-tick cap,
+//!    yield/mass weights, lateral nudge for stuck pairs) and the hard core (0.50 m torso; 0.7 x 4
+//!    Jacobi projection, 5 m/s depenetration cap, Strength-weighted shares with the carrier
+//!    included). It moves positions only and returns the core velocity response, the core-contact flags
+//!    and the renderer contacts for the caller to apply (`docs/body-contact-and-jostling.md`).
 //!
 //! Everything is Q32.32 fixed point; loops run in ascending player id with fixed iteration counts.
 
@@ -77,14 +80,17 @@ pub const SIDE_MEM_IDLE_TICKS: u8 = 60;
 pub const DWELL_TICKS: u8 = 10;
 pub const W_DWELL_MILLI: i64 = 3_000;
 pub const DWELL_OVERRIDE_TTC_MS: i64 = 300;
-/// Push-out: slop, relaxation, iterations, per-tick cap.
+/// Push-out (soft shell): slop, relaxation, iterations, per-tick cap. Round 5 (report "FIFA PES
+/// keeper dives and contact"): relaxation 0.6 -> 0.7 and 3 -> 4 iterations (DetourCrowd 0.7 x 4
+/// [code]); cap 3 -> 8 cm per tick (4.8 m/s, PhysX sample 5 m/s [code]).
 pub const PUSH_SLOP_MM: i64 = 10;
-pub const PUSH_RELAX_MILLI: i64 = 600;
-pub const PUSH_ITERS: usize = 3;
-pub const PUSH_CAP_MM: i64 = 30;
-/// Overlap depth above which the per-tick cap grows (10% of the extra depth) up to 6 cm.
+pub const PUSH_RELAX_MILLI: i64 = 700;
+pub const PUSH_ITERS: usize = 4;
+pub const PUSH_CAP_MM: i64 = 80;
+/// Overlap depth above which the per-tick cap grows (by the extra depth) up to 15 cm per tick
+/// (9 m/s; Unity default depenetration 10 m/s [code]), so deep overlaps clear in <= 2 ticks.
 pub const PUSH_DEEP_MM: i64 = 100;
-pub const PUSH_CAP_DEEP_MM: i64 = 60;
+pub const PUSH_CAP_DEEP_MM: i64 = 150;
 /// Ticks a player may stay overlapped before the lateral "move to the side" nudge (FC 26).
 pub const STUCK_TICKS: u8 = 10;
 /// Lateral nudge per tick for a stuck pair (inside the per-tick cap).
@@ -127,6 +133,9 @@ pub struct Agent {
 pub struct Frame {
     pub agents: Vec<Agent>,
     pub stride: usize,
+    /// Open jostle partner per agent (frame id), from `PlayerState::jostle_partner`; empty for
+    /// frames built with [`Frame::from_agents`].
+    pub jostle: Vec<Option<usize>>,
 }
 
 impl Frame {
@@ -135,6 +144,7 @@ impl Frame {
         Self {
             agents,
             stride: stride.max(1),
+            jostle: Vec::new(),
         }
     }
 
@@ -213,7 +223,22 @@ pub fn build_frame(state: &MatchState) -> Frame {
             };
         }
     }
-    Frame { agents, stride }
+    let mut jostle = vec![None; stride * 2];
+    for (s, team) in state.players.iter().enumerate() {
+        for (i, p) in team.iter().enumerate() {
+            if p.jostle_partner > 0 && p.jostle_ticks < JOSTLE_MAX_TICKS {
+                let o = p.jostle_partner as usize - 1;
+                if o < stride * 2 {
+                    jostle[s * stride + i] = Some(o);
+                }
+            }
+        }
+    }
+    Frame {
+        agents,
+        stride,
+        jostle,
+    }
 }
 
 /// Priority class of every player this tick (`[home, away]`), for tests and tools.
@@ -760,13 +785,21 @@ pub fn contact_constrain(frame: &Frame, id: usize, v: Vec2) -> Vec2 {
     let Some(me) = frame.agents.get(id).copied() else {
         return v;
     };
-    let body = Fp::from_milli(2 * BODY_RADIUS_MM);
-    let touch = body + Fp::from_milli(50);
+    let shell = Fp::from_milli(2 * BODY_RADIUS_MM);
+    let partner = frame.jostle.get(id).copied().flatten();
     let mut out = v;
     for (j, o) in frame.agents.iter().enumerate() {
         if j == id || !o.active {
             continue;
         }
+        // An open side-by-side jostle lets the pair close to the shoulder-contact distance.
+        let jostling = partner == Some(j);
+        let body = if jostling {
+            Fp::from_milli(2 * JOSTLE_RADIUS_MM)
+        } else {
+            shell
+        };
+        let touch = shell + Fp::from_milli(50);
         let rel = o.pos - me.pos;
         if rel.x.abs() > touch || rel.y.abs() > touch {
             continue;
@@ -794,6 +827,13 @@ pub fn contact_constrain(frame: &Frame, id: usize, v: Vec2) -> Vec2 {
                 };
                 out = n.scale(out.dot(n)) + t.scale(keep.mul(side));
             }
+        }
+        if jostling {
+            // Locked jostle: tangential friction toward the partner's sliding velocity (Weiss et
+            // al. 2019 frictional term; mu from the round-5 report) so the pair runs together.
+            let t = Vec2::new(-n.y, n.x);
+            let slide = (o.vel - out).dot(t);
+            out += t.scale(slide.mul(Fp::from_milli(JOSTLE_FRICTION_MILLI)));
         }
     }
     out
@@ -866,30 +906,327 @@ pub fn motion_step(old_vel: Vec2, desired: Vec2, attrs: &PlayerAttributes, jocke
 }
 
 // ---------------------------------------------------------------------------------------------
-// Push-out
+// Push-out and body contact: two-radius body model (round 5, docs/body-contact-and-jostling.md)
 // ---------------------------------------------------------------------------------------------
+//
+// Two radii per player:
+// - the SOFT SHELL (`BODY_RADIUS_MM`, centre distance 0.81 m; 0.58 m for an open side-by-side
+//   jostle pair) is personal space: the round-3 push-out with the report's constants (0.7 x 4,
+//   8 cm / 15 cm deep per tick), priority-class shares (class 0 never moves, except a carrier in
+//   contact with an opponent, who shares by effective mass) and the stuck-pair nudge;
+// - the HARD CORE (`CORE_RADIUS_MM`, centre distance 0.50 m = shoulder-to-shoulder torso centres,
+//   research note Q3) is the body: overlap is projected out every tick on the predicted positions
+//   (`x + v dt`, i.e. after integration) with DetourCrowd's 0.7 x 4 Jacobi iterations and a 5 m/s
+//   depenetration-velocity cap, shared by inverse effective mass (mass x Strength), the carrier
+//   included (FIFA 12 Player Impact Engine), with an FC 24 kinetic-shielding bonus for a slow
+//   carrier. The core also returns a mass-weighted inelastic closing-velocity removal plus a
+//   tangential friction term; the outcome ladder ([`stumble_outcome`]) is applied by the sim.
 
-/// A body for the position-only push-out.
+/// Hard-core radius: half the 0.50 m shoulder-to-shoulder torso-centre distance (bideltoid breadth
+/// 0.47-0.50 m, research note Q3 [anthropometry]). Visual torso interpenetration starts below it.
+pub const CORE_RADIUS_MM: i64 = 250;
+/// Core slop: penetration up to 1 cm is left uncorrected (Unity contact offset 0.01, Box2D
+/// `b2_linearSlop` 0.005 m [code]); a resolved pair sits at `>= 0.49 m`.
+pub const CORE_SLOP_MM: i64 = 10;
+/// Fraction of the core penetration removed per iteration (DetourCrowd `COLLISION_RESOLVE_FACTOR`
+/// 0.7 [code]).
+pub const CORE_RELAX_MILLI: i64 = 700;
+/// Core iterations per tick (DetourCrowd `for iter < 4` [code]); residual `0.3^4 = 0.8 %`.
+pub const CORE_ITERS: usize = 4;
+/// Depenetration velocity cap (PhysX sample `setMaxDepenetrationVelocity(5)` [code]; Unity default
+/// 10 m/s): `5 m/s / 60 Hz = 83 mm` per body per tick.
+pub const CORE_DEPEN_MM_S: i64 = 5_000;
+pub const CORE_CAP_MM: i64 = CORE_DEPEN_MM_S / 60;
+/// Tangential friction: share of the tangential relative velocity removed at a core contact
+/// (Weiss et al. 2019 frictional term, `mu` in `[0, 1]` [peer-reviewed]; value [estimate]).
+pub const CORE_FRICTION_MILLI: i64 = 300;
+/// A pair still inside the core while the shell stuck counter exceeds this many ticks gets a
+/// sideways detach push (DetourCrowd perpendicular push for coincident agents [code]; FC 26 "move
+/// stuck stumbling players sideways" [pitch notes]).
+pub const CORE_DETACH_TICKS: u8 = 3;
+/// Sideways detach push per tick (inside the depenetration cap) [estimate].
+pub const CORE_DETACH_MM: i64 = 20;
+/// Renderer contact: a pair counts as `in_contact` while its centres are closer than the shell sum
+/// plus this slop (`0.82 m`).
+pub const CONTACT_SLOP_MM: i64 = 10;
+/// Kinetic shielding (FC 24): a carrier slower than this resists like a heavier body.
+pub const SHIELD_SPEED_MM_S: i64 = 1_000;
+/// Shielding mass factor `1.5 + 0.025 * (Strength_carrier - Strength_other)`, clamped to `1..=3`
+/// (FC 24 "scaled by Strength difference" [pitch notes]; values [estimate]).
+pub const SHIELD_BASE_MILLI: i64 = 1_500;
+pub const SHIELD_PER_STR_MILLI: i64 = 25;
+pub const SHIELD_MAX_MILLI: i64 = 3_000;
+/// Outcome ladder (report: jostle below 170 permille = 1 m/s, stumble candidate 170-500, fall
+/// candidate above 500 = 3 m/s). Below this onset closing speed an opponent contact is a jostle.
+pub const JOSTLE_CLOSING_MM_S: i64 = 1_000;
+/// Stumble threshold on the velocity the LOSER absorbs (`closing x its inverse-effective-mass
+/// share`): `STUMBLE_BASE + STUMBLE_PER_RESIST x resist`, `resist = (2 Strength + Balance) / 3`
+/// head-on, `(Strength + 2 Balance) / 3` glancing (FIFA 13: Strength resists the knock, Balance
+/// keeps you up after glancing contact [pitch notes]; values [estimate], tuned on replay metrics
+/// so open-play stumbles stay rare).
+pub const STUMBLE_BASE_MM_S: i64 = 2_000;
+pub const STUMBLE_PER_RESIST_MM_S: i64 = 20;
+/// Fall band: a stumble whose absorbed velocity exceeds the first threshold by this much, or whose
+/// onset closing exceeds `FALL_CLOSING_MM_S` while the stumble threshold is passed, is a fall
+/// (longer stumble; a carrier releases the ball).
+pub const FALL_EXTRA_MM_S: i64 = 2_000;
+/// Jostle state (report): opens for an opponent pair in shell contact when both move faster than
+/// 2 m/s within 30 deg of parallel and the contact normal is within 50 deg of square to travel;
+/// holds while in contact up to 60 ticks, then a 30-tick cooldown before it may reopen.
+pub const JOSTLE_MIN_SPEED_MM_S: i64 = 2_000;
+pub const JOSTLE_PARALLEL_COS_MILLI: i64 = 866;
+pub const JOSTLE_SQUARE_SIN_MILLI: i64 = 766;
+pub const JOSTLE_MAX_TICKS: u8 = 60;
+pub const JOSTLE_COOLDOWN_TICKS: u8 = 30;
+/// Shell radius of an open jostle pair: shoulders meet, centres settle at `0.58 m` (report
+/// 0.28-0.30 m from ANSUR II bideltoid breadth 50.9 cm).
+pub const JOSTLE_RADIUS_MM: i64 = 290;
+/// Tangential friction of an open jostle in `contact_constrain` (report mu 0.3-0.5).
+pub const JOSTLE_FRICTION_MILLI: i64 = 400;
+/// Balance budget (PES 2017 Balance = "how many consecutive pushes", FIFA "stay on his feet after
+/// multiple contacts"): `0..=1000`, drains on every opponent contact tick the body loses
+/// (`BUDGET_DRAIN_BASE + closing / BUDGET_DRAIN_DIV`, scaled down by Balance), refills
+/// `BUDGET_REFILL` per tick out of contact (about 1.5 s from empty). When it is empty the next
+/// losing contact above the jostle speed is a stumble.
+pub const BUDGET_DRAIN_BASE: i64 = 6;
+pub const BUDGET_DRAIN_DIV: i64 = 40;
+pub const BUDGET_REFILL: i64 = 11;
+/// Speed loss of a stumbling body: 20 % at the first threshold, 40 % at the second (FIFA 13
+/// "slowed or thrown off balance", research note Q6 ladder 20-40 % [estimate]).
+pub const STUMBLE_LOSS_MIN_MILLI: i64 = 200;
+pub const STUMBLE_LOSS_MAX_MILLI: i64 = 400;
+/// Renderer contact strength normalisation: `1000 permille = 6 m/s` closing at onset.
+pub const CONTACT_FULL_MM_S: i64 = 6_000;
+/// Per-tick decay of the renderer contact strength while the contact persists (`x 0.92`, half-life
+/// about 8 ticks).
+pub const CONTACT_DECAY_MILLI: i64 = 920;
+
+/// A body for the push-out / contact solver.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Body {
     pub pos: Vec2,
-    /// Read only (tangent direction of the stuck nudge); the push-out never changes it.
+    /// Read only: the solver never writes it (core velocity changes are returned in
+    /// [`ContactResult::dvel`]).
     pub vel: Vec2,
     pub class: u8,
-    /// Mass proxy (`68 + 0.3 * strength`, plus shielding bonus).
+    /// Mass proxy in kg (`68 + 0.3 * strength`, plus the human shielding bonus).
     pub mass: i64,
     pub active: bool,
-    /// Consecutive ticks this body has been overlapping someone (updated by `resolve_overlaps`).
+    /// Consecutive ticks this body has been overlapping someone's shell (updated by the solver).
     pub stuck_ticks: u8,
+    /// FIFA Strength (`PlayerAttributes::strength`, 0..=99).
+    pub strength: u8,
+    /// Balance proxy (0..=99): `ai::agility` = `(acceleration + dribbling) / 2`. The snapshot has
+    /// no Balance attribute; agility tracks FIFA's Balance (small, agile players rate high).
+    pub balance: u8,
+    /// `0` home, `1` away.
+    pub team: u8,
+    /// Has the ball.
+    pub carrier: bool,
+    /// Never displaced by the core (a diving keeper); the other body takes the whole correction.
+    pub pinned: bool,
+    /// May receive a stumble outcome (open play, free-moving state, not a keeper).
+    pub can_stumble: bool,
+    /// Stamina `0..=1000` (fatigue factor of the effective mass, FC 25 shielding vs fatigue).
+    pub stamina_permille: i32,
+    /// Body index of the open jostle partner (the pair's shell radius is `JOSTLE_RADIUS_MM`).
+    pub jostle_with: Option<usize>,
+}
+
+impl Default for Body {
+    fn default() -> Self {
+        Self {
+            pos: Vec2::ZERO,
+            vel: Vec2::ZERO,
+            class: CLASS_TACTICAL,
+            mass: 83,
+            active: true,
+            stuck_ticks: 0,
+            strength: 50,
+            balance: 50,
+            team: 0,
+            carrier: false,
+            pinned: false,
+            can_stumble: false,
+            stamina_permille: 1_000,
+            jostle_with: None,
+        }
+    }
+}
+
+/// Per-body result of [`resolve_contacts`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ContactResult {
+    /// Total position change this tick (shell + core).
+    pub disp: Vec<Vec2>,
+    /// Velocity change from the core response (mass-weighted closing removal + friction).
+    pub dvel: Vec<Vec2>,
+    /// The body touched a hard core this tick.
+    pub core: Vec<bool>,
+    /// Nearest body within the shell sum plus `CONTACT_SLOP_MM` after resolution (renderer).
+    pub nearest: Vec<Option<usize>>,
 }
 
 const YIELD: [i64; 4] = [0, 1, 2, 3];
 
-/// Damped, capped, position-only overlap resolution in ascending pair order. Returns the
-/// per-body displacement applied this tick.
+/// Effective mass of `b` against `other` (kg x permille): `mass * (0.5 + 0.01 * Strength)` times a
+/// fatigue factor, times the kinetic-shielding factor for a slow carrier facing an opponent.
+pub fn effective_mass(b: &Body, other: &Body) -> i64 {
+    // (68 + 0.3 S) x (1 + 0.5 (S - 50) / 50) x fatigue (0.8 + 0.2 stamina) [report; estimate].
+    let fatigue = 800 + b.stamina_permille.clamp(0, 1_000) as i64 / 5;
+    let base = b.mass.max(1) * (500 + 10 * b.strength as i64) / 1_000 * fatigue;
+    if b.carrier && other.team != b.team && b.vel.len() < Fp::from_milli(SHIELD_SPEED_MM_S) {
+        let f = (SHIELD_BASE_MILLI + SHIELD_PER_STR_MILLI * (b.strength as i64 - other.strength as i64))
+            .clamp(1_000, SHIELD_MAX_MILLI);
+        base * f / 1_000
+    } else {
+        base
+    }
+}
+
+/// Core displacement shares `(a, b)`: inverse effective mass; a pinned body never moves.
+fn core_shares(a: &Body, b: &Body) -> (Fp, Fp) {
+    match (a.pinned, b.pinned) {
+        (true, true) => (Fp::HALF, Fp::HALF),
+        (true, false) => (Fp::ZERO, Fp::ONE),
+        (false, true) => (Fp::ONE, Fp::ZERO),
+        (false, false) => {
+            let ma = effective_mass(a, b);
+            let mb = effective_mass(b, a);
+            (Fp::from_ratio(mb, ma + mb), Fp::from_ratio(ma, ma + mb))
+        }
+    }
+}
+
+/// Outcome ladder for one body absorbing `dv_mm_s` at a contact (`glancing`: tangential relative
+/// speed above the normal closing speed; `budget_empty`: its Balance budget is exhausted).
+/// Returns `(tier, loss_milli)`: `0` jostle, `1` stumble, `2` fall.
+pub fn stumble_outcome(b: &Body, dv_mm_s: i64, glancing: bool, budget_empty: bool) -> (u8, i64) {
+    if !b.can_stumble {
+        return (0, 0);
+    }
+    let (s, bal) = (b.strength as i64, b.balance as i64);
+    let resist = if glancing { (s + 2 * bal) / 3 } else { (2 * s + bal) / 3 };
+    let t1 = STUMBLE_BASE_MM_S + STUMBLE_PER_RESIST_MM_S * resist;
+    if dv_mm_s < t1 {
+        if budget_empty {
+            return (1, STUMBLE_LOSS_MIN_MILLI);
+        }
+        return (0, 0);
+    }
+    let over = (dv_mm_s - t1).min(FALL_EXTRA_MM_S);
+    let loss = STUMBLE_LOSS_MIN_MILLI + (STUMBLE_LOSS_MAX_MILLI - STUMBLE_LOSS_MIN_MILLI) * over / FALL_EXTRA_MM_S;
+    (if over >= FALL_EXTRA_MM_S { 2 } else { 1 }, loss)
+}
+
+/// Inverse-effective-mass share of a contact that `a` absorbs against `b` (`0..=1`).
+pub fn absorbed_share(a: &Body, b: &Body) -> Fp {
+    core_shares(a, b).0
+}
+
+/// First-contact contest (FC 24 "the higher the difference in Strength"): a smoothstep in
+/// `Strength_winner - Strength_loser` from 0 at a difference of 0 to 1 at 16 (0.5 at the old step
+/// of 8), returned in permille. Replaces the round-3 hard step at a difference of 8.
+pub fn strength_contest_milli(diff: i64) -> i64 {
+    let x = (diff * 1_000 / 16).clamp(0, 1_000);
+    x * x * (3_000 - 2 * x) / 1_000_000
+}
+
+#[inline]
+fn pair_dir(bodies: &[Body], a: usize, d: Vec2, dist: Fp) -> Vec2 {
+    if dist > Fp::from_milli(1) {
+        d.normalize_or_zero()
+    } else {
+        // Coincident: separate along the perpendicular of a's velocity (index order).
+        let pv = bodies[a].vel.normalize_or_zero();
+        if pv == Vec2::ZERO {
+            Vec2::new(Fp::ONE, Fp::ZERO)
+        } else {
+            Vec2::new(-pv.y, pv.x)
+        }
+    }
+}
+
+#[inline]
+fn avg(v: Vec2, cnt: i32) -> Vec2 {
+    Vec2::new(v.x.div(Fp::from_int(cnt)), v.y.div(Fp::from_int(cnt)))
+}
+
+/// Damped, capped, position-only overlap resolution (shell + core). Returns the per-body
+/// displacement applied this tick; see [`resolve_contacts`] for the velocity response and outcomes.
 pub fn resolve_overlaps(bodies: &mut [Body]) -> Vec<Vec2> {
+    resolve_contacts(bodies).disp
+}
+
+/// Soft shell + hard core contact solver in ascending pair order. Moves positions only; velocity
+/// changes, outcomes and renderer contacts are returned.
+pub fn resolve_contacts(bodies: &mut [Body]) -> ContactResult {
     let n = bodies.len();
+    let start: Vec<Vec2> = bodies.iter().map(|b| b.pos).collect();
+    let mut res = ContactResult {
+        disp: vec![Vec2::ZERO; n],
+        dvel: vec![Vec2::ZERO; n],
+        core: vec![false; n],
+        nearest: vec![None; n],
+    };
+    shell_pass(bodies);
+    core_pass(bodies, &mut res);
     let r = Fp::from_milli(2 * BODY_RADIUS_MM);
+    let slop = Fp::from_milli(PUSH_SLOP_MM);
+    let touch = r + Fp::from_milli(CONTACT_SLOP_MM);
+    // Stuck counters (still overlapping the shell after the pass) and renderer contacts.
+    let mut over = vec![false; n];
+    let mut best = vec![touch; n];
+    for a in 0..n {
+        if !bodies[a].active {
+            continue;
+        }
+        for b in (a + 1)..n {
+            if !bodies[b].active {
+                continue;
+            }
+            let dist = (bodies[b].pos - bodies[a].pos).len();
+            let r_pair = if bodies[a].jostle_with == Some(b) && bodies[b].jostle_with == Some(a) {
+                Fp::from_milli(2 * JOSTLE_RADIUS_MM)
+            } else {
+                r
+            };
+            if dist + slop < r_pair {
+                over[a] = true;
+                over[b] = true;
+            }
+            if dist < best[a] {
+                best[a] = dist;
+                res.nearest[a] = Some(b);
+            }
+            if dist < best[b] {
+                best[b] = dist;
+                res.nearest[b] = Some(a);
+            }
+        }
+    }
+    for (b, o) in bodies.iter_mut().zip(over) {
+        b.stuck_ticks = if o {
+            b.stuck_ticks.saturating_add(1)
+        } else {
+            0
+        };
+    }
+    for (i, b) in bodies.iter().enumerate() {
+        res.disp[i] = b.pos - start[i];
+    }
+    res
+}
+
+/// Soft-shell push-out (personal space): slop, relaxation, fixed iterations, 8 cm per-tick cap
+/// (15 cm when deep), priority-class / mass shares (class 0 never moves), lateral nudge for stuck
+/// pairs. Round 5: a carrier touching an opponent shares by effective mass (Strength, kinetic
+/// shielding, fatigue) instead of being exempt as class 0, and an open jostle pair uses the
+/// shoulder-contact radius `JOSTLE_RADIUS_MM`.
+fn shell_pass(bodies: &mut [Body]) {
+    let n = bodies.len();
+    let r_shell = Fp::from_milli(2 * BODY_RADIUS_MM);
+    let r_jostle = Fp::from_milli(2 * JOSTLE_RADIUS_MM);
     let slop = Fp::from_milli(PUSH_SLOP_MM);
     let relax = Fp::from_milli(PUSH_RELAX_MILLI);
     let cap = Fp::from_milli(PUSH_CAP_MM);
@@ -910,20 +1247,15 @@ pub fn resolve_overlaps(bodies: &mut [Body]) -> Vec<Vec2> {
                 }
                 let d = bodies[b].pos - bodies[a].pos;
                 let dist = d.len();
+                let r = if bodies[a].jostle_with == Some(b) && bodies[b].jostle_with == Some(a) {
+                    r_jostle
+                } else {
+                    r_shell
+                };
                 if dist + slop >= r {
                     continue;
                 }
-                let dir = if dist > Fp::from_milli(1) {
-                    d.normalize_or_zero()
-                } else {
-                    // Coincident: separate along the perpendicular of a's velocity (index order).
-                    let pv = bodies[a].vel.normalize_or_zero();
-                    if pv == Vec2::ZERO {
-                        Vec2::new(Fp::ONE, Fp::ZERO)
-                    } else {
-                        Vec2::new(-pv.y, pv.x)
-                    }
-                };
+                let dir = pair_dir(bodies, a, d, dist);
                 if iter == 0 {
                     let depth = r - dist;
                     deepest[a] = deepest[a].max(depth);
@@ -932,7 +1264,15 @@ pub fn resolve_overlaps(bodies: &mut [Body]) -> Vec<Vec2> {
                 let pen = (r - dist).mul(relax);
                 let wa = YIELD[bodies[a].class.min(3) as usize] * 1_000 / bodies[a].mass.max(1);
                 let wb = YIELD[bodies[b].class.min(3) as usize] * 1_000 / bodies[b].mass.max(1);
-                let (sa, sb) = if wa + wb == 0 {
+                let carrier_contact = bodies[a].team != bodies[b].team
+                    && (bodies[a].carrier || bodies[b].carrier)
+                    && !bodies[a].pinned
+                    && !bodies[b].pinned;
+                let (sa, sb) = if carrier_contact {
+                    // Round 5: the carrier against an opponent is not an immovable wall (FIFA 12
+                    // Player Impact Engine); shares by effective mass with kinetic shielding.
+                    core_shares(&bodies[a], &bodies[b])
+                } else if wa + wb == 0 {
                     // Two class-0 bodies (e.g. both teams' chasers): symmetric separation.
                     (Fp::HALF, Fp::HALF)
                 } else {
@@ -958,15 +1298,10 @@ pub fn resolve_overlaps(bodies: &mut [Body]) -> Vec<Vec2> {
             if cnt[i] == 0 {
                 continue;
             }
-            let avg = Vec2::new(
-                disp[i].x.div(Fp::from_int(cnt[i])),
-                disp[i].y.div(Fp::from_int(cnt[i])),
-            );
-            // 3 cm per tick; overlaps deeper than 10 cm (restart placements, scripted lunges) may
-            // take up to 6 cm per tick so they never persist.
-            let deep_extra = (deepest[i] - Fp::from_milli(PUSH_DEEP_MM))
-                .max(Fp::ZERO)
-                .mul(Fp::from_milli(100));
+            let avg = avg(disp[i], cnt[i]);
+            // 8 cm per tick; overlaps deeper than 10 cm (restart placements, scripted lunges) may
+            // take up to 15 cm per tick so they never persist.
+            let deep_extra = (deepest[i] - Fp::from_milli(PUSH_DEEP_MM)).max(Fp::ZERO);
             let cap_i = (cap + deep_extra).min(Fp::from_milli(PUSH_CAP_DEEP_MM));
             let want = (total[i] + avg).clamp_len(cap_i);
             let applied = want - total[i];
@@ -974,25 +1309,93 @@ pub fn resolve_overlaps(bodies: &mut [Body]) -> Vec<Vec2> {
             total[i] = want;
         }
     }
-    // Stuck counters: still overlapping after the pass.
-    let mut over = vec![false; n];
-    for a in 0..n {
-        if !bodies[a].active {
-            continue;
-        }
-        for b in (a + 1)..n {
-            if bodies[b].active && (bodies[b].pos - bodies[a].pos).len() + slop < r {
-                over[a] = true;
-                over[b] = true;
+}
+
+/// Hard-core pass on the predicted (post-integration, post-shell) positions: Jacobi-averaged
+/// projection, `CORE_RELAX` x `CORE_ITERS`, depenetration cap `CORE_CAP_MM` per body per tick,
+/// inverse-effective-mass shares with the carrier included. On the first iteration it also
+/// computes the inelastic velocity response and the friction term.
+fn core_pass(bodies: &mut [Body], res: &mut ContactResult) {
+    res.core = vec![false; bodies.len()];
+    let n = bodies.len();
+    let r = Fp::from_milli(2 * CORE_RADIUS_MM);
+    let slop = Fp::from_milli(CORE_SLOP_MM);
+    let relax = Fp::from_milli(CORE_RELAX_MILLI);
+    let cap = Fp::from_milli(CORE_CAP_MM);
+    let mu = Fp::from_milli(CORE_FRICTION_MILLI);
+    let detach = Fp::from_milli(CORE_DETACH_MM);
+    let mut total = vec![Vec2::ZERO; n];
+    let mut dv = vec![Vec2::ZERO; n];
+    let mut dv_cnt = vec![0_i32; n];
+    for iter in 0..CORE_ITERS {
+        let mut disp = vec![Vec2::ZERO; n];
+        let mut cnt = vec![0_i32; n];
+        for a in 0..n {
+            if !bodies[a].active {
+                continue;
+            }
+            for b in (a + 1)..n {
+                if !bodies[b].active {
+                    continue;
+                }
+                let d = bodies[b].pos - bodies[a].pos;
+                let dist = d.len();
+                if dist + slop >= r {
+                    continue;
+                }
+                let dir = pair_dir(bodies, a, d, dist);
+                let (sa, sb) = core_shares(&bodies[a], &bodies[b]);
+                let t = Vec2::new(-dir.y, dir.x);
+                if iter == 0 {
+                    // Inelastic (restitution 0) closing removal shared by inverse effective mass
+                    // (Kim et al. impulse), plus Weiss-style tangential friction.
+                    let closing = (bodies[a].vel - bodies[b].vel).dot(dir);
+                    let tv = (bodies[b].vel - bodies[a].vel).dot(t);
+                    if closing > Fp::ZERO {
+                        dv[a] -= dir.scale(closing.mul(sa));
+                        dv[b] += dir.scale(closing.mul(sb));
+                    }
+                    let fr = tv.mul(mu);
+                    dv[a] += t.scale(fr.mul(sa));
+                    dv[b] -= t.scale(fr.mul(sb));
+                    dv_cnt[a] += 1;
+                    dv_cnt[b] += 1;
+                }
+                let mut step = dir.scale((r - dist).mul(relax));
+                if iter == 0
+                    && (bodies[a].stuck_ticks > CORE_DETACH_TICKS
+                        || bodies[b].stuck_ticks > CORE_DETACH_TICKS)
+                {
+                    // Torsos locked together for several ticks: push sideways so they detach.
+                    let tv = (bodies[b].vel - bodies[a].vel).dot(t);
+                    let sign = if tv < Fp::ZERO { Fp::NEG_ONE } else { Fp::ONE };
+                    step += t.scale(detach.mul(sign));
+                }
+                disp[a] -= step.scale(sa);
+                disp[b] += step.scale(sb);
+                cnt[a] += 1;
+                cnt[b] += 1;
+                res.core[a] = true;
+                res.core[b] = true;
             }
         }
+        let mut any = false;
+        for i in 0..n {
+            if cnt[i] == 0 {
+                continue;
+            }
+            any = true;
+            let want = (total[i] + avg(disp[i], cnt[i])).clamp_len(cap);
+            bodies[i].pos += want - total[i];
+            total[i] = want;
+        }
+        if !any {
+            break;
+        }
     }
-    for (b, o) in bodies.iter_mut().zip(over) {
-        b.stuck_ticks = if o {
-            b.stuck_ticks.saturating_add(1)
-        } else {
-            0
-        };
+    for i in 0..n {
+        if dv_cnt[i] > 0 {
+            res.dvel[i] = avg(dv[i], dv_cnt[i]);
+        }
     }
-    total
 }

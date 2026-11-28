@@ -31,8 +31,8 @@ pub use snapshot::{
     PlayerSnapshot, TeamSnapshot, GAMEPLAY_VERSION,
 };
 pub use state::{
-    BallState, GkScenario, GoalkeeperBrain, MatchPhase, MatchState, PlayerActionState, PlayerState,
-    PossessionContext, RestartKind, DIVE_KIND_FULL, DIVE_KIND_LOW, DIVE_KIND_MID, DIVE_KIND_REFLEX,
-    DIVE_CONTACT_TICKS, DIVE_GROUND_TICKS, DIVE_LAUNCH_END_TICKS, DIVE_TOTAL_TICKS,
-    GETUP_TOTAL_TICKS,
+    BallState, ContactInfo, GkScenario, GoalkeeperBrain, MatchPhase, MatchState, PlayerActionState,
+    PlayerState, PossessionContext, RestartKind, DIVE_CONTACT_TICKS, DIVE_GROUND_TICKS,
+    DIVE_KIND_FULL, DIVE_KIND_LOW, DIVE_KIND_MID, DIVE_KIND_REFLEX, DIVE_LAUNCH_END_TICKS,
+    DIVE_TOTAL_TICKS, GETUP_TOTAL_TICKS,
 };

@@ -194,7 +194,69 @@ pub struct PlayerState {
     /// never serialized, never hashed, never read by the simulation, ignored by `PartialEq`.
     #[serde(skip)]
     pub steer_debug: SteerDebug,
+    /// Body contact this tick (contract §3.2 contact word). SIM STATE: the outcome ladder reads the
+    /// previous tick's `in_contact` to detect contact onset, so it is serialized (`serde(default)`,
+    /// old snapshots load as "no contact") and hashed (only when non-default, so states and
+    /// replays without any contact hash exactly as before round 5).
+    #[serde(default)]
+    pub contact: ContactInfo,
+    /// Balance budget `0..=1000` (see `avoidance::BUDGET_*`): drains on lost contact ticks,
+    /// refills out of contact; empty turns the next losing contact into a stumble.
+    #[serde(default = "full_balance_budget")]
+    pub balance_budget: u16,
+    /// Open side-by-side jostle: partner frame id + 1 (`side * stride + idx + 1`, `0` = none).
+    #[serde(default)]
+    pub jostle_partner: u8,
+    /// Ticks since the jostle opened (`< JOSTLE_MAX_TICKS` open, then cooldown).
+    #[serde(default)]
+    pub jostle_ticks: u8,
 }
+
+pub const fn full_balance_budget() -> u16 {
+    1_000
+}
+
+/// Per-player body contact this tick (see [`PlayerState::contact`] and
+/// `docs/body-contact-and-jostling.md`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContactInfo {
+    /// Direction from this player to the body it touches (BAM16; `0` when not in contact).
+    pub dir_bam: u16,
+    /// Closing speed at onset normalised to `0..=1000` (`1000 = 6 m/s`,
+    /// `avoidance::CONTACT_FULL_MM_S`), decaying `x 0.92` per tick while the contact persists.
+    pub strength_permille: u16,
+    /// Centres closer than the shell sum plus the contact slop (`< 0.82 m`) after resolution.
+    pub in_contact: bool,
+    /// The touching body has the ball.
+    pub other_is_carrier: bool,
+    /// The separation solver (shell or core) displaced this body this tick (`> 1 mm`).
+    pub yielded_this_tick: bool,
+}
+
+impl ContactInfo {
+    /// Contract §3.2 contact word: bits `0..=15` dir BAM, `16..=25` strength permille, `26`
+    /// in_contact, `27` other_is_carrier, `28` yielded_this_tick, `29..=31` reserved (0).
+    pub const fn pack_word(&self) -> u32 {
+        let s = if self.strength_permille > 1000 { 1000 } else { self.strength_permille };
+        (self.dir_bam as u32)
+            | ((s as u32 & 0x3FF) << 16)
+            | ((self.in_contact as u32) << 26)
+            | ((self.other_is_carrier as u32) << 27)
+            | ((self.yielded_this_tick as u32) << 28)
+    }
+
+    /// Inverse of [`ContactInfo::pack_word`] (renderer-side decoding, tests).
+    pub const fn unpack_word(w: u32) -> Self {
+        Self {
+            dir_bam: (w & 0xFFFF) as u16,
+            strength_permille: ((w >> 16) & 0x3FF) as u16,
+            in_contact: (w >> 26) & 1 == 1,
+            other_is_carrier: (w >> 27) & 1 == 1,
+            yielded_this_tick: (w >> 28) & 1 == 1,
+        }
+    }
+}
+
 
 /// Per-tick steering pipeline values of one player (diagnostics only, see
 /// [`PlayerState::steer_debug`]): the desired velocity before local avoidance, the velocity the
@@ -1569,6 +1631,19 @@ impl MatchState {
                 h.u8(p.skill_chain_decay_ticks);
                 h.u8(p.jump_recover_ticks);
                 h.u8(p.overlap_ticks);
+                // Round 5 contact state: hashed only when non-default (pre-round-5 states and
+                // contact-free replays keep their hashes).
+                if p.contact != ContactInfo::default()
+                    || p.balance_budget != full_balance_budget()
+                    || p.jostle_partner != 0
+                    || p.jostle_ticks != 0
+                {
+                    h.u8(0xC5);
+                    h.u32(p.contact.pack_word());
+                    h.u16(p.balance_budget);
+                    h.u8(p.jostle_partner);
+                    h.u8(p.jostle_ticks);
+                }
                 h.u8(p.yellow_cards);
                 h.u8(u8::from(p.sent_off));
                 match p.action {
