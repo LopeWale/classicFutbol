@@ -10,7 +10,8 @@
 
 use psfc_sim::{
     CpuDifficulty, FixtureSnapshot, Fp, InputFrame, MatchEventType, MatchPhase, MatchSimulation,
-    MatchState, PlayerRole, SideController, TeamSide, Vec2, TICKS_PER_SECOND,
+    MatchState, PlayerActionState, PlayerRole, PlayerState, SideController, TeamSide, Vec2,
+    TICKS_PER_SECOND,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -34,6 +35,9 @@ const GOAL_SHOT_LOOKBACK_TICKS: u32 = 10 * TICKS_PER_SECOND;
 // Movement-coordination metrics (round 3, see docs/04 / the research report "What to measure").
 /// Centre-to-centre distance below which two players overlap (the sim's `min_sep`, 2 x body radius 0.4 m).
 const OVERLAP_DIST_M: f64 = 0.8;
+// Round 5: a pair whose `PlayerState::jostle_partner` fields point at each other is judged against
+// its jostle distance (`avoidance::jostle_pair_dist_mm`: 0.58 m while open, ramping back to 0.8 m
+// over the cooldown) instead of `OVERLAP_DIST_M`, so legal shoulder contact is not an overlap.
 /// An overlap episode longer than this many consecutive open-play ticks is a "stuck pair".
 const STUCK_TICKS: u32 = 10;
 /// Overlap depth above which a contact counts as real penetration rather than resting contact
@@ -184,6 +188,84 @@ impl CollAcc {
         if run > STUCK_TICKS {
             self.stuck += 1;
             self.stuck_dur.add(f64::from(run));
+        }
+    }
+}
+
+/// Round 5: a dive (Diving action ticks) longer than this many ticks is a "long dive"; it equals
+/// the 90-tick goal celebration (`MatchPhase::GoalScored`) during which the sim freezes actions.
+const DIVE_LONG_TICKS: u32 = 90;
+/// Round 5: a body is "down" (on the turf) in a dive while z <= 40 mm, the sim's dive-exit gate.
+const DIVE_DOWN_Z_MM: i64 = 40;
+/// Round 5: depth thresholds (m) for the `collisions.depth.*` deep-overlap tick counters.
+const DEPTH_GT5_M: f64 = 0.05;
+const DEPTH_GT10_M: f64 = 0.10;
+
+/// Round 5: one goalkeeper dive being followed from its first Diving tick.
+#[derive(Clone, Copy)]
+struct DiveTrack {
+    start: u32,
+    /// Sample tick on which the player was first seen not Diving (None while still diving).
+    dive_end: Option<u32>,
+    /// Diving ticks with z <= 40 mm.
+    down: u32,
+    /// At least one Diving tick was sampled during `MatchPhase::GoalScored`.
+    in_goal: bool,
+    /// The previous sampled tick was `MatchPhase::GoalScored`.
+    prev_gs: bool,
+    /// The action on the previous sampled tick: a Diving / GettingUp / Cooldown counter that does
+    /// not change between GoalScored ticks is the frozen-keeper signal.
+    prev_action: PlayerActionState,
+}
+
+/// Round 5: depth-aware overlap accumulator (match-level, open play, all on-pitch pairs).
+#[derive(Default, Clone)]
+struct DepthAcc {
+    depth_cm: Mean,
+    depth_max_cm: f64,
+    ticks_gt5: u64,
+    ticks_gt10: u64,
+    carrier_ticks_gt5: u64,
+    carrier_ticks_gt10: u64,
+    /// Same as ticks_gt5 / ticks_gt10, excluding pairs whose episode began at a restart.
+    running_ticks_gt5: u64,
+    running_ticks_gt10: u64,
+    carrier_ep_len: Mean,
+    onset_speed: Mean,
+    onset_speed_deep: Mean,
+    onset_speed_shallow: Mean,
+    /// Episodes already overlapping on the first open-play tick after a stoppage.
+    restart_eps: u64,
+    /// Round 5: pair-ticks of an open mutual jostle closer than 0.8 m (judged against
+    /// `JOSTLE_DIST_M`, so excluded from the depth measures above).
+    jostle_pair_ticks: u64,
+}
+
+/// Per-pair state of the current overlap episode for [`DepthAcc`].
+#[derive(Default, Clone, Copy)]
+struct DepthEp {
+    onset_speed: f64,
+    max_depth: f64,
+    carrier: bool,
+    /// The episode began on the first open-play tick after a stoppage (restart arrangement).
+    restart: bool,
+}
+
+impl DepthAcc {
+    fn close(&mut self, ep: DepthEp, run: u32) {
+        if run == 0 {
+            return;
+        }
+        if ep.carrier {
+            self.carrier_ep_len.add(f64::from(run));
+        }
+        if ep.restart {
+            return;
+        }
+        if ep.max_depth > DEPTH_GT5_M {
+            self.onset_speed_deep.add(ep.onset_speed);
+        } else {
+            self.onset_speed_shallow.add(ep.onset_speed);
         }
     }
 }
@@ -553,6 +635,18 @@ struct SideAcc {
     // WA1 instrumentation: Schmitt-band side flips and the raw side flips split by cause.
     flips_schmitt: u64,
     flips_cause: [u64; 4],
+    // Round 5: goalkeeper dive lifecycle (any slot that enters PlayerActionState::Diving).
+    dive_tracks: Vec<Option<DiveTrack>>,
+    dives: u64,
+    dive_dur: Mean,
+    dive_dur_max: f64,
+    dive_down: Mean,
+    dive_down_max: f64,
+    dive_to_normal: Mean,
+    dive_gt90: u64,
+    dive_frozen_ticks: u64,
+    dive_in_goal: u64,
+    dive_kickoff_reset: u64,
 }
 
 /// An active defensive-transition episode of the side that lost the ball.
@@ -595,6 +689,101 @@ fn close_excursion(a: &mut SideAcc) {
         a.gk_excursions_gt1s += 1;
     }
     a.gk_excursion_len = 0;
+}
+
+/// Inserts the mean only when it has samples, so seed means average over the seeds that have one
+/// (an empty mean would otherwise enter the seed average as 0).
+fn put_nonempty(m: &mut Metrics, k: &str, v: Mean) {
+    if v.n > 0 {
+        m.insert(k.into(), v.get());
+    }
+}
+
+/// Round 5: records the Diving part of a dive that left Diving on sample tick `end`.
+fn close_dive_phase(a: &mut SideAcc, t: &mut DiveTrack, end: u32) {
+    let dur = end.saturating_sub(t.start);
+    t.dive_end = Some(end);
+    a.dive_dur.add(f64::from(dur));
+    a.dive_dur_max = a.dive_dur_max.max(f64::from(dur));
+    a.dive_down.add(f64::from(t.down));
+    a.dive_down_max = a.dive_down_max.max(f64::from(t.down));
+    a.dive_gt90 += u64::from(dur > DIVE_LONG_TICKS);
+    a.dive_in_goal += u64::from(t.in_goal);
+}
+
+/// Round 5: advances the dive lifecycle of `side`'s slot `slot` by one sampled tick (every phase,
+/// not only open play: the point is to see the keeper during `MatchPhase::GoalScored`).
+fn dive_step(a: &mut SideAcc, slot: usize, p: &PlayerState, tick: u32, gs: bool) {
+    if a.dive_tracks.len() <= slot {
+        a.dive_tracks.resize(slot + 1, None);
+    }
+    let diving = matches!(p.action, PlayerActionState::Diving { .. });
+    let down = p.z <= Fp::from_milli(DIVE_DOWN_Z_MM);
+    let mut track = a.dive_tracks[slot];
+    // A new dive while the previous one is still recovering (not reachable in the current sim:
+    // Diving is only entered from Normal) closes the old one at this tick.
+    if diving {
+        if let Some(t) = track.filter(|t| t.dive_end.is_some()) {
+            a.dive_to_normal.add(f64::from(tick.saturating_sub(t.start)));
+            track = None;
+        }
+    }
+    match track.as_mut() {
+        None => {
+            if diving {
+                a.dives += 1;
+                track = Some(DiveTrack {
+                    start: tick,
+                    dive_end: None,
+                    down: u32::from(down),
+                    in_goal: gs,
+                    prev_gs: gs,
+                    prev_action: p.action,
+                });
+            }
+        }
+        Some(t) => {
+            if t.dive_end.is_none() {
+                if diving {
+                    t.down += u32::from(down);
+                    t.in_goal |= gs;
+                } else {
+                    a.dive_kickoff_reset += u64::from(t.prev_gs && !gs);
+                    close_dive_phase(a, t, tick);
+                }
+            }
+            // Frozen = grounded action whose state (counter) did not advance since the previous
+            // sampled tick while the phase is GoalScored. Before round 5 tick() returned early in
+            // that phase, so every such tick counted; now a counting-down dive or get-up does not.
+            let busy = matches!(
+                p.action,
+                PlayerActionState::Diving { .. }
+                    | PlayerActionState::GettingUp { .. }
+                    | PlayerActionState::Cooldown { .. }
+            );
+            a.dive_frozen_ticks += u64::from(busy && gs && t.prev_gs && p.action == t.prev_action);
+            t.prev_gs = gs;
+            t.prev_action = p.action;
+            if matches!(p.action, PlayerActionState::Normal) {
+                a.dive_to_normal.add(f64::from(tick.saturating_sub(t.start)));
+                track = None;
+            }
+        }
+    }
+    a.dive_tracks[slot] = track;
+}
+
+/// Round 5: closes dives still open when the match ends (at the final sampled tick).
+fn dive_finish(a: &mut SideAcc, tick: u32) {
+    for slot in 0..a.dive_tracks.len() {
+        if let Some(mut t) = a.dive_tracks[slot].take() {
+            if t.dive_end.is_none() {
+                close_dive_phase(a, &mut t, tick.saturating_add(1));
+            }
+            a.dive_to_normal
+                .add(f64::from(tick.saturating_add(1).saturating_sub(t.start)));
+        }
+    }
 }
 
 /// The six-yard box and penalty box membership for a point relative to `side`'s own goal.
@@ -708,6 +897,11 @@ pub fn analyze_seed(cfg: &AnalyzeConfig, seed: u64) -> Result<SeedReport, String
     let n_flat = 2 * per_side;
     let mut coll: Vec<CollAcc> = vec![CollAcc::default(); 4];
     let mut pair_run: Vec<u32> = vec![0; n_flat * n_flat];
+    // Round 5: depth-aware overlaps; per-pair episode state, and each body's velocity on the
+    // previous open-play tick (None after a stoppage) for the closing speed at onset.
+    let mut depth = DepthAcc::default();
+    let mut pair_ep: Vec<DepthEp> = vec![DepthEp::default(); n_flat * n_flat];
+    let mut prev_flat_vel: Vec<Option<(f64, f64)>> = vec![None; n_flat];
     let pair_class = |a: usize, b: usize| -> usize {
         match (a / per_side, b / per_side) {
             (0, 0) => 1,
@@ -750,6 +944,15 @@ pub fn analyze_seed(cfg: &AnalyzeConfig, seed: u64) -> Result<SeedReport, String
             gk_row[side.index()] = depth as f32;
         }
         gk_line_hist.push(gk_row);
+
+        // Round 5: dive lifecycle, sampled on every tick (incl. the GoalScored celebration).
+        let goal_scored = matches!(st.phase, MatchPhase::GoalScored { .. });
+        for side in [TeamSide::Home, TeamSide::Away] {
+            let s = side.index();
+            for (slot, p) in st.players[s].iter().enumerate() {
+                dive_step(&mut acc[s], slot, p, st.tick, goal_scored);
+            }
+        }
 
         for ev in &events {
             let s = ev.team.index();
@@ -852,8 +1055,10 @@ pub fn analyze_seed(cfg: &AnalyzeConfig, seed: u64) -> Result<SeedReport, String
                         coll[COLL_ANY].close_run(run);
                         coll[pair_class(a, b)].close_run(run);
                     }
+                    depth.close(std::mem::take(&mut pair_ep[a * n_flat + b]), run);
                 }
             }
+            prev_flat_vel.iter_mut().for_each(|v| *v = None);
             continue;
         }
         open_ticks_total += 1;
@@ -1168,28 +1373,93 @@ pub fn analyze_seed(cfg: &AnalyzeConfig, seed: u64) -> Result<SeedReport, String
                 let p = st.players[k / per_side].get(k % per_side)?;
                 (!p.sent_off).then(|| v2(p.pos))
             };
+            let vel_of = |k: usize| -> (f64, f64) {
+                st.players[k / per_side]
+                    .get(k % per_side)
+                    .map_or((0.0, 0.0), |p| v2(p.vel))
+            };
+            let carrier_flat = carrier.map(|(cs, ci)| cs.index() * per_side + ci);
+            // Round 5: open jostle partner as a flat index (`side * per_side + slot`, the sim's
+            // frame id, since per_side == the avoidance frame stride).
+            let jostle_of = |k: usize| -> Option<(usize, u8)> {
+                let p = st.players[k / per_side].get(k % per_side)?;
+                let open = psfc_sim::avoidance::JOSTLE_MAX_TICKS
+                    + psfc_sim::avoidance::JOSTLE_COOLDOWN_TICKS;
+                (p.jostle_partner > 0 && p.jostle_ticks < open)
+                    .then(|| (usize::from(p.jostle_partner) - 1, p.jostle_ticks))
+            };
             let mut tick_hit = [false; 4];
             let mut tick_deep = [false; 4];
+            let (mut tick_gt5, mut tick_gt10) = (false, false);
+            let (mut tick_c5, mut tick_c10) = (false, false);
+            let (mut tick_r5, mut tick_r10) = (false, false);
             for a in 0..n_flat {
                 let pa = pos_of(a);
                 for b in (a + 1)..n_flat {
                     let idx = a * n_flat + b;
                     let cls = pair_class(a, b);
-                    let d = match (pa, pos_of(b)) {
-                        (Some(x), Some(y)) => ((x.0 - y.0).powi(2) + (x.1 - y.1).powi(2)).sqrt(),
-                        _ => f64::INFINITY,
+                    let pair = pa.zip(pos_of(b));
+                    let d = pair.map_or(f64::INFINITY, |(x, y)| {
+                        ((x.0 - y.0).powi(2) + (x.1 - y.1).powi(2)).sqrt()
+                    });
+                    let jostle = match (jostle_of(a), jostle_of(b)) {
+                        (Some((pa_, ta)), Some((pb_, tb))) if pa_ == b && pb_ == a => {
+                            Some(ta.max(tb))
+                        }
+                        _ => None,
                     };
-                    if d < OVERLAP_DIST_M {
-                        let depth = OVERLAP_DIST_M - d;
+                    let rest_m = jostle.map_or(OVERLAP_DIST_M, |t| {
+                        psfc_sim::avoidance::jostle_pair_dist_mm(t) as f64 / 1000.0
+                    });
+                    depth.jostle_pair_ticks += u64::from(jostle.is_some() && d < OVERLAP_DIST_M);
+                    if d < rest_m {
+                        let depth_m = rest_m - d;
+                        let with_carrier = carrier_flat.is_some_and(|c| c == a || c == b);
+                        depth.depth_cm.add(depth_m * 100.0);
+                        depth.depth_max_cm = depth.depth_max_cm.max(depth_m * 100.0);
+                        tick_gt5 |= depth_m > DEPTH_GT5_M;
+                        tick_gt10 |= depth_m > DEPTH_GT10_M;
+                        tick_c5 |= with_carrier && depth_m > DEPTH_GT5_M;
+                        tick_c10 |= with_carrier && depth_m > DEPTH_GT10_M;
+                        let ep = &mut pair_ep[idx];
+                        if pair_run[idx] == 0 {
+                            // Closing speed at onset: approach velocities of the tick before
+                            // (this tick's if none) along the current centre line, > 0 closing.
+                            let (x, y) = pair.unwrap_or_default();
+                            let restart = prev_flat_vel[a].is_none() || prev_flat_vel[b].is_none();
+                            let va = prev_flat_vel[a].unwrap_or_else(|| vel_of(a));
+                            let vb = prev_flat_vel[b].unwrap_or_else(|| vel_of(b));
+                            let (ux, uy) = if d > 1e-9 {
+                                ((y.0 - x.0) / d, (y.1 - x.1) / d)
+                            } else {
+                                (0.0, 0.0)
+                            };
+                            let closing = (va.0 - vb.0) * ux + (va.1 - vb.1) * uy;
+                            *ep = DepthEp {
+                                onset_speed: closing,
+                                max_depth: 0.0,
+                                carrier: false,
+                                restart,
+                            };
+                            if restart {
+                                depth.restart_eps += 1;
+                            } else {
+                                depth.onset_speed.add(closing);
+                            }
+                        }
+                        ep.max_depth = ep.max_depth.max(depth_m);
+                        ep.carrier |= with_carrier;
+                        tick_r5 |= !ep.restart && depth_m > DEPTH_GT5_M;
+                        tick_r10 |= !ep.restart && depth_m > DEPTH_GT10_M;
                         for c in [COLL_ANY, cls] {
                             let ca = &mut coll[c];
                             if pair_run[idx] == 0 {
                                 ca.events += 1;
                             }
-                            ca.depth.add(depth);
-                            ca.depth_max = ca.depth_max.max(depth);
+                            ca.depth.add(depth_m);
+                            ca.depth_max = ca.depth_max.max(depth_m);
                             tick_hit[c] = true;
-                            tick_deep[c] |= depth > DEEP_OVERLAP_M;
+                            tick_deep[c] |= depth_m > DEEP_OVERLAP_M;
                         }
                         pair_run[idx] += 1;
                     } else {
@@ -1198,8 +1468,18 @@ pub fn analyze_seed(cfg: &AnalyzeConfig, seed: u64) -> Result<SeedReport, String
                             coll[COLL_ANY].close_run(run);
                             coll[cls].close_run(run);
                         }
+                        depth.close(std::mem::take(&mut pair_ep[idx]), run);
                     }
                 }
+            }
+            depth.ticks_gt5 += u64::from(tick_gt5);
+            depth.ticks_gt10 += u64::from(tick_gt10);
+            depth.carrier_ticks_gt5 += u64::from(tick_c5);
+            depth.carrier_ticks_gt10 += u64::from(tick_c10);
+            depth.running_ticks_gt5 += u64::from(tick_r5);
+            depth.running_ticks_gt10 += u64::from(tick_r10);
+            for (k, v) in prev_flat_vel.iter_mut().enumerate() {
+                *v = pos_of(k).map(|_| vel_of(k));
             }
             for (c, hit) in tick_hit.iter().enumerate() {
                 if *hit {
@@ -1664,10 +1944,14 @@ pub fn analyze_seed(cfg: &AnalyzeConfig, seed: u64) -> Result<SeedReport, String
                 coll[COLL_ANY].close_run(run);
                 coll[pair_class(a, b)].close_run(run);
             }
+            depth.close(pair_ep[a * n_flat + b], run);
         }
     }
 
     let st = sim.state();
+    for a in &mut acc {
+        dive_finish(a, st.tick);
+    }
     let final_hash_hex = format!("{:016x}", sim.state_hash());
     let total_poss = (st.possession_ticks[0] + st.possession_ticks[1]).max(1) as f64;
 
@@ -1725,6 +2009,28 @@ pub fn analyze_seed(cfg: &AnalyzeConfig, seed: u64) -> Result<SeedReport, String
         );
         m.insert("gk.line_dist_mean_m".into(), a.gk_line_dist.get());
         m.insert("gk.line_dist_max_m".into(), a.gk_line_dist_max);
+        // Round 5: dive lifecycle.
+        m.insert("gk.dive.per_10min".into(), per10(a.dives));
+        m.insert("gk.dive.count".into(), a.dives as f64);
+        put_nonempty(m, "gk.dive.duration_mean_ticks", a.dive_dur);
+        m.insert("gk.dive.duration_max_ticks".into(), a.dive_dur_max);
+        put_nonempty(m, "gk.dive.down_mean_ticks", a.dive_down);
+        m.insert("gk.dive.down_max_ticks".into(), a.dive_down_max);
+        put_nonempty(m, "gk.dive.to_normal_mean_ticks", a.dive_to_normal);
+        m.insert("gk.dive.gt90_count".into(), a.dive_gt90 as f64);
+        m.insert("gk.dive.frozen_ticks".into(), a.dive_frozen_ticks as f64);
+        m.insert(
+            "gk.dive.frozen_ticks_per_10min".into(),
+            per10(a.dive_frozen_ticks),
+        );
+        m.insert(
+            "gk.dive.in_goal_scored_pct".into(),
+            pct(a.dive_in_goal, a.dives),
+        );
+        m.insert(
+            "gk.dive.reset_by_kickoff_pct".into(),
+            pct(a.dive_kickoff_reset, a.dives),
+        );
         let gk_id = &st.players[s][0].footballer_id;
         m.insert(
             "gk.saves".into(),
@@ -1870,6 +2176,45 @@ pub fn analyze_seed(cfg: &AnalyzeConfig, seed: u64) -> Result<SeedReport, String
                 c.stuck_dur.get(),
             );
         }
+        // Round 5: depth-aware overlaps (match-level; identical in both side maps).
+        put_nonempty(m, "collisions.depth.mean_cm", depth.depth_cm);
+        m.insert("collisions.depth.max_cm".into(), depth.depth_max_cm);
+        m.insert(
+            "collisions.depth.ticks_gt5cm_per_10min".into(),
+            per10(depth.ticks_gt5),
+        );
+        m.insert(
+            "collisions.depth.ticks_gt10cm_per_10min".into(),
+            per10(depth.ticks_gt10),
+        );
+        m.insert(
+            "collisions.depth.carrier_ticks_gt5cm_per_10min".into(),
+            per10(depth.carrier_ticks_gt5),
+        );
+        m.insert(
+            "collisions.depth.carrier_ticks_gt10cm_per_10min".into(),
+            per10(depth.carrier_ticks_gt10),
+        );
+        m.insert(
+            "collisions.depth.running_ticks_gt5cm_per_10min".into(),
+            per10(depth.running_ticks_gt5),
+        );
+        m.insert(
+            "collisions.depth.running_ticks_gt10cm_per_10min".into(),
+            per10(depth.running_ticks_gt10),
+        );
+        put_nonempty(m, "collisions.depth.carrier_episode_mean_ticks", depth.carrier_ep_len);
+        put_nonempty(m, "collisions.depth.onset_closing_speed_mean_mps", depth.onset_speed);
+        put_nonempty(m, "collisions.depth.onset_closing_speed_deep_mean_mps", depth.onset_speed_deep);
+        put_nonempty(m, "collisions.depth.onset_closing_speed_shallow_mean_mps", depth.onset_speed_shallow);
+        m.insert(
+            "collisions.depth.restart_onset_episodes_per_10min".into(),
+            per10(depth.restart_eps),
+        );
+        m.insert(
+            "collisions.depth.jostle_pair_ticks_per_10min".into(),
+            per10(depth.jostle_pair_ticks),
+        );
         let mut cv = a.corr_vel.clone();
         let over = cv
             .iter()
@@ -2270,6 +2615,22 @@ pub fn metric_definitions() -> BTreeMap<String, String> {
         ("gk.rush_count / gk.rush_per_10min", "Rush event = open-play tick where the GK was inside the goal area on the previous open-play tick, is outside it now, and dot(gk.vel, ball.xy - gk.pos) > 0 (moving toward the ball). Per 10 min = count * 10 / open-play minutes."),
         ("gk.excursion_mean_s / gk.excursions_gt1s_per_10min", "Excursion = maximal run of consecutive open-play ticks with the GK outside the goal area (ended by re-entering or by open play stopping; one still open at full time is dropped). Mean duration in seconds, and the rate of excursions longer than 1 s per 10 open-play minutes (filters edge flicker out of rush counts)."),
         ("gk.line_dist_mean_m / gk.line_dist_max_m", "GK distance |gk.x - own_goal_x| in metres over open-play ticks (mean / max)."),
+        ("gk.dive.per_10min / gk.dive.count", "Round 5. A dive starts on a sampled tick (every phase, not only open play) on which a player of the side (in practice the GK slot) is in PlayerActionState::Diving and was not on the previous tick's dive track. Count per match and per 10 open-play minutes."),
+        ("gk.dive.duration_mean_ticks / duration_max_ticks", "Dive duration = ticks from the first Diving tick to the first following tick that is not Diving (Cooldown, Normal after the kickoff reset, ...): the time the keeper is committed to the dive. Mean over the side's dives and match maximum. Dives still Diving at full time are closed at the final tick."),
+        ("gk.dive.down_mean_ticks / down_max_ticks", "Diving ticks with z <= 40 mm (on the turf; before round 5 this was the sim's dive-exit gate, since round 5 the dive runs its kind's table length and lands at its ground-contact edge), per dive; mean and match maximum."),
+        ("gk.dive.to_normal_mean_ticks", "Ticks from the first Diving tick until the player is next in PlayerActionState::Normal (Diving + Cooldown + any other non-Normal action in between); mean over dives. A dive not back in Normal at full time counts up to the final tick."),
+        ("gk.dive.gt90_count", "Dives whose duration (as in duration_mean_ticks) exceeds 90 ticks, per match. Before round 5 that was the GoalScored celebration length, so it flagged dives frozen by the celebration; since round 5 a full-extension dive is 96 ticks by design (DIVE_TOTAL_TICKS[3]), so this now counts those and the frozen signals are frozen_ticks and reset_by_kickoff_pct."),
+        ("gk.dive.frozen_ticks / frozen_ticks_per_10min", "Ticks on which a diving player (between his dive start and his return to Normal) is in Diving, GettingUp or Cooldown while the phase is MatchPhase::GoalScored AND his action state is identical to the previous sampled GoalScored tick (the counter did not advance). Before round 5 tick() returned early in that phase so every such tick counted; since round 5 the lifecycle keeps counting down, so this is the frozen-keeper time proper. Per match, and per 10 open-play minutes."),
+        ("gk.dive.in_goal_scored_pct", "% of dives with at least one Diving tick sampled while the phase is GoalScored (the dive runs into the goal celebration)."),
+        ("gk.dive.reset_by_kickoff_pct", "% of dives whose Diving state ended on a tick right after a GoalScored tick (the next phase's kickoff arrangement reset the action to Normal): the keeper never got up on his own during the celebration. Expected to drop to 0 once dives keep running during GoalScored."),
+        ("collisions.depth.mean_cm / max_cm", "Round 5. Conditional means in gk.dive.* and collisions.depth.* (*_mean_*) are omitted from a match with no samples, so seed means average over the matches that have them. Match-level (identical in both side maps). Penetration depth = 0.8 m - centre distance, in cm, over every overlapping on-pitch pair (both teams, GKs included) on every open-play tick (the same pair-ticks as collision.any.depth_*): mean and match maximum."),
+        ("collisions.depth.ticks_gt5cm_per_10min / ticks_gt10cm_per_10min", "Open-play ticks with at least one pair deeper than 5 cm / 10 cm, per 10 open-play minutes."),
+        ("collisions.depth.jostle_pair_ticks_per_10min", "Round 5. Pair-ticks of a mutual jostle (PlayerState::jostle_partner pointing at each other, jostle_ticks < 90: 60 open + 30 cooldown) whose centres are closer than 0.8 m. Such a pair rests at 0.58 m by design (2 x JOSTLE_RADIUS_MM) and ramps back to 0.8 m over the cooldown (avoidance::jostle_pair_dist_mm), so every collision.* and collisions.depth.* measure judges it against that distance instead of 0.8 m; this key shows how much legal shoulder contact was excluded that way."),
+        ("collisions.depth.carrier_ticks_gt5cm_per_10min / carrier_ticks_gt10cm_per_10min", "Same, counting only pairs one of whose bodies is the ball carrier (MatchState.ball.owner on that tick; no carrier while the ball is loose or in flight)."),
+        ("collisions.depth.running_ticks_gt5cm_per_10min / running_ticks_gt10cm_per_10min", "Same as ticks_gt5cm / ticks_gt10cm, counting only pairs whose overlap episode began in running play (not on the first open-play tick after a stoppage; see restart_onset_episodes_per_10min): interpenetration produced by movement rather than by the restart arrangement."),
+        ("collisions.depth.carrier_episode_mean_ticks", "Mean length in ticks of overlap episodes (a pair's maximal run of consecutive open-play ticks below 0.8 m, as collision.<class>.events_per_min) in which one body of the pair was the ball carrier on at least one tick."),
+        ("collisions.depth.onset_closing_speed_mean_mps / _deep_mean_mps / _shallow_mean_mps", "Closing speed at overlap onset (first tick of an episode): (v_a - v_b) . unit(p_b - p_a) with both bodies' velocities of the previous tick (which must be open play) and this tick's centre line, m/s, > 0 = approaching. Mean over running-play episodes (restart-onset episodes excluded), over those whose deepest tick exceeded 5 cm (deep), and over the others (shallow)."),
+        ("collisions.depth.restart_onset_episodes_per_10min", "Overlap episodes already present on the first open-play tick after a stoppage (the restart arrangement placed the pair closer than 0.8 m; no approach velocity exists), per 10 open-play minutes. Excluded from the onset closing-speed means; their depths still count in mean_cm / max_cm / ticks_gt*."),
         ("gk.saves", "PlayerMatchStats.saves of the GK slot's footballer."),
         ("gk.catches / gk.parries / gk.tips_over", "MatchEventType::Save events for this side classified by detail text: 'catches' -> catch, 'tips' -> tip over, anything else -> parry."),
         ("gk.gathers", "Open-play ticks where ball.owner becomes (side, 0) after not being (side, 0) on the previous open-play tick (any GK gaining possession: catches, claims, picking up loose balls)."),
@@ -2365,7 +2726,7 @@ fn fmt_num(v: f64) -> String {
     }
 }
 
-const SECTIONS: [(&str, &str); 9] = [
+const SECTIONS: [(&str, &str); 10] = [
     ("match.", "Match"),
     ("gk.", "Goalkeeper"),
     ("shape.", "Defence and shape"),
@@ -2373,6 +2734,7 @@ const SECTIONS: [(&str, &str); 9] = [
     ("support.", "Attacking support"),
     ("move.", "Movement smoothness"),
     ("collision.", "Collisions and push-out"),
+    ("collisions.", "Collision depth"),
     ("coord.", "Coordination"),
     ("aerial.", "Aerial"),
 ];

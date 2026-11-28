@@ -394,6 +394,7 @@ pub extern "C" fn sim_pack_render_state() -> usize {
                         PlayerActionState::Stumbled { .. } => 5,
                         PlayerActionState::Cooldown { .. } => 6,
                         PlayerActionState::SkillMove { .. } => 7,
+                        PlayerActionState::GettingUp { .. } => 8,
                     };
                     let stamina = p.stamina_permille.clamp(0, 1000);
                     let mut charge = (p.charge_ratio_permille() as i32).clamp(0, 1000);
@@ -479,6 +480,14 @@ pub extern "C" fn sim_pack_render_state() -> usize {
             ]);
             for (s, side_players) in st.players.iter().enumerate() {
                 for p in side_players {
+                    // Round 5 contract §3.1: dive kind (1..=4) while Diving or GettingUp, else 0.
+                    let dive_kind: i32 = match p.action {
+                        PlayerActionState::Diving { kind, .. }
+                        | PlayerActionState::GettingUp { kind, .. } => {
+                            i32::from(psfc_sim::state::effective_dive_kind(kind))
+                        }
+                        _ => 0,
+                    };
                     let (kick_kind, finesse, action_ticks, dir_bam, has_dir): (
                         i32,
                         i32,
@@ -517,13 +526,22 @@ pub extern "C" fn sim_pack_render_state() -> usize {
                             };
                             (0, 0, i32::from(ticks_left), bam, hd)
                         }
-                        PlayerActionState::Diving { ticks_left, dir } => {
+                        PlayerActionState::Diving { ticks_left, dir, .. } => {
                             let (bam, hd) = if dir.len() > Fp::from_milli(100) {
                                 (dir.to_bam() as i32, 1)
                             } else {
                                 (p.facing_bam as i32, 0)
                             };
                             (0, 0, i32::from(ticks_left), bam, hd)
+                        }
+                        // Lying along the dive direction: always `has_dir = 1`.
+                        PlayerActionState::GettingUp { ticks_left, dir, .. } => {
+                            let bam = if dir.len() > Fp::from_milli(100) {
+                                dir.to_bam() as i32
+                            } else {
+                                p.facing_bam as i32
+                            };
+                            (0, 0, i32::from(ticks_left), bam, 1)
                         }
                         PlayerActionState::Stumbled { ticks_left }
                         | PlayerActionState::Cooldown { ticks_left } => {
@@ -567,7 +585,8 @@ pub extern "C" fn sim_pack_render_state() -> usize {
                         | ((finesse & 0x1) << 3)
                         | ((action_ticks & 0xFF) << 4)
                         | ((dir_bam & 0xFFFF) << 12)
-                        | ((has_dir & 0x1) << 28);
+                        | ((has_dir & 0x1) << 28)
+                        | ((dive_kind & 0x7) << 29);
                     out.push(cue);
                 }
             }
@@ -594,6 +613,19 @@ pub extern "C" fn sim_pack_render_state() -> usize {
                         | (skill_kind << 26)
                         | (recent_kick << 29);
                     out.push(elev_word);
+                }
+            }
+            // Trailing per-player body-contact word (round 5, docs/round5-sim-renderer-contract.md
+            // §3.2; `ContactInfo::pack_word`), detected by `len >= contactBase + 2 * pps` with
+            // `contactBase = elevBase + 2 * pps`:
+            // - bits `0..=15`: `contact_dir_bam` (direction to the touching body, 0 if none)
+            // - bits `16..=25`: `contact_strength_permille` (1000 = 6 m/s closing at onset, x0.92
+            //   decay per tick while the contact persists)
+            // - bit `26`: `in_contact`, bit `27`: `other_is_carrier`, bit `28`: `yielded_this_tick`
+            // - bits `29..=31`: reserved (0)
+            for side_players in &st.players {
+                for p in side_players {
+                    out.push(p.contact.pack_word() as i32);
                 }
             }
             out.len()
@@ -695,3 +727,45 @@ pub extern "C" fn sim_export_summary_json() -> usize {
     })
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Round 5 contract §3.2: the contact words are the last `2 * pps` words of the packed state,
+    /// right after the elev words, one `ContactInfo::pack_word` per player in `st.players` order.
+    #[test]
+    fn contact_words_trail_the_elev_words() {
+        // 5v5, both sides human-controlled and auto-piloted by `sim_auto_step`.
+        assert_eq!(sim_init_preset(0, 7, 0, 2 * 60 * 60, 0, 0), 1);
+        let mut seen = 0;
+        for _ in 0..40 {
+            sim_auto_step(60);
+            let len = sim_pack_render_state();
+            let (pps, words, expect) = SESSION.with(|cell| {
+                let guard = cell.borrow();
+                let st = guard.as_ref().unwrap().sim.state();
+                let expect: Vec<i32> = st
+                    .players
+                    .iter()
+                    .flatten()
+                    .map(|p| p.contact.pack_word() as i32)
+                    .collect();
+                let words = PACKED_STATE.with(|b| b.borrow().clone());
+                (st.format.players_per_side, words, expect)
+            });
+            assert_eq!(len, words.len());
+            assert_eq!(expect.len(), 2 * pps);
+            // Header 18 + 10 per player + 7 trailing ball words + cue + elev + contact.
+            assert_eq!(words.len(), 18 + 10 * 2 * pps + 7 + 3 * 2 * pps);
+            assert_eq!(&words[words.len() - 2 * pps..], &expect[..]);
+            seen += expect.iter().filter(|&&w| (w >> 26) & 1 == 1).count();
+            for &w in &expect {
+                let c = psfc_sim::ContactInfo::unpack_word(w as u32);
+                assert_eq!(c.pack_word() as i32, w);
+                assert_eq!((w as u32) >> 29, 0);
+            }
+        }
+        assert!(seen > 0, "no contact word set in 40 s");
+    }
+}

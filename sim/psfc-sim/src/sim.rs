@@ -22,6 +22,10 @@ use crate::state::{
     PendingAdvantage, PlayerActionState, PlayerState, PossessionContext, RestartKind,
     RestartTouchState,
 };
+use crate::state::{
+    dive_elapsed_ticks, dive_total_ticks, effective_dive_kind, getup_total_ticks,
+    DIVE_CONTACT_TICKS, DIVE_GROUND_TICKS, DIVE_LAUNCH_END_TICKS, DIVE_TOTAL_TICKS,
+};
 
 const CHARGE_MASK: u16 = BTN_PASS | BTN_THROUGH | BTN_LOB | BTN_SHOOT;
 /// Normalised power-bar fill `(0, 1]` for `ticks` held on `button`, using the per-action fill time
@@ -35,6 +39,14 @@ fn charge_norm_for(button: u16, ticks: u16) -> Fp {
 const INPUT_BUFFER_TTL_TICKS: u8 = 15;
 /// Unified Right-Stick deflection threshold (`0.58`) for rising-edge directional switches, skill moves, and knock-ons.
 const RSTICK_FLICK_THRESH_MM: i64 = 580;
+/// Goal celebration length (ticks, 5 s): FIFA 11-13 interactive celebration window (report range
+/// 300-480 ticks), long enough for a beaten keeper's full dive cycle (at most 96 + 90 ticks).
+/// The match clock does not run during it. Hard timeout: the restart always follows.
+pub const CELEBRATION_TICKS: u16 = 300;
+/// A diving keeper holding the ball stops this far (mm) in front of his goal line.
+const DIVE_BALL_LINE_MARGIN_MM: i64 = 600;
+/// Minimum distance (mm) between a diving / getting-up keeper's centre and a goal post.
+const DIVE_POST_CLEARANCE_MM: i64 = 350;
 
 /// Resolves live kick/pass/shot aim vector:
 /// - Human under dual-map `ControlProfile` (`!is_cpu && dual_map`): strictly Left Stick (`move_vec`)
@@ -117,6 +129,10 @@ impl MatchSimulation {
                     yellow_cards: 0,
                     sent_off: false,
                     steer_debug: crate::state::SteerDebug::default(),
+                    contact: crate::state::ContactInfo::default(),
+                    balance_budget: crate::state::full_balance_budget(),
+                    jostle_partner: 0,
+                    jostle_ticks: 0,
                 });
                 stats.push(PlayerMatchStats {
                     footballer_id: p.footballer_id.clone(),
@@ -466,6 +482,13 @@ impl MatchSimulation {
             }
         }
 
+        // The contact solver only runs in OpenPlay. In every other phase the bodies are walked to
+        // their marks or drift, so last tick's contact word and jostle lock would go stale and point
+        // at bodies that are no longer there: clear them before the phase machine.
+        if !matches!(self.state.phase, MatchPhase::OpenPlay) {
+            self.clear_contact_state();
+        }
+
         // Phase state machine before movement/ball
         match self.state.phase {
             MatchPhase::GoalScored {
@@ -473,14 +496,28 @@ impl MatchSimulation {
                 scorer_idx,
                 celebration_ticks,
             } => {
-                if celebration_ticks <= 1 {
+                // Sampled before this tick's step, so a keeper who just got up is seen standing
+                // for one tick of the celebration before the restart.
+                let anyone_grounded = self
+                    .state
+                    .players
+                    .iter()
+                    .flatten()
+                    .any(|p| !p.sent_off && p.action.is_dive_lifecycle());
+                // Actions, gravity and the dive lifecycle keep running through the celebration:
+                // a keeper beaten mid-dive lands, gets up, then joins the drift.
+                self.step_dead_ball_bodies();
+                if celebration_ticks <= 1 && !anyone_grounded {
                     let restart_team = scoring_team.opponent();
                     self.arrange_kickoff(restart_team);
                 } else {
+                    // The restart waits until a beaten keeper is back on his feet (FIFA: the ball
+                    // returns to the centre once the celebration has died down). Every grounded
+                    // state has a tick timeout, so the wait is bounded.
                     self.state.phase = MatchPhase::GoalScored {
                         scoring_team,
                         scorer_idx,
-                        celebration_ticks: celebration_ticks - 1,
+                        celebration_ticks: celebration_ticks.saturating_sub(1).max(1),
                     };
                     self.step_celebration_drift(scoring_team, scorer_idx);
                 }
@@ -579,6 +616,8 @@ impl MatchSimulation {
                 let just_pressed = action_btns != 0 && (prev & CHARGE_MASK) == 0;
 
                 self.step_set_piece_movement(kind, team, taker_idx, spot);
+                // Players walking to shared marks must not end the tick inside each other.
+                self.deoverlap_restart_placement();
 
                 let taker_is_cpu = match team {
                     TeamSide::Home => self.state.rules.home_controller.is_cpu(),
@@ -909,7 +948,7 @@ impl MatchSimulation {
         }
 
         // 6. Player-player soft body separation so models never stack on identical coordinates
-        self.resolve_player_separation();
+        self.resolve_player_separation(&avoid_frame);
 
         // 7. Check goal scored or out-of-bounds (throw-in, corner, goal kick)
         if matches!(self.state.phase, MatchPhase::OpenPlay) {
@@ -1042,7 +1081,121 @@ impl MatchSimulation {
         }
     }
 
+    /// Restart arrangement (kick-off) followed by the round-5 placement de-overlap.
     fn arrange_kickoff(&mut self, kicking_team: TeamSide) {
+        self.arrange_kickoff_raw(kicking_team);
+        self.deoverlap_restart_placement();
+    }
+
+    /// Set-piece arrangement followed by the round-5 placement de-overlap.
+    fn setup_set_piece(&mut self, kind: RestartKind, team: TeamSide, spot: Vec2) {
+        self.setup_set_piece_raw(kind, team, spot);
+        self.deoverlap_restart_placement();
+    }
+
+    /// Deterministic de-overlap of a restart placement (round 5): no two players start within the
+    /// 0.81 m shell sum. Pairs are visited in ascending flattened index (home 0..n, away 0..n) for
+    /// a fixed number of sweeps; the later-indexed player moves (the earlier one if the later is
+    /// the taker / ball owner). Candidates, first legal one wins: along the formation's lateral axis
+    /// (pitch y, keeping x so halves and offside lines are unchanged), on the side it already
+    /// leans to, then the other side, then straight away from the ball. A candidate is legal when
+    /// it stays on the pitch, is not closer to the ball than the player was (keeps the 10-yard
+    /// exclusion, the kick-off circle and the penalty-area / arc clearance), and does not land on
+    /// a player already settled in this sweep. Free-kick wall members keep their deliberate 0.58 m
+    /// shoulder-to-shoulder spacing. Fixed point only; idempotent on an overlap-free placement.
+    fn deoverlap_restart_placement(&mut self) {
+        // Runs after every restart arrangement and on every dead-ball walk tick: the bodies have
+        // been placed or moved without the contact solver, so last tick's contact words and jostle
+        // locks (set earlier in this same tick when the ball went out) would point at nobody.
+        self.clear_contact_state();
+        let sum = Fp::from_milli(2 * crate::avoidance::BODY_RADIUS_MM + 5);
+        let half_len = self.state.format.half_length() - Fp::from_milli(200);
+        let half_wid = self.state.format.half_width() - Fp::from_milli(200);
+        let ball = self.state.ball.pos.xy();
+        let (wall_team, wall): (Option<usize>, Vec<usize>) = match self.state.phase {
+            MatchPhase::SetPiece {
+                kind: RestartKind::FreeKick,
+                team,
+                spot,
+                ..
+            } => (
+                Some(team.opponent().index()),
+                self.compute_free_kick_wall(RestartKind::FreeKick, team, spot)
+                    .iter()
+                    .map(|w| w.0)
+                    .collect(),
+            ),
+            _ => (None, Vec::new()),
+        };
+        let taker: Option<(usize, usize)> = match self.state.phase {
+            MatchPhase::SetPiece { team, taker_idx, .. } => Some((team.index(), taker_idx)),
+            _ => self.state.ball.owner.map(|(s, i)| (s.index(), i)),
+        };
+        let ids: Vec<(usize, usize)> = (0..2)
+            .flat_map(|s| (0..self.state.players[s].len()).map(move |i| (s, i)))
+            .filter(|&(s, i)| !self.state.players[s][i].sent_off)
+            .collect();
+        let in_wall = |id: (usize, usize)| wall_team == Some(id.0) && wall.contains(&id.1);
+        for _sweep in 0..6 {
+            let mut moved = false;
+            for ai in 0..ids.len() {
+                for bi in (ai + 1)..ids.len() {
+                    let (ia, ib) = (ids[ai], ids[bi]);
+                    if in_wall(ia) && in_wall(ib) {
+                        continue;
+                    }
+                    let pa = self.state.players[ia.0][ia.1].pos;
+                    let pb = self.state.players[ib.0][ib.1].pos;
+                    if (pb - pa).len() >= sum {
+                        continue;
+                    }
+                    // Move the later one unless it takes the restart.
+                    let (anchor, mpos, mid) = if Some(ib) == taker { (pb, pa, ia) } else { (pa, pb, ib) };
+                    let dx = mpos.x - anchor.x;
+                    let need = sum.mul(sum) - dx.mul(dx);
+                    let lean = if mpos.y >= anchor.y { Fp::ONE } else { Fp::NEG_ONE };
+                    let mut cands: Vec<Vec2> = Vec::with_capacity(3);
+                    if need > Fp::ZERO {
+                        let dy = need.sqrt() + Fp::from_milli(5);
+                        cands.push(Vec2::new(mpos.x, anchor.y + dy.mul(lean)));
+                        cands.push(Vec2::new(mpos.x, anchor.y - dy.mul(lean)));
+                    }
+                    let away = (mpos - ball).normalize_or_zero();
+                    let away = if away == Vec2::ZERO { Vec2::new(Fp::ZERO, lean) } else { away };
+                    cands.push(anchor + away.scale(sum + Fp::from_milli(5)));
+                    let d_ball = (mpos - ball).len();
+                    let mut chosen: Option<Vec2> = None;
+                    for c in cands {
+                        if c.x.abs() > half_len || c.y.abs() > half_wid {
+                            continue;
+                        }
+                        if (c - ball).len() + Fp::from_milli(1) < d_ball {
+                            continue;
+                        }
+                        let clash = ids.iter().take(bi.max(ai) + 1).any(|&o| {
+                            o != mid && (self.state.players[o.0][o.1].pos - c).len() < sum
+                        });
+                        if !clash {
+                            chosen = Some(c);
+                            break;
+                        }
+                    }
+                    let c = chosen.unwrap_or_else(|| {
+                        // Last resort: straight away from the ball, clamped to the pitch.
+                        (mpos + away.scale(sum)).clamp_box(half_len, half_wid)
+                    });
+                    let p = &mut self.state.players[mid.0][mid.1];
+                    p.pos = c;
+                    moved = true;
+                }
+            }
+            if !moved {
+                break;
+            }
+        }
+    }
+
+    fn arrange_kickoff_raw(&mut self, kicking_team: TeamSide) {
         let half_len = self.state.format.half_length();
         let half_wid = self.state.format.half_width();
         let circle_clear_r = self.state.format.center_circle_radius() + Fp::from_milli(350);
@@ -1144,7 +1297,7 @@ impl MatchSimulation {
         };
     }
 
-    fn setup_set_piece(&mut self, kind: RestartKind, team: TeamSide, spot: Vec2) {
+    fn setup_set_piece_raw(&mut self, kind: RestartKind, team: TeamSide, spot: Vec2) {
         let half_len = self.state.format.half_length();
         let half_wid = self.state.format.half_width();
         let attack_sign = team.attack_sign(self.state.second_half_swapped());
@@ -2481,6 +2634,102 @@ impl MatchSimulation {
         true
     }
 
+    /// Dead-ball body step during `GoalScored`: every player's vertical motion (`z`, `vz`,
+    /// gravity) and action timers keep running, so nobody stays frozen mid-action through the
+    /// celebration. Diving bodies keep their dive's own lateral profile; get-up bodies lie still.
+    /// Reset every player's contact word and jostle lock (dead-ball phases; the solver does not run).
+    fn clear_contact_state(&mut self) {
+        for p in self.state.players.iter_mut().flatten() {
+            p.contact = crate::state::ContactInfo::default();
+            p.jostle_partner = 0;
+            p.jostle_ticks = 0;
+        }
+    }
+
+    fn step_dead_ball_bodies(&mut self) {
+        let dt = Fp::from_ratio(1, TICKS_PER_SECOND as i64);
+        let half_len = self.state.format.half_length();
+        let half_wid = self.state.format.half_width();
+        for p in self.state.players.iter_mut().flatten() {
+            p.jump_recover_ticks = p.jump_recover_ticks.saturating_sub(1);
+            if p.z > Fp::ZERO || p.vz != Fp::ZERO {
+                p.z += p.vz.mul(dt);
+                p.vz -= Fp::from_milli(9_810).mul(dt);
+                if p.z <= Fp::ZERO {
+                    p.z = Fp::ZERO;
+                    p.vz = Fp::ZERO;
+                }
+            }
+            p.action = match p.action {
+                PlayerActionState::Diving { .. } | PlayerActionState::GettingUp { .. } => {
+                    step_dive_lifecycle(p);
+                    p.action
+                }
+                PlayerActionState::Tackling { ticks_left } if ticks_left <= 1 => {
+                    PlayerActionState::Cooldown { ticks_left: 14 }
+                }
+                PlayerActionState::Tackling { ticks_left } => PlayerActionState::Tackling {
+                    ticks_left: ticks_left - 1,
+                },
+                PlayerActionState::Sliding { ticks_left, .. } if ticks_left <= 1 => {
+                    PlayerActionState::Cooldown { ticks_left: 18 }
+                }
+                PlayerActionState::Sliding { ticks_left, dir } => PlayerActionState::Sliding {
+                    ticks_left: ticks_left - 1,
+                    dir,
+                },
+                PlayerActionState::Stumbled { ticks_left } if ticks_left > 1 => {
+                    PlayerActionState::Stumbled {
+                        ticks_left: ticks_left - 1,
+                    }
+                }
+                PlayerActionState::Cooldown { ticks_left } if ticks_left > 1 => {
+                    PlayerActionState::Cooldown {
+                        ticks_left: ticks_left - 1,
+                    }
+                }
+                // Timers run out, and no kicks or skill moves after the whistle.
+                PlayerActionState::Stumbled { .. }
+                | PlayerActionState::Cooldown { .. }
+                | PlayerActionState::Charging { .. }
+                | PlayerActionState::SkillMove { .. }
+                | PlayerActionState::Normal => PlayerActionState::Normal,
+            };
+            match p.action {
+                PlayerActionState::Diving {
+                    ticks_left,
+                    dir,
+                    kind,
+                    burst_mm_s,
+                    ..
+                } => {
+                    let speed = Fp::from_milli(dive_lateral_speed_mm(
+                        p.attributes.goalkeeping as i64,
+                        ticks_left,
+                        kind,
+                        burst_mm_s,
+                    ));
+                    p.vel = dir.scale(speed);
+                    p.pos = (p.pos + p.vel.scale(dt)).clamp_box(half_len, half_wid);
+                }
+                PlayerActionState::GettingUp { .. } => p.vel = Vec2::ZERO,
+                _ => {}
+            }
+        }
+    }
+
+    /// After a save contact (parry, tip, punch) the keeper recovers for `cooldown_ticks`, unless he
+    /// made it in a dive: a committed dive is never cancelled by the contact and plays through its
+    /// landing and get-up (FIFA "visual only" decoupling of outcome and clip).
+    fn gk_post_save_recovery(&mut self, s_idx: usize, cooldown_ticks: u8) {
+        let gk = &mut self.state.players[s_idx][0];
+        if !gk.action.is_dive_lifecycle() {
+            gk.action = PlayerActionState::Cooldown {
+                ticks_left: cooldown_ticks,
+            };
+        }
+    }
+
     fn step_celebration_drift(&mut self, scoring_team: TeamSide, scorer_idx: usize) {
         let dt = Fp::from_ratio(1, TICKS_PER_SECOND as i64);
         let half_len = self.state.format.half_length();
@@ -2488,33 +2737,62 @@ impl MatchSimulation {
         let goal_half_w = self.state.format.goal_half_width();
         let goal_h = self.state.format.goal_height();
 
-        // 1. Active celebration run for scorer toward touchline + gentle teammate/opponent deceleration
+        // 1. Celebration choreography (FIFA 11-13 shape): the scorer runs toward the corner flag,
+        //    his teammates jog after him, the conceding keeper (once back on his feet) walks to the
+        //    ball, the conceding outfielders slow down and walk back toward their half.
+        let swapped = self.state.second_half_swapped();
+        let scorer_pos = self.state.players[scoring_team.index()]
+            .get(scorer_idx)
+            .map(|p| p.pos);
+        let ball_xy = self.state.ball.pos.xy();
+        // Steer `vel` toward `target` at `speed`, stopping within `stop_mm`.
+        let walk = |p: &mut PlayerState, target: Vec2, speed_mm: i64, stop_mm: i64| {
+            let to = target - p.pos;
+            let want = if to.len() > Fp::from_milli(stop_mm) {
+                to.normalize_or_zero().scale(Fp::from_milli(speed_mm))
+            } else {
+                Vec2::ZERO
+            };
+            p.vel = p.vel.scale(Fp::from_milli(900)) + want.scale(Fp::from_milli(100));
+        };
         for side in [TeamSide::Home, TeamSide::Away] {
             let s_idx = side.index();
+            let own_half_x = Fp::from_milli(-side.attack_sign(swapped) * half_len.to_milli() / 4);
             for (idx, p) in self.state.players[s_idx].iter_mut().enumerate() {
-                if p.z > Fp::ZERO || p.vz != Fp::ZERO {
-                    p.z += p.vz.mul(dt);
-                    p.vz -= Fp::from_milli(9_810).mul(dt);
-                    if p.z <= Fp::ZERO {
-                        p.z = Fp::ZERO;
-                        p.vz = Fp::ZERO;
-                    }
+                if p.action.is_dive_lifecycle() {
+                    // Moved by its own dive profile in `step_dead_ball_bodies`, never by the drift.
+                    continue;
                 }
-                if side == scoring_team && idx == scorer_idx && idx > 0 && !p.sent_off {
+                if p.sent_off {
+                    p.vel = Vec2::ZERO;
+                    continue;
+                }
+                if side == scoring_team && idx == scorer_idx && idx > 0 {
                     let corner_y = if p.pos.y >= Fp::ZERO {
                         half_wid - Fp::from_milli(2_500)
                     } else {
                         -half_wid + Fp::from_milli(2_500)
                     };
                     let target = Vec2::new(p.pos.x.mul(Fp::from_milli(820)), corner_y);
-                    let to_corner = (target - p.pos).normalize_or_zero();
-                    let celeb_vel = to_corner.scale(Fp::from_milli(4_200));
-                    p.vel = p.vel.scale(Fp::from_milli(850)) + celeb_vel.scale(Fp::from_milli(150));
-                    if p.vel.len() > Fp::from_milli(200) {
-                        p.facing_bam = p.vel.to_bam();
+                    if (target - p.pos).len() > Fp::from_milli(1_500) {
+                        let to_corner = (target - p.pos).normalize_or_zero();
+                        let celeb_vel = to_corner.scale(Fp::from_milli(4_200));
+                        p.vel = p.vel.scale(Fp::from_milli(850)) + celeb_vel.scale(Fp::from_milli(150));
+                    } else {
+                        p.vel = p.vel.scale(Fp::from_milli(880));
                     }
+                } else if side == scoring_team {
+                    match scorer_pos {
+                        Some(sp) if idx > 0 => walk(p, sp, 3_000, 2_500),
+                        _ => p.vel = p.vel.scale(Fp::from_milli(915)),
+                    }
+                } else if idx == 0 {
+                    walk(p, ball_xy, 1_400, 1_200);
                 } else {
-                    p.vel = p.vel.scale(Fp::from_milli(915));
+                    walk(p, Vec2::new(own_half_x, p.pos.y), 1_200, 1_500);
+                }
+                if p.vel.len() > Fp::from_milli(200) {
+                    p.facing_bam = p.vel.to_bam();
                 }
                 p.pos = (p.pos + p.vel.scale(dt)).clamp_box(half_len, half_wid);
             }
@@ -3004,6 +3282,7 @@ impl MatchSimulation {
                 let own_box_depth = self.state.format.penalty_box_depth();
                 let own_box_hw = self.state.format.penalty_box_half_width();
                 let own_goal_x_now = Fp::from_milli(-side_attack_sign * pitch_half_len.to_milli());
+                let goal_hw_now = self.state.format.goal_half_width();
                 let move_assist_ticks_now = self.state.switch_move_assist_ticks[s_idx];
                 let move_assist_dir_now = self.state.switch_move_assist_dir[s_idx];
                 let carrier_push_pulled = self.state.push_pull_slow_ticks[s_idx] > 0 && has_ball;
@@ -3068,6 +3347,7 @@ impl MatchSimulation {
                         && ball_is_loose
                         && p.can_control_ball()
                         && p.jump_recover_ticks == 0
+                        && !p.action.is_dive_lifecycle()
                     {
                         let cur_d = p.pos.dist(ball_xy_now);
                         let p_pred_10t = p.pos + p.vel.scale(Fp::from_milli(165));
@@ -3111,15 +3391,8 @@ impl MatchSimulation {
                                 };
                             }
                         }
-                        PlayerActionState::Diving { ticks_left, dir } => {
-                            if ticks_left <= 1 && p.z <= Fp::from_milli(40) {
-                                p.action = PlayerActionState::Cooldown { ticks_left: 12 };
-                            } else {
-                                p.action = PlayerActionState::Diving {
-                                    ticks_left: ticks_left.saturating_sub(1).max(1),
-                                    dir,
-                                };
-                            }
+                        PlayerActionState::Diving { .. } | PlayerActionState::GettingUp { .. } => {
+                            step_dive_lifecycle(p);
                         }
                         PlayerActionState::Stumbled { ticks_left } => {
                             if ticks_left <= 1 {
@@ -3262,14 +3535,19 @@ impl MatchSimulation {
                         }
                         PlayerActionState::Normal => {
                             if let Some(intent) = ai_intent {
-                                if let Some((dive_dir, dive_vz_mm)) = intent.trigger_dive {
+                                if let Some(dive) = intent.trigger_dive {
+                                    // Launch = first push-off force: the body stays on the turf
+                                    // until the launch edge (take-off in `step_dive_lifecycle`).
+                                    let kind = effective_dive_kind(dive.kind);
                                     p.action = PlayerActionState::Diving {
-                                        ticks_left: 24,
-                                        dir: dive_dir,
+                                        ticks_left: dive_total_ticks(kind)
+                                            .saturating_sub(dive.start_offset)
+                                            .max(1),
+                                        dir: dive.dir,
+                                        kind,
+                                        burst_mm_s: dive.burst_mm_s,
+                                        takeoff_vz_mm_s: dive.takeoff_vz_mm_s,
                                     };
-                                    if dive_vz_mm > 0 && p.z <= Fp::from_milli(80) {
-                                        p.vz = Fp::from_milli(dive_vz_mm);
-                                    }
                                 }
                             }
 
@@ -3800,13 +4078,23 @@ impl MatchSimulation {
                             let burst = Fp::from_milli(4_300 + (ticks_left as i64) * 225);
                             dir.scale(burst)
                         }
-                        PlayerActionState::Diving { ticks_left, dir } => {
+                        PlayerActionState::Diving {
+                            ticks_left,
+                            dir,
+                            kind,
+                            burst_mm_s,
+                            ..
+                        } => {
                             // EA SEED `arXiv:2510.23216v4`: realistic human GK horizontal dive takeoff (`~4.1–4.7 m/s`, NEVER `9.95 m/s`!)
-                            let gk_burst = Fp::from_milli(
-                                3_550 + (p.attributes.goalkeeping as i64) * 8 + (ticks_left as i64) * 25,
-                            );
+                            let gk_burst = Fp::from_milli(dive_lateral_speed_mm(
+                                p.attributes.goalkeeping as i64,
+                                ticks_left,
+                                kind,
+                                burst_mm_s,
+                            ));
                             dir.scale(gk_burst)
                         }
+                        PlayerActionState::GettingUp { .. } => Vec2::ZERO,
                         PlayerActionState::Tackling { ticks_left } => {
                             let lunge = Fp::from_milli(1_750 + (ticks_left as i64) * 195);
                             Vec2::from_bam(p.facing_bam, lunge)
@@ -3955,6 +4243,10 @@ impl MatchSimulation {
                     ) {
                         p.vel = crate::avoidance::contact_constrain(avoid_frame, avoid_frame.id(s_idx, idx), p.vel);
                     }
+                    // Grounded get-up: the body lies still (no braking slide, no steering).
+                    if matches!(p.action, PlayerActionState::GettingUp { .. }) {
+                        p.vel = Vec2::ZERO;
+                    }
 
                     p.pos += p.vel.scale(dt);
                     p.pos.x = p.pos.x.clamp(-half_len, half_len);
@@ -3968,6 +4260,31 @@ impl MatchSimulation {
                             p.pos.x = p.pos.x.max(Fp::from_milli(2_000));
                         }
                     }
+                    if is_gk && p.action.is_dive_lifecycle() {
+                        // eFootball v6 fix: a keeper carrying the ball has his slide truncated
+                        // before the goal line (never carried over it).
+                        let inward = Fp::from_int(side_attack_sign as i32);
+                        if has_ball && (p.pos.x - own_goal_x_now).mul(inward) < Fp::from_milli(DIVE_BALL_LINE_MARGIN_MM) {
+                            p.pos.x = own_goal_x_now + inward.mul(Fp::from_milli(DIVE_BALL_LINE_MARGIN_MM));
+                            if p.vel.x.mul(inward) < Fp::ZERO {
+                                p.vel.x = Fp::ZERO;
+                            }
+                        }
+                        // FC 25 TU3 fix: a keeper landing against a post is pushed off it.
+                        for post_y in [goal_hw_now, -goal_hw_now] {
+                            let post = Vec2::new(own_goal_x_now, post_y);
+                            let off = p.pos - post;
+                            let d = off.len();
+                            if d < Fp::from_milli(DIVE_POST_CLEARANCE_MM) {
+                                let n = if d > Fp::from_milli(5) {
+                                    off.normalize_or_zero()
+                                } else {
+                                    Vec2::new(inward, Fp::ZERO)
+                                };
+                                p.pos = post + n.scale(Fp::from_milli(DIVE_POST_CLEARANCE_MM));
+                            }
+                        }
+                    }
 
                     let shield_away_bam = if has_ball && pace_control && move_dir.len() <= Fp::from_milli(420) {
                         nearest_opp_to_carrier.and_then(|opp_p| {
@@ -3978,7 +4295,9 @@ impl MatchSimulation {
                         None
                     };
                     let face_target = match p.action {
-                        PlayerActionState::Tackling { .. } => p.facing_bam,
+                        PlayerActionState::Tackling { .. } | PlayerActionState::GettingUp { .. } => {
+                            p.facing_bam
+                        }
                         PlayerActionState::Sliding { dir, .. } => dir.to_bam(),
                         _ if shield_away_bam.is_some() => shield_away_bam.unwrap_or(p.facing_bam),
                         _ if (jockey || (contain_held && ctrl_cfg.defending_mode == DefendingMode::Tactical))
@@ -5617,7 +5936,10 @@ impl MatchSimulation {
                 let carry_xy = p.pos + Vec2::from_bam(p.facing_bam, Fp::from_milli(420));
                 self.state.ball.pos = Vec3::new(carry_xy.x, carry_xy.y, Fp::from_milli(1_150));
                 self.state.ball.vel = Vec3::new(p.vel.x, p.vel.y, Fp::ZERO);
-                self.state.ball.gk_hold_ticks -= 1;
+                // A keeper who caught the ball in a dive releases it only once back on his feet.
+                if !p.action.is_dive_lifecycle() {
+                    self.state.ball.gk_hold_ticks -= 1;
+                }
                 if self.state.ball.gk_hold_ticks == 0 {
                     // Auto-distribute safely to an unmarked teammate (or lofted clearance if pressed!)
                     let (gk_btn, gk_charge, gk_aim) =
@@ -6163,7 +6485,7 @@ impl MatchSimulation {
                 // Note: Law 11 — GK punch/save does NOT reset `offside_mask` for poached rebounds!
                 self.state.ball.pass_in_flight = None;
                 self.state.ball.assist_candidate = None;
-                self.state.players[s_idx][0].action = PlayerActionState::Cooldown { ticks_left: 11 };
+                self.gk_post_save_recovery(s_idx, 11);
                 return;
             }
 
@@ -6258,7 +6580,7 @@ impl MatchSimulation {
                 // IFAB Law 11: deliberate save/parry does NOT reset `offside_mask` on rebounds!
                 self.state.ball.pass_in_flight = None;
                 self.state.ball.assist_candidate = None;
-                self.state.players[s_idx][0].action = PlayerActionState::Cooldown { ticks_left: 14 };
+                self.gk_post_save_recovery(s_idx, 14);
                 if was_shot_threat {
                     self.state.player_stats[s_idx][0].saves += 1;
                     self.emit_event(
@@ -6734,10 +7056,14 @@ impl MatchSimulation {
         }
     }
 
-    /// Body-radius push-out (position only) plus gated body-contact rules. Never writes velocity.
-    fn resolve_player_separation(&mut self) {
+    /// Two-radius body contact (soft shell + hard core, `docs/body-contact-and-jostling.md`) plus
+    /// the gated body-contact rules. Positions come from the solver; velocities change only through
+    /// the hard-core response (mass-weighted closing removal, friction) and the outcome ladder.
+    /// `start` is the frame snapshot taken at the start of the tick (renderer contact strength).
+    fn resolve_player_separation(&mut self, start: &crate::avoidance::Frame) {
         let frame = crate::avoidance::build_frame(&self.state);
         let stride = frame.stride;
+        let open_play = matches!(self.state.phase, MatchPhase::OpenPlay);
         let mut bodies: Vec<crate::avoidance::Body> = Vec::with_capacity(stride * 2);
         let mut slots: Vec<Option<(usize, usize)>> = Vec::with_capacity(stride * 2);
         for s in 0..2 {
@@ -6745,12 +7071,10 @@ impl MatchSimulation {
                 let Some(p) = self.state.players[s].get(i) else {
                     slots.push(None);
                     bodies.push(crate::avoidance::Body {
-                        pos: Vec2::ZERO,
-                        vel: Vec2::ZERO,
                         class: 0,
                         mass: 1,
                         active: false,
-                        stuck_ticks: 0,
+                        ..Default::default()
                     });
                     continue;
                 };
@@ -6769,21 +7093,222 @@ impl MatchSimulation {
                     mass: 68 + (p.attributes.strength as i64) * 3 / 10 + shield_bonus,
                     active: !p.sent_off,
                     stuck_ticks: p.overlap_ticks,
+                    strength: p.attributes.strength.min(99),
+                    balance: crate::ai::agility(&p.attributes).clamp(0, 99) as u8,
+                    team: s as u8,
+                    carrier: owns,
+                    // A keeper on the turf (diving or getting up) is never displaced by contact.
+                    pinned: matches!(
+                        p.action,
+                        PlayerActionState::Diving { .. } | PlayerActionState::GettingUp { .. }
+                    ),
+                    can_stumble: open_play
+                        && i != 0
+                        && !p.sent_off
+                        && matches!(p.action, PlayerActionState::Normal),
+                    stamina_permille: p.stamina_permille,
+                    jostle_with: frame.jostle.get(s * stride + i).copied().flatten(),
+                    jostle_ticks: p.jostle_ticks,
                 });
             }
         }
 
         if self.resolve_body_contacts(&bodies, &slots) {
             // A foul stopped play and repositioned everyone: nothing left to push out.
+            for side in &mut self.state.players {
+                for p in side {
+                    p.contact = crate::state::ContactInfo::default();
+                }
+            }
             return;
         }
 
-        crate::avoidance::resolve_overlaps(&mut bodies);
-        for (b, slot) in bodies.iter().zip(&slots) {
-            if let Some((s, i)) = *slot {
-                let p = &mut self.state.players[s][i];
-                p.pos = b.pos;
-                p.overlap_ticks = b.stuck_ticks;
+        let pre: Vec<Vec2> = bodies.iter().map(|b| b.pos).collect();
+        let res = crate::avoidance::resolve_contacts(&mut bodies);
+        let n = bodies.len();
+        // 1. Positions, stuck counters and the hard-core velocity response.
+        for (k, (b, slot)) in bodies.iter().zip(&slots).enumerate() {
+            let Some((s, i)) = *slot else {
+                continue;
+            };
+            let p = &mut self.state.players[s][i];
+            p.pos = b.pos;
+            p.overlap_ticks = b.stuck_ticks;
+            if res.dvel[k] != Vec2::ZERO
+                && matches!(
+                    p.action,
+                    PlayerActionState::Normal
+                        | PlayerActionState::Cooldown { .. }
+                        | PlayerActionState::Charging { .. }
+                        | PlayerActionState::Stumbled { .. }
+                )
+            {
+                p.vel += res.dvel[k];
+            }
+        }
+        // 2. Contact geometry per body: partner, closing speed (the larger of the start-of-tick
+        //    velocity closing and the centre approach rate over this tick), glancing flag.
+        let vel0 = |k: usize| start.agents.get(k).map(|a| a.vel).unwrap_or(Vec2::ZERO);
+        let pos0 = |k: usize| start.agents.get(k).map(|a| a.pos).unwrap_or(pre[k]);
+        let mut contact: Vec<Option<(usize, Fp, bool)>> = vec![None; n];
+        for k in 0..n {
+            let Some(o) = res.nearest[k] else {
+                continue;
+            };
+            if slots[k].is_none() || !bodies[k].active {
+                continue;
+            }
+            let rel = bodies[o].pos - bodies[k].pos;
+            let n_dir = rel.normalize_or_zero();
+            let v_close = (vel0(k) - vel0(o)).dot(n_dir).max(Fp::ZERO);
+            let d_start = (pos0(o) - pos0(k)).len();
+            let d_pre = (pre[o] - pre[k]).len();
+            let approach = (d_start - d_pre).max(Fp::ZERO).mul(Fp::from_int(60));
+            let closing = v_close.max(approach);
+            let t = Vec2::new(-n_dir.y, n_dir.x);
+            let glancing = (vel0(o) - vel0(k)).dot(t).abs() > closing;
+            contact[k] = Some((o, closing, glancing));
+        }
+        // 3. Jostle state (side-by-side opponents running together), mutual partners only.
+        let jostle_gate = |a: usize, b: usize| -> bool {
+            let (va, vb) = (bodies[a].vel, bodies[b].vel);
+            let min_sp = Fp::from_milli(crate::avoidance::JOSTLE_MIN_SPEED_MM_S);
+            if va.len() <= min_sp || vb.len() <= min_sp {
+                return false;
+            }
+            let (ua, ub) = (va.normalize_or_zero(), vb.normalize_or_zero());
+            let travel = (ua + ub).normalize_or_zero();
+            let nrm = (bodies[b].pos - bodies[a].pos).normalize_or_zero();
+            ua.dot(ub) >= Fp::from_milli(crate::avoidance::JOSTLE_PARALLEL_COS_MILLI)
+                && nrm.dot(travel).abs() <= Fp::from_milli(crate::avoidance::JOSTLE_SQUARE_SIN_MILLI)
+        };
+        let old_partner: Vec<u8> = slots
+            .iter()
+            .map(|sl| sl.map(|(s, i)| self.state.players[s][i].jostle_partner).unwrap_or(0))
+            .collect();
+        for k in 0..n {
+            let Some((s, i)) = slots[k] else {
+                continue;
+            };
+            let ticks = self.state.players[s][i].jostle_ticks;
+            let partner = old_partner[k];
+            let touching = |o: usize| contact[k].is_some_and(|(c, _, _)| c == o);
+            let (np, nt) = if partner > 0 {
+                let o = partner as usize - 1;
+                let t = ticks.saturating_add(1);
+                if t >= crate::avoidance::JOSTLE_MAX_TICKS + crate::avoidance::JOSTLE_COOLDOWN_TICKS
+                    || (t < crate::avoidance::JOSTLE_MAX_TICKS && !touching(o))
+                    || !open_play
+                {
+                    (0, 0)
+                } else {
+                    (partner, t)
+                }
+            } else if let Some((o, _, _)) = contact[k] {
+                let mutual = contact[o].is_some_and(|(c, _, _)| c == k);
+                let opp = bodies[o].team != bodies[k].team;
+                if open_play && opp && mutual && old_partner[o] == 0 && jostle_gate(k.min(o), k.max(o)) {
+                    ((o + 1) as u8, 0)
+                } else {
+                    (0, 0)
+                }
+            } else {
+                (0, 0)
+            };
+            let p = &mut self.state.players[s][i];
+            p.jostle_partner = np;
+            p.jostle_ticks = nt;
+        }
+        // 4. Contact word, Balance budget and the outcome ladder (evaluated at contact onset).
+        let mut outcomes: Vec<(usize, u8, i64)> = Vec::new();
+        for k in 0..n {
+            let Some((s, i)) = slots[k] else {
+                continue;
+            };
+            let prev = self.state.players[s][i].contact;
+            let yielded = res.disp[k].len() > Fp::from_milli(1);
+            let mut budget = self.state.players[s][i].balance_budget as i64;
+            let info = match contact[k] {
+                Some((o, closing, glancing)) => {
+                    let rel = bodies[o].pos - bodies[k].pos;
+                    let dir_bam = if rel.len() > Fp::from_milli(1) { rel.to_bam() } else { 0 };
+                    let closing_mm_s = closing.to_milli();
+                    let now = (closing_mm_s * 1_000 / crate::avoidance::CONTACT_FULL_MM_S).clamp(0, 1_000);
+                    let decayed = if prev.in_contact {
+                        prev.strength_permille as i64 * crate::avoidance::CONTACT_DECAY_MILLI / 1_000
+                    } else {
+                        0
+                    };
+                    if bodies[o].team != bodies[k].team {
+                        let share = crate::avoidance::absorbed_share(&bodies[k], &bodies[o]);
+                        let loses = share >= Fp::HALF;
+                        if loses {
+                            let bal = bodies[k].balance as i64;
+                            let drain = (crate::avoidance::BUDGET_DRAIN_BASE
+                                + closing_mm_s / crate::avoidance::BUDGET_DRAIN_DIV)
+                                * (150 - bal).max(50)
+                                / 100;
+                            budget = (budget - drain).max(0);
+                        }
+                        // Only a torso impact can knock a player over: the ladder runs when the hard
+                        // core was reached this tick (the 0.81 m shell is personal space, the bodies
+                        // have not touched), or at a new contact once the Balance budget is empty.
+                        let impact = res.core[k] || (!prev.in_contact && budget == 0);
+                        if impact && loses && closing_mm_s >= crate::avoidance::JOSTLE_CLOSING_MM_S {
+                            let absorbed = closing.mul(share).to_milli();
+                            let (tier, loss) = crate::avoidance::stumble_outcome(
+                                &bodies[k],
+                                absorbed,
+                                glancing,
+                                budget == 0,
+                            );
+                            if tier > 0 {
+                                outcomes.push((k, tier, loss));
+                                budget = budget.max(500);
+                            }
+                        }
+                    } else {
+                        budget = (budget + crate::avoidance::BUDGET_REFILL).min(1_000);
+                    }
+                    crate::state::ContactInfo {
+                        dir_bam,
+                        strength_permille: now.max(decayed) as u16,
+                        in_contact: true,
+                        other_is_carrier: bodies[o].carrier,
+                        yielded_this_tick: yielded,
+                    }
+                }
+                None => {
+                    budget = (budget + crate::avoidance::BUDGET_REFILL).min(1_000);
+                    crate::state::ContactInfo {
+                        yielded_this_tick: yielded,
+                        ..Default::default()
+                    }
+                }
+            };
+            let p = &mut self.state.players[s][i];
+            p.contact = info;
+            p.balance_budget = budget as u16;
+        }
+        // 5. Apply outcomes: speed loss 20-40 %; stumble duration scales inversely with Agility;
+        //    a stumbling carrier keeps the ball (push/pull slow-down), only a fall releases it.
+        for (k, tier, loss) in outcomes {
+            let Some((s, i)) = slots[k] else {
+                continue;
+            };
+            let carrier = bodies[k].carrier;
+            let p = &mut self.state.players[s][i];
+            p.vel = p.vel.scale(Fp::from_milli(1_000 - loss));
+            let agi = crate::ai::agility(&p.attributes).clamp(0, 99);
+            let base: i64 = if tier >= 2 { 24 } else { 14 };
+            let ticks = (base * (150 - agi) / 100).clamp(base / 2, base * 3 / 2) as u8;
+            if carrier && tier < 2 {
+                self.state.push_pull_slow_ticks[s] = self.state.push_pull_slow_ticks[s].max(ticks);
+            } else {
+                p.action = PlayerActionState::Stumbled { ticks_left: ticks };
+                if carrier {
+                    self.state.ball.owner = None;
+                }
             }
         }
     }
@@ -6842,15 +7367,21 @@ impl MatchSimulation {
                     let c_str = carrier.attributes.strength as i64
                         + if shielding { 8 + (carrier.stamina_permille as i64 * 8) / 1_000 } else { 0 };
                     let d_str = def.attributes.strength as i64;
-                    if d_str - c_str >= 8 {
-                        let drib_mit = carrier.attributes.dribbling / 14;
-                        self.state.push_pull_slow_ticks[c.0] =
-                            self.state.push_pull_slow_ticks[c.0].max(14_u8.saturating_sub(drib_mit));
+                    // Round 5: a smoothstep in the Strength difference (0 at 0, 0.5 at the old step
+                    // of 8, 1 at 16) scales the off-balance time instead of a hard step at 8.
+                    let k = crate::avoidance::strength_contest_milli(d_str - c_str);
+                    let drib_mit = carrier.attributes.dribbling / 14;
+                    let full = 14_u8.saturating_sub(drib_mit) as i64;
+                    let slow = (full * k / 1_000) as u8;
+                    if slow >= 2 {
+                        self.state.push_pull_slow_ticks[c.0] = self.state.push_pull_slow_ticks[c.0].max(slow);
                     }
                 } else if bearing > Fp::from_milli(480)
                     && d_speed > c_speed + Fp::from_milli(1_500)
                     && closing > Fp::from_milli(2_500)
                     && bodies[di].stuck_ticks == 0
+                    // An open side-by-side jostle is legal contact (round 5 never adds fouls).
+                    && bodies[di].jostle_with != Some(ci)
                     && foul.is_none()
                     && d.1 != 0
                     && matches!(self.state.phase, MatchPhase::OpenPlay)
@@ -7056,7 +7587,7 @@ impl MatchSimulation {
             self.state.phase = MatchPhase::GoalScored {
                 scoring_team,
                 scorer_idx: celeb_idx,
-                celebration_ticks: 90,
+                celebration_ticks: CELEBRATION_TICKS,
             };
             return;
         }
@@ -7194,7 +7725,7 @@ impl MatchSimulation {
         self.state.phase = MatchPhase::GoalScored {
             scoring_team,
             scorer_idx,
-            celebration_ticks: 90,
+            celebration_ticks: CELEBRATION_TICKS,
         };
     }
 
@@ -7901,6 +8432,113 @@ fn aerial_teammate_airborne(team: &[PlayerState]) -> bool {
     team.iter()
         .skip(1)
         .any(|m| !m.sent_off && (m.z > Fp::ZERO || m.vz != Fp::ZERO))
+}
+
+/// One tick of the dive lifecycle (`Diving` -> `GettingUp` -> `Normal`). Pure tick timeouts: no
+/// exit depends on `z` reaching a threshold, and a dive never outlasts its total. The body takes
+/// off at the launch edge with the vertical speed whose flight lands on the ground-contact edge;
+/// entering `GettingUp` puts it on the turf (`z = 0`, `vz = 0`) whatever the flight did.
+fn step_dive_lifecycle(p: &mut PlayerState) {
+    match p.action {
+        PlayerActionState::Diving {
+            ticks_left,
+            dir,
+            kind,
+            burst_mm_s,
+            takeoff_vz_mm_s,
+        } => {
+            let left = ticks_left.min(dive_total_ticks(kind)).saturating_sub(1);
+            if left == 0 {
+                p.z = Fp::ZERO;
+                p.vz = Fp::ZERO;
+                let getup = getup_total_ticks(kind);
+                p.action = if getup == 0 {
+                    PlayerActionState::Normal
+                } else {
+                    PlayerActionState::GettingUp {
+                        ticks_left: getup,
+                        dir,
+                        kind,
+                    }
+                };
+            } else {
+                let k = effective_dive_kind(kind) as usize;
+                if dive_elapsed_ticks(left, kind) == DIVE_LAUNCH_END_TICKS[k] && p.z <= Fp::from_milli(80) {
+                    p.vz = Fp::from_milli(dive_takeoff_vz_mm(kind, takeoff_vz_mm_s));
+                }
+                p.action = PlayerActionState::Diving {
+                    ticks_left: left,
+                    dir,
+                    kind,
+                    burst_mm_s,
+                    takeoff_vz_mm_s,
+                };
+            }
+        }
+        PlayerActionState::GettingUp {
+            ticks_left,
+            dir,
+            kind,
+        } => {
+            p.z = Fp::ZERO;
+            p.vz = Fp::ZERO;
+            let left = ticks_left.min(getup_total_ticks(kind)).saturating_sub(1);
+            p.action = if left == 0 {
+                PlayerActionState::Normal
+            } else {
+                PlayerActionState::GettingUp {
+                    ticks_left: left,
+                    dir,
+                    kind,
+                }
+            };
+        }
+        _ => {}
+    }
+}
+
+/// Take-off vertical speed (mm/s) at the launch edge: the ballistic flight that lands on the
+/// ground-contact edge, `vz = g * T / 2` with `T = DIVE_GROUND_TICKS - DIVE_LAUNCH_END_TICKS`
+/// (apex 0.11 / 0.25 / 0.42 / 0.05 m: collapse and reflex dives are nearly ground-hugging, Ibrahim
+/// 2019 vertical momentum ~30 kg m/s for low dives), raised to what a high intercept asks for
+/// (`height_vz_mm_s`) but capped so the body is down by the end of the dive (no snap on GettingUp).
+fn dive_takeoff_vz_mm(kind: u8, height_vz_mm_s: u16) -> i64 {
+    let k = effective_dive_kind(kind) as usize;
+    let tps = TICKS_PER_SECOND as i64;
+    let flight_ticks = i64::from(DIVE_GROUND_TICKS[k].saturating_sub(DIVE_LAUNCH_END_TICKS[k]));
+    let max_ticks = i64::from(DIVE_TOTAL_TICKS[k].saturating_sub(DIVE_LAUNCH_END_TICKS[k]));
+    let own = (9_810 * flight_ticks) / (2 * tps);
+    let cap = (9_810 * max_ticks) / (2 * tps);
+    own.max(i64::from(height_vz_mm_s)).min(cap)
+}
+
+/// Lateral speed at ground contact, as permille of the dive's burst.
+const DIVE_GROUND_SPEED_PERMILLE: i64 = 200;
+
+/// Dive lateral speed (mm/s) following the dive phases: the full (warped) burst through launch
+/// and airborne up to hand contact, linear decay through the landing to
+/// `DIVE_GROUND_SPEED_PERMILLE` at ground contact, then to zero over the slide.
+/// `burst_mm_s == 0` (pre-round-5 snapshot) uses the legacy take-off burst.
+fn dive_lateral_speed_mm(goalkeeping: i64, ticks_left: u8, kind: u8, burst_mm_s: u16) -> i64 {
+    let k = effective_dive_kind(kind) as usize;
+    let burst = if burst_mm_s == 0 {
+        3_550 + goalkeeping * 8 + 300
+    } else {
+        i64::from(burst_mm_s)
+    };
+    let e = i64::from(dive_elapsed_ticks(ticks_left, kind));
+    let contact = i64::from(DIVE_CONTACT_TICKS[k]);
+    let ground = i64::from(DIVE_GROUND_TICKS[k]).max(contact + 1);
+    let total = i64::from(dive_total_ticks(kind)).max(ground + 1);
+    if e < contact {
+        burst
+    } else if e < ground {
+        let frac = 1_000 - ((1_000 - DIVE_GROUND_SPEED_PERMILLE) * (e - contact)) / (ground - contact);
+        (burst * frac) / 1_000
+    } else {
+        let frac = (DIVE_GROUND_SPEED_PERMILLE * (total - e).max(0)) / (total - ground);
+        (burst * frac) / 1_000
+    }
 }
 
 #[cfg(test)]
@@ -12099,6 +12737,98 @@ mod tests {
                 u16::from(sim.state().ball.pending_shot_on_target.is_some()),
                 "shot-on-target credit must follow the predicted trajectory"
             );
+        }
+    }
+
+    /// Round 5: no restart arrangement starts two players within the 0.81 m shell sum (except the
+    /// free-kick wall, whose 0.58 m shoulder-to-shoulder spacing is deliberate), both right after
+    /// the arrangement and while players walk to their marks.
+    #[test]
+    fn restart_placements_never_overlap() {
+        fn min_dist(sim: &MatchSimulation) -> (Fp, String) {
+            let st = sim.state();
+            let wall: Vec<(usize, usize)> = match st.phase {
+                MatchPhase::SetPiece {
+                    kind: RestartKind::FreeKick,
+                    team,
+                    spot,
+                    ..
+                } => sim
+                    .compute_free_kick_wall(RestartKind::FreeKick, team, spot)
+                    .iter()
+                    .map(|w| (team.opponent().index(), w.0))
+                    .collect(),
+                _ => Vec::new(),
+            };
+            let ids: Vec<(usize, usize)> = (0..2)
+                .flat_map(|s| (0..st.players[s].len()).map(move |i| (s, i)))
+                .filter(|&(s, i)| !st.players[s][i].sent_off)
+                .collect();
+            let mut best = (Fp::from_int(999), String::new());
+            for a in 0..ids.len() {
+                for b in (a + 1)..ids.len() {
+                    if wall.contains(&ids[a]) && wall.contains(&ids[b]) {
+                        continue;
+                    }
+                    let d = (st.players[ids[a].0][ids[a].1].pos - st.players[ids[b].0][ids[b].1].pos).len();
+                    if d < best.0 {
+                        best = (d, format!("{:?}-{:?} in {:?}", ids[a], ids[b], st.phase));
+                    }
+                }
+            }
+            best
+        }
+        let body_sum = Fp::from_milli(810);
+        for eleven in [false, true] {
+            for seed in 1..=3_u64 {
+                let mut snap = if eleven {
+                    FixtureSnapshot::sample_eleven_a_side(seed)
+                } else {
+                    FixtureSnapshot::sample_five_a_side(seed)
+                };
+                snap.rules.home_controller = SideController::Human;
+                snap.rules.away_controller = SideController::Human;
+                let base = MatchSimulation::new(&snap).unwrap();
+                let hl = base.state().format.half_length().to_milli();
+                let hw = base.state().format.half_width().to_milli();
+                let pen = if eleven { 11_000 } else { 6_000 };
+                let mut cases: Vec<(Option<RestartKind>, TeamSide, Vec2)> = Vec::new();
+                for team in [TeamSide::Home, TeamSide::Away] {
+                    cases.push((None, team, Vec2::ZERO));
+                    for sx in [-1_i64, 1] {
+                        for sy in [-1_i64, 1] {
+                            cases.push((Some(RestartKind::CornerKick), team, Vec2::from_milli(sx * (hl - 500), sy * (hw - 500))));
+                            cases.push((Some(RestartKind::ThrowIn), team, Vec2::from_milli(sx * hl / 3, sy * hw)));
+                            cases.push((Some(RestartKind::ThrowIn), team, Vec2::from_milli(sx * (hl - 3_000), sy * hw)));
+                        }
+                        cases.push((Some(RestartKind::GoalKick), team, Vec2::from_milli(sx * (hl - 4_200), 0)));
+                        cases.push((Some(RestartKind::PenaltyKick), team, Vec2::from_milli(sx * (hl - pen), 0)));
+                        for (fx, fy) in [(hl / 2, 0), (hl - 18_000, 4_000), (hl / 4, -hw / 2), (hl - 25_000, 0)] {
+                            cases.push((Some(RestartKind::FreeKick), team, Vec2::from_milli(sx * fx, fy)));
+                        }
+                    }
+                }
+                for (kind, team, spot) in cases {
+                    let mut sim = base.clone();
+                    match kind {
+                        None => sim.arrange_kickoff(team),
+                        Some(k) => sim.setup_set_piece(k, team, spot),
+                    }
+                    let (d, who) = min_dist(&sim);
+                    assert!(d >= body_sum, "{kind:?} {spot:?} eleven={eleven} seed {seed}: {who} at {} mm", d.to_milli());
+                    for _ in 0..90 {
+                        if !matches!(sim.state().phase, MatchPhase::SetPiece { .. } | MatchPhase::KickOff { .. }) {
+                            break;
+                        }
+                        sim.tick(&[InputFrame::IDLE, InputFrame::IDLE]);
+                        if !matches!(sim.state().phase, MatchPhase::SetPiece { .. } | MatchPhase::KickOff { .. }) {
+                            break;
+                        }
+                        let (d, who) = min_dist(&sim);
+                        assert!(d >= body_sum, "walking {kind:?} {spot:?} eleven={eleven} seed {seed}: {who} at {} mm", d.to_milli());
+                    }
+                }
+            }
         }
     }
 }

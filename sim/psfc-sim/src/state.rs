@@ -24,9 +24,29 @@ pub enum PlayerActionState {
         ticks_left: u8,
         dir: Vec2,
     },
+    /// Committed goalkeeper dive (FIFA "Match Node" semantics: plays to completion, never
+    /// cancelled by ball or body contact). `ticks_left` starts at [`DIVE_TOTAL_TICKS`]`[kind]`
+    /// (or a few ticks less when the launch was compressed to meet the ball, see
+    /// [`DIVE_LAUNCH_COMPRESS_MAX_TICKS`]) and counts down every tick with no clamp; at 0 the
+    /// keeper enters [`PlayerActionState::GettingUp`]. Phase edges by elapsed tick
+    /// `DIVE_TOTAL_TICKS[kind] - ticks_left`: [`DIVE_LAUNCH_END_TICKS`], [`DIVE_CONTACT_TICKS`],
+    /// [`DIVE_GROUND_TICKS`].
     Diving {
         ticks_left: u8,
         dir: Vec2,
+        /// `DIVE_KIND_*` (1 low collapse, 2 mid, 3 full extension, 4 reflex parry); `0` only in
+        /// snapshots written before round 5 (treated as mid by [`effective_dive_kind`]).
+        #[serde(default)]
+        kind: u8,
+        /// Lateral speed (mm/s) chosen at commit so the glove meets the intercept at the
+        /// scheduled hand-contact tick (the sim's equivalent of FIFA's animation warping);
+        /// `0` (pre-round-5 snapshots) uses the legacy take-off burst.
+        #[serde(default)]
+        burst_mm_s: u16,
+        /// Take-off vertical speed (mm/s) the intercept height asks for (0 = the kind's own
+        /// flight); applied at the launch edge, capped so the flight ends within the dive.
+        #[serde(default)]
+        takeoff_vz_mm_s: u16,
     },
     Stumbled {
         ticks_left: u8,
@@ -39,6 +59,83 @@ pub enum PlayerActionState {
         ticks_left: u8,
         dir: Vec2,
     },
+    /// Grounded recovery after a dive: lying along `dir`, no horizontal movement, cannot act;
+    /// `ticks_left` counts down from [`GETUP_TOTAL_TICKS`]`[kind]` to 0, then `Normal`.
+    GettingUp {
+        ticks_left: u8,
+        dir: Vec2,
+        /// Dive kind the keeper is getting up from (same codes as `Diving::kind`).
+        #[serde(default)]
+        kind: u8,
+    },
+}
+
+/// Dive kinds (`PlayerActionState::Diving::kind`, render cue bits `29..=31`).
+pub const DIVE_KIND_LOW: u8 = 1;
+pub const DIVE_KIND_MID: u8 = 2;
+pub const DIVE_KIND_FULL: u8 = 3;
+pub const DIVE_KIND_REFLEX: u8 = 4;
+
+/// Full dive duration in 60 Hz ticks, launch (first push-off force, after the reaction hold) to
+/// the end of the slide, indexed by dive kind (index 0 unused). Research synthesis
+/// (`reports/FIFA PES keeper dives and contact.md`, `docs/goalkeeper-dive-lifecycle.md`):
+/// launch + airborne-to-hand-contact + landing + slide = 21+9+9+18 / 25+12+15+24 / 31+15+20+30 /
+/// 12+3+9+15 (Spratford 2009 dive times 0.52 / 0.61 / 0.67 s to contact; Ibrahim 2019 push-off).
+pub const DIVE_TOTAL_TICKS: [u8; 5] = [0, 57, 76, 96, 39];
+
+/// Grounded get-up duration in ticks after the dive (index by kind, 0 unused): 0.9 / 1.2 / 1.5 /
+/// 0.6 s, inside the coaching 0.75-2 s range (second-save drill: set again 2 s after hitting the
+/// ground).
+pub const GETUP_TOTAL_TICKS: [u8; 5] = [0, 54, 72, 90, 36];
+
+/// Elapsed tick at which the launch (push-off) phase ends and the body leaves the ground.
+pub const DIVE_LAUNCH_END_TICKS: [u8; 5] = [0, 21, 25, 31, 12];
+/// Elapsed tick of hand contact with the ball (end of the airborne phase; the dive is scheduled
+/// backward from the ball's arrival so contact lands on this tick).
+pub const DIVE_CONTACT_TICKS: [u8; 5] = [0, 30, 37, 46, 15];
+/// Elapsed tick of ground contact (end of the landing phase); the slide runs from here to the end.
+pub const DIVE_GROUND_TICKS: [u8; 5] = [0, 39, 52, 66, 24];
+/// Maximum launch compression (ticks, ~15% of the launch phase, rounded) when the ball arrives
+/// slightly sooner than the kind's contact tick: the dive starts this far into its launch.
+pub const DIVE_LAUNCH_COMPRESS_MAX_TICKS: [u8; 5] = [0, 3, 4, 5, 2];
+/// Hand contact must land within this many ticks of the ball's arrival.
+pub const DIVE_CONTACT_TOLERANCE_TICKS: u8 = 2;
+
+/// Dive kind used for durations: `1..=4` as is, anything else (pre-round-5 snapshot) as mid.
+#[inline]
+pub const fn effective_dive_kind(kind: u8) -> u8 {
+    if kind >= DIVE_KIND_LOW && kind <= DIVE_KIND_REFLEX {
+        kind
+    } else {
+        DIVE_KIND_MID
+    }
+}
+
+/// [`DIVE_TOTAL_TICKS`] for `kind` (via [`effective_dive_kind`]).
+#[inline]
+pub const fn dive_total_ticks(kind: u8) -> u8 {
+    DIVE_TOTAL_TICKS[effective_dive_kind(kind) as usize]
+}
+
+/// [`GETUP_TOTAL_TICKS`] for `kind` (via [`effective_dive_kind`]).
+#[inline]
+pub const fn getup_total_ticks(kind: u8) -> u8 {
+    GETUP_TOTAL_TICKS[effective_dive_kind(kind) as usize]
+}
+
+/// Elapsed dive ticks (`DIVE_TOTAL_TICKS[kind] - ticks_left`, `0` on the launch tick).
+#[inline]
+pub fn dive_elapsed_ticks(ticks_left: u8, kind: u8) -> u8 {
+    dive_total_ticks(kind).saturating_sub(ticks_left)
+}
+
+impl PlayerActionState {
+    /// The dive lifecycle (in the air or on the turf after a dive): the body follows its own
+    /// scripted motion and must not be moved by steering or the celebration drift.
+    #[inline]
+    pub const fn is_dive_lifecycle(&self) -> bool {
+        matches!(self, Self::Diving { .. } | Self::GettingUp { .. })
+    }
 }
 
 const fn default_contain_stamina() -> u8 {
@@ -97,7 +194,69 @@ pub struct PlayerState {
     /// never serialized, never hashed, never read by the simulation, ignored by `PartialEq`.
     #[serde(skip)]
     pub steer_debug: SteerDebug,
+    /// Body contact this tick (contract §3.2 contact word). SIM STATE: the outcome ladder reads the
+    /// previous tick's `in_contact` to detect contact onset, so it is serialized (`serde(default)`,
+    /// old snapshots load as "no contact") and hashed (only when non-default, so states and
+    /// replays without any contact hash exactly as before round 5).
+    #[serde(default)]
+    pub contact: ContactInfo,
+    /// Balance budget `0..=1000` (see `avoidance::BUDGET_*`): drains on lost contact ticks,
+    /// refills out of contact; empty turns the next losing contact into a stumble.
+    #[serde(default = "full_balance_budget")]
+    pub balance_budget: u16,
+    /// Open side-by-side jostle: partner frame id + 1 (`side * stride + idx + 1`, `0` = none).
+    #[serde(default)]
+    pub jostle_partner: u8,
+    /// Ticks since the jostle opened (`< JOSTLE_MAX_TICKS` open, then cooldown).
+    #[serde(default)]
+    pub jostle_ticks: u8,
 }
+
+pub const fn full_balance_budget() -> u16 {
+    1_000
+}
+
+/// Per-player body contact this tick (see [`PlayerState::contact`] and
+/// `docs/body-contact-and-jostling.md`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContactInfo {
+    /// Direction from this player to the body it touches (BAM16; `0` when not in contact).
+    pub dir_bam: u16,
+    /// Closing speed at onset normalised to `0..=1000` (`1000 = 6 m/s`,
+    /// `avoidance::CONTACT_FULL_MM_S`), decaying `x 0.92` per tick while the contact persists.
+    pub strength_permille: u16,
+    /// Centres closer than the shell sum plus the contact slop (`< 0.82 m`) after resolution.
+    pub in_contact: bool,
+    /// The touching body has the ball.
+    pub other_is_carrier: bool,
+    /// The separation solver (shell or core) displaced this body this tick (`> 1 mm`).
+    pub yielded_this_tick: bool,
+}
+
+impl ContactInfo {
+    /// Contract §3.2 contact word: bits `0..=15` dir BAM, `16..=25` strength permille, `26`
+    /// in_contact, `27` other_is_carrier, `28` yielded_this_tick, `29..=31` reserved (0).
+    pub const fn pack_word(&self) -> u32 {
+        let s = if self.strength_permille > 1000 { 1000 } else { self.strength_permille };
+        (self.dir_bam as u32)
+            | ((s as u32 & 0x3FF) << 16)
+            | ((self.in_contact as u32) << 26)
+            | ((self.other_is_carrier as u32) << 27)
+            | ((self.yielded_this_tick as u32) << 28)
+    }
+
+    /// Inverse of [`ContactInfo::pack_word`] (renderer-side decoding, tests).
+    pub const fn unpack_word(w: u32) -> Self {
+        Self {
+            dir_bam: (w & 0xFFFF) as u16,
+            strength_permille: ((w >> 16) & 0x3FF) as u16,
+            in_contact: (w >> 26) & 1 == 1,
+            other_is_carrier: (w >> 27) & 1 == 1,
+            yielded_this_tick: (w >> 28) & 1 == 1,
+        }
+    }
+}
+
 
 /// Per-tick steering pipeline values of one player (diagnostics only, see
 /// [`PlayerState::steer_debug`]): the desired velocity before local avoidance, the velocity the
@@ -132,7 +291,9 @@ impl PlayerState {
         }
         !matches!(
             self.action,
-            PlayerActionState::Stumbled { .. } | PlayerActionState::Cooldown { .. }
+            PlayerActionState::Stumbled { .. }
+                | PlayerActionState::Cooldown { .. }
+                | PlayerActionState::GettingUp { .. }
         )
     }
 
@@ -1470,6 +1631,19 @@ impl MatchState {
                 h.u8(p.skill_chain_decay_ticks);
                 h.u8(p.jump_recover_ticks);
                 h.u8(p.overlap_ticks);
+                // Round 5 contact state: hashed only when non-default (pre-round-5 states and
+                // contact-free replays keep their hashes).
+                if p.contact != ContactInfo::default()
+                    || p.balance_budget != full_balance_budget()
+                    || p.jostle_partner != 0
+                    || p.jostle_ticks != 0
+                {
+                    h.u8(0xC5);
+                    h.u32(p.contact.pack_word());
+                    h.u16(p.balance_budget);
+                    h.u8(p.jostle_partner);
+                    h.u8(p.jostle_ticks);
+                }
                 h.u8(p.yellow_cards);
                 h.u8(u8::from(p.sent_off));
                 match p.action {
@@ -1497,11 +1671,31 @@ impl MatchState {
                         h.i64(dir.x.raw());
                         h.i64(dir.y.raw());
                     }
-                    PlayerActionState::Diving { ticks_left, dir } => {
+                    PlayerActionState::Diving {
+                        ticks_left,
+                        dir,
+                        kind,
+                        burst_mm_s,
+                        takeoff_vz_mm_s,
+                    } => {
                         h.u8(4);
                         h.u8(ticks_left);
                         h.i64(dir.x.raw());
                         h.i64(dir.y.raw());
+                        h.u8(kind);
+                        h.u16(burst_mm_s);
+                        h.u16(takeoff_vz_mm_s);
+                    }
+                    PlayerActionState::GettingUp {
+                        ticks_left,
+                        dir,
+                        kind,
+                    } => {
+                        h.u8(8);
+                        h.u8(ticks_left);
+                        h.i64(dir.x.raw());
+                        h.i64(dir.y.raw());
+                        h.u8(kind);
                     }
                     PlayerActionState::Stumbled { ticks_left } => {
                         h.u8(5);
