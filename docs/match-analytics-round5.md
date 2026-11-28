@@ -1,6 +1,6 @@
 # Match analytics, round 5 (goalkeeper dive lifecycle, body contact)
 
-After-numbers for the round-5 fixes, taken on simulation code at commit **`0011764`** on `feat/keen-pascal-bvdins`, compared with the round-5 baseline `docs/match-analytics-baseline-r5.{json,md}` (commit `eeccc24`, the final round-4 head, with only the analytics extended). Machine-readable data: `docs/match-analytics-round5.json` (schema of `psfc-replay analyze --json`). Same procedure, presets and seeds as the baseline:
+After-numbers for the round-5 fixes, taken on simulation code at commit **`433ec18`** on `feat/keen-pascal-bvdins`, compared with the round-5 baseline `docs/match-analytics-baseline-r5.{json,md}` (commit `eeccc24`, the final round-4 head, with only the analytics extended). Machine-readable data: `docs/match-analytics-round5.json` (schema of `psfc-replay analyze --json`). Same procedure, presets and seeds as the baseline:
 
 ```sh
 cd sim
@@ -76,10 +76,12 @@ Every deep-overlap counter (> 5 cm and > 10 cm, with or without the carrier, run
 
 | metric | 5v5 hard vs hard | 5v5 normal vs normal | 11v11 normal vs normal | 5v5 autopilot-hard vs hard | 11v11 autopilot-normal vs normal |
 |---|---:|---:|---:|---:|---:|
-| passes_completed_pct | n/a → n/a | n/a → n/a | n/a → n/a | n/a → n/a | n/a → n/a |
-| possession_pct | n/a → n/a | n/a → n/a | n/a → n/a | n/a → n/a | n/a → n/a |
-| fouls | n/a → n/a | n/a → n/a | n/a → n/a | n/a → n/a | n/a → n/a |
-| shots_on_target | n/a → n/a | n/a → n/a | n/a → n/a | n/a → n/a | n/a → n/a |
+| match.goals | 5.67 → 2.83 | 2.83 → 3.17 | 2.17 → 0 | 4.33 → 4.83 | 4 → 2.17 |
+| match.shots | 27.50 → 26 | 28.50 → 31 | 14.17 → 9.50 | 23.83 → 22.17 | 17.33 → 16.67 |
+| match.shots_on_target | 24 → 21.17 | 23 → 26.17 | 10 → 6.17 | 18 → 16.67 | 11.83 → 11.83 |
+| match.passes_completed_pct | 88.98 → 86.45 | 87.57 → 87.28 | 82.38 → 79.51 | 76.99 → 77.92 | 74.68 → 75.81 |
+| match.possession_pct | 50 → 50 | 50 → 50 | 50 → 50 | 50 → 50 | 50 → 50 |
+| match.fouls | 0 → 0 | 0.33 → 0 | 0 → 0.17 | 0.50 → 0.33 | 0 → 0.50 |
 
 | metric | 5v5 hard vs hard | 5v5 normal vs normal | 11v11 normal vs normal | 5v5 autopilot-hard vs hard | 11v11 autopilot-normal vs normal |
 |---|---:|---:|---:|---:|---:|
