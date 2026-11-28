@@ -1,6 +1,6 @@
 # Match analytics, round 5 (goalkeeper dive lifecycle, body contact)
 
-After-numbers for the round-5 fixes, taken on simulation code at commit **`433ec18`** on `feat/keen-pascal-bvdins`, compared with the round-5 baseline `docs/match-analytics-baseline-r5.{json,md}` (commit `eeccc24`, the final round-4 head, with only the analytics extended). Machine-readable data: `docs/match-analytics-round5.json` (schema of `psfc-replay analyze --json`). Same procedure, presets and seeds as the baseline:
+After-numbers for the round-5 fixes, taken on simulation code at commit **`013f408`** on `feat/keen-pascal-bvdins`, compared with the round-5 baseline `docs/match-analytics-baseline-r5.{json,md}` (commit `eeccc24`, the final round-4 head, with only the analytics extended). Machine-readable data: `docs/match-analytics-round5.json` (schema of `psfc-replay analyze --json`). Same procedure, presets and seeds as the baseline:
 
 ```sh
 cd sim
