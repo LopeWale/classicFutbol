@@ -705,7 +705,28 @@ fn match_contact_state_is_consistent_and_round_trips() {
                     && d < Fp::from_milli(820)
                     && rel.normalize_or_zero().dot(dir) > Fp::from_milli(990)
             });
-            assert!(near, "contact direction points at nobody");
+            if !near {
+                let mut others: Vec<(f64, f64, usize)> = flat
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, o)| o.pos != p.pos)
+                    .map(|(k, o)| {
+                        let rel = o.pos - p.pos;
+                        (f(rel.len()), f(rel.normalize_or_zero().dot(dir)), k)
+                    })
+                    .collect();
+                others.sort_by(|a, b| a.0.total_cmp(&b.0));
+                panic!(
+                    "contact direction points at nobody: tick {} phase {:?} action {:?} z {} \
+                     contact {:?} nearest (dist m, cos, flat idx) {:?}",
+                    st.tick,
+                    st.phase,
+                    p.action,
+                    f(p.z),
+                    c,
+                    &others[..others.len().min(3)]
+                );
+            }
         }
     }
     assert!(seen_contact > 0, "no contact in 100 s of 5v5 hard");

@@ -86,10 +86,10 @@ Release (merge fix): when the jostle times out the pair distance does not snap b
 the 30-tick cooldown `avoidance::jostle_pair_dist_mm(ticks)` ramps it linearly from 0.58 m to 0.81 m,
 so the lock lets go over half a second (about 0.46 m/s of separation) instead of the shell popping the
 bodies 23 cm apart in three ticks. The solver, the analytics (`collision.*`, `collisions.depth.*`) and
-the tests judge a mutual jostle pair against that ramped distance. In a dead-ball phase (goal
-celebration, half time) the contact solver does not run, so `step_dead_ball_bodies` clears every
-player's contact word and jostle lock rather than letting last tick's values go stale while the bodies
-drift apart.
+the tests judge a mutual jostle pair against that ramped distance. The contact solver only runs in
+`OpenPlay`; in every other phase (kick-off and set-piece walks, goal celebration, half time) `tick()`
+clears every player's contact word and jostle lock first, rather than letting last tick's values go
+stale and point at bodies that have walked away.
 
 ### Outcome ladder
 

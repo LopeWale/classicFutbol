@@ -482,6 +482,13 @@ impl MatchSimulation {
             }
         }
 
+        // The contact solver only runs in OpenPlay. In every other phase the bodies are walked to
+        // their marks or drift, so last tick's contact word and jostle lock would go stale and point
+        // at bodies that are no longer there: clear them before the phase machine.
+        if !matches!(self.state.phase, MatchPhase::OpenPlay) {
+            self.clear_contact_state();
+        }
+
         // Phase state machine before movement/ball
         match self.state.phase {
             MatchPhase::GoalScored {
@@ -1097,6 +1104,10 @@ impl MatchSimulation {
     /// a player already settled in this sweep. Free-kick wall members keep their deliberate 0.58 m
     /// shoulder-to-shoulder spacing. Fixed point only; idempotent on an overlap-free placement.
     fn deoverlap_restart_placement(&mut self) {
+        // Runs after every restart arrangement and on every dead-ball walk tick: the bodies have
+        // been placed or moved without the contact solver, so last tick's contact words and jostle
+        // locks (set earlier in this same tick when the ball went out) would point at nobody.
+        self.clear_contact_state();
         let sum = Fp::from_milli(2 * crate::avoidance::BODY_RADIUS_MM + 5);
         let half_len = self.state.format.half_length() - Fp::from_milli(200);
         let half_wid = self.state.format.half_width() - Fp::from_milli(200);
@@ -2626,16 +2637,20 @@ impl MatchSimulation {
     /// Dead-ball body step during `GoalScored`: every player's vertical motion (`z`, `vz`,
     /// gravity) and action timers keep running, so nobody stays frozen mid-action through the
     /// celebration. Diving bodies keep their dive's own lateral profile; get-up bodies lie still.
+    /// Reset every player's contact word and jostle lock (dead-ball phases; the solver does not run).
+    fn clear_contact_state(&mut self) {
+        for p in self.state.players.iter_mut().flatten() {
+            p.contact = crate::state::ContactInfo::default();
+            p.jostle_partner = 0;
+            p.jostle_ticks = 0;
+        }
+    }
+
     fn step_dead_ball_bodies(&mut self) {
         let dt = Fp::from_ratio(1, TICKS_PER_SECOND as i64);
         let half_len = self.state.format.half_length();
         let half_wid = self.state.format.half_width();
         for p in self.state.players.iter_mut().flatten() {
-            // The contact solver does not run in a dead-ball phase, so last tick's contact word
-            // and jostle lock would go stale while the bodies drift apart: clear them.
-            p.contact = crate::state::ContactInfo::default();
-            p.jostle_partner = 0;
-            p.jostle_ticks = 0;
             p.jump_recover_ticks = p.jump_recover_ticks.saturating_sub(1);
             if p.z > Fp::ZERO || p.vz != Fp::ZERO {
                 p.z += p.vz.mul(dt);
