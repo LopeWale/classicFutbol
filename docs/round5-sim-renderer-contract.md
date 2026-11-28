@@ -19,29 +19,52 @@ below so the three branches merge without renegotiation. Whoever changes a numbe
 | 7 | SkillMove | |
 | 8 | **GettingUp** (new) | grounded recovery after a dive (and, optionally, after a fall). Player cannot move; `ticks_left` counts down to 0, then Normal. |
 
-## 2. Dive lifecycle (Agent P, `sim/psfc-sim/src/sim.rs`, `state.rs`)
+## 2. Dive lifecycle (Agent P, `sim/psfc-sim/src/sim.rs`, `state.rs`) — final values
 
-`PlayerActionState::Diving { ticks_left: u8, dir: Vec2, kind: u8 }` with `#[serde(default)]` on `kind`.
+`PlayerActionState::Diving { ticks_left: u8, dir: Vec2, kind: u8, burst_mm_s: u16 }`, `kind` and
+`burst_mm_s` with `#[serde(default)]`. `burst_mm_s` is sim-internal (the warped lateral speed) and is
+not packed into any render word.
 
-- `kind`: 1 = low collapse dive, 2 = mid-height dive, 3 = full-extension dive, 4 = reflex/parry (hands only).
-  0 is never emitted while diving. Chosen at launch from ball height and lateral distance (thresholds from the
-  report; document them in `docs/goalkeeper-dive-lifecycle.md`).
-- `pub const DIVE_TOTAL_TICKS: [u8; 5]` in psfc-sim (index by kind, index 0 unused) is the full dive duration
-  from launch to the end of the slide. `ticks_left` starts at `DIVE_TOTAL_TICKS[kind]` and decrements every
-  tick, including during `MatchPhase::GoalScored`. Progress for the renderer is
-  `1 - ticks_left / DIVE_TOTAL_TICKS[kind]`.
-- Phase boundaries as fractions of progress (P sets the values from the report and records them here):
-  launch `[0, a)`, airborne `[a, b)`, landing `[b, c)`, slide `[c, 1]`. Suggested starting point:
-  a = 0.15, b = 0.55, c = 0.70.
-- When `ticks_left` reaches 0 the keeper enters `GettingUp { ticks_left: GETUP_TOTAL_TICKS[kind], dir }`
-  (`pub const GETUP_TOTAL_TICKS: [u8; 5]`), lying along `dir`; when that reaches 0 → Normal.
-  Kind 4 (reflex) may use a short or zero get-up.
-- Gravity, `z`/`vz` integration and action tick-down run for every player during `GoalScored` (the
-  celebration must not freeze actions). Movement AI during the celebration stays as `step_celebration_drift`.
-- The dive's lateral velocity profile (`gk_burst`) should follow the same phases: full speed in launch and
-  airborne, decaying through landing, near zero in slide. No horizontal motion during GettingUp.
-- Hashing: new fields are included in `hash_into`; snapshot loading of old states must still work
-  (`#[serde(default)]`).
+- `kind`: 1 = low collapse dive, 2 = mid-height dive, 3 = full-extension dive, 4 = reflex/parry.
+  0 is never emitted while diving (a pre-round-5 snapshot with no kind is treated as 2).
+- All constants are `pub` in `psfc_sim::state` (re-exported at the crate root), indexed by kind,
+  index 0 unused. Values from `reports/FIFA PES keeper dives and contact.md`, "Dive lifecycle
+  constants for Agent P":
+
+| constant | [0, low, mid, full, reflex] | meaning |
+|---|---|---|
+| `DIVE_TOTAL_TICKS` | `[0, 57, 76, 96, 39]` | launch to end of slide |
+| `DIVE_LAUNCH_END_TICKS` | `[0, 21, 25, 31, 12]` | elapsed tick where launch (push-off) ends, body leaves the ground |
+| `DIVE_CONTACT_TICKS` | `[0, 30, 37, 46, 15]` | elapsed tick of hand contact (end of airborne) |
+| `DIVE_GROUND_TICKS` | `[0, 39, 52, 66, 24]` | elapsed tick of ground contact (end of landing); slide to the end |
+| `GETUP_TOTAL_TICKS` | `[0, 54, 72, 90, 36]` | GettingUp duration |
+| `DIVE_LAUNCH_COMPRESS_MAX_TICKS` | `[0, 3, 4, 5, 2]` | max ticks skipped at the start of launch (see below) |
+
+- Phases by **elapsed tick** `e = DIVE_TOTAL_TICKS[kind] - ticks_left` (this replaces the a/b/c
+  fractions; the equivalent fractions are low 0.37/0.53/0.68, mid 0.33/0.49/0.68,
+  full 0.32/0.48/0.69, reflex 0.31/0.38/0.62): launch `[0, LAUNCH_END)`, airborne
+  `[LAUNCH_END, CONTACT)`, landing `[CONTACT, GROUND)`, slide `[GROUND, TOTAL]`. Progress
+  `1 - ticks_left / DIVE_TOTAL_TICKS[kind]` still works and lands on these edges exactly.
+- **Launch compression**: when the ball arrives a few ticks sooner than the kind's contact tick the
+  dive starts part-way into its launch, i.e. the first observed `ticks_left` can be
+  `DIVE_TOTAL_TICKS[kind] - k` with `k <= DIVE_LAUNCH_COMPRESS_MAX_TICKS[kind]`; for the reflex
+  parry (kind 4) on a late reaction `k` can be up to 12 (`DIVE_REFLEX_LATE_COMPRESS_MAX_TICKS`,
+  the whole push-off). Renderer: start the clip at that progress, never assume the first frame is
+  `ticks_left == total`.
+- `ticks_left` decrements every tick (no clamp, including during `MatchPhase::GoalScored`). When it
+  reaches 0 the keeper enters `GettingUp { ticks_left: GETUP_TOTAL_TICKS[kind], dir, kind }` with
+  `z = 0, vz = 0`; when that reaches 0 → Normal. Neither exit depends on `z` or on the ball.
+- Vertical: the body stays on the turf through launch and takes off at `DIVE_LAUNCH_END_TICKS` with
+  `vz = g·(GROUND − LAUNCH_END)/2`, so `z` returns to 0 at `DIVE_GROUND_TICKS` (apex about 0.11 /
+  0.25 / 0.42 / 0.05 m). For a high intercept (> 0.88 m) the take-off is raised (up to 4 m/s) but
+  capped so the body is back on the turf by the end of the dive; `z` can then still be above 0
+  during the slide phase. Use the elev word's `z` for height, the phase for pose.
+- Lateral velocity: the warped burst (constant) through launch and airborne up to the contact tick,
+  linear decay to 20 % at ground contact, to 0 at the end of the slide, zero during GettingUp.
+- Celebration: `MatchPhase::GoalScored` now lasts `CELEBRATION_TICKS = 300` (5 s, was 90); every
+  player's actions, gravity and the dive lifecycle keep running; the beaten keeper finishes the dive
+  and get-up, then walks to the ball; the restart waits (bounded) until nobody is Diving/GettingUp.
+- Hashing: `kind` and `burst_mm_s` are hashed; GettingUp hashes as code 8 with `ticks_left`, `dir`, `kind`.
 
 ## 3. Render words (`sim_pack_render_state`, `sim/psfc-wasm/src/lib.rs`)
 
@@ -50,11 +73,12 @@ detected by the renderer from the packed length. Round 5 adds one more trailing 
 after the elev words. Detection: `hasPlayerContactWords = currPacked.length >= contactBase + pps * 2` where
 `contactBase = elevBase + pps * 2`.
 
-### 3.1 Cue word changes (Agent P)
+### 3.1 Cue word changes (Agent P) — implemented as specified
 - bits 0..=2 kick kind, 3 finesse, 4..=11 `action_ticks` (= `ticks_left` for Diving and GettingUp),
   12..=27 `dir_bam`, 28 `has_dir` — unchanged.
 - **bits 29..=31: `dive_kind`** (1..=4 while Diving or GettingUp, 0 otherwise). For GettingUp `has_dir = 1`
   and `dir_bam` is the dive direction, so the renderer knows which way the body lies.
+- Action code 8 = GettingUp in `flags_stamina_charge` bits 0..=3.
 
 ### 3.2 Contact word (Agent Q, new array)
 - bits 0..=15: `contact_dir_bam` — direction from this player to the body it is in contact with (0 if none)

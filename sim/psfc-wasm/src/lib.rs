@@ -394,6 +394,7 @@ pub extern "C" fn sim_pack_render_state() -> usize {
                         PlayerActionState::Stumbled { .. } => 5,
                         PlayerActionState::Cooldown { .. } => 6,
                         PlayerActionState::SkillMove { .. } => 7,
+                        PlayerActionState::GettingUp { .. } => 8,
                     };
                     let stamina = p.stamina_permille.clamp(0, 1000);
                     let mut charge = (p.charge_ratio_permille() as i32).clamp(0, 1000);
@@ -479,6 +480,14 @@ pub extern "C" fn sim_pack_render_state() -> usize {
             ]);
             for (s, side_players) in st.players.iter().enumerate() {
                 for p in side_players {
+                    // Round 5 contract §3.1: dive kind (1..=4) while Diving or GettingUp, else 0.
+                    let dive_kind: i32 = match p.action {
+                        PlayerActionState::Diving { kind, .. }
+                        | PlayerActionState::GettingUp { kind, .. } => {
+                            i32::from(psfc_sim::state::effective_dive_kind(kind))
+                        }
+                        _ => 0,
+                    };
                     let (kick_kind, finesse, action_ticks, dir_bam, has_dir): (
                         i32,
                         i32,
@@ -517,13 +526,22 @@ pub extern "C" fn sim_pack_render_state() -> usize {
                             };
                             (0, 0, i32::from(ticks_left), bam, hd)
                         }
-                        PlayerActionState::Diving { ticks_left, dir } => {
+                        PlayerActionState::Diving { ticks_left, dir, .. } => {
                             let (bam, hd) = if dir.len() > Fp::from_milli(100) {
                                 (dir.to_bam() as i32, 1)
                             } else {
                                 (p.facing_bam as i32, 0)
                             };
                             (0, 0, i32::from(ticks_left), bam, hd)
+                        }
+                        // Lying along the dive direction: always `has_dir = 1`.
+                        PlayerActionState::GettingUp { ticks_left, dir, .. } => {
+                            let bam = if dir.len() > Fp::from_milli(100) {
+                                dir.to_bam() as i32
+                            } else {
+                                p.facing_bam as i32
+                            };
+                            (0, 0, i32::from(ticks_left), bam, 1)
                         }
                         PlayerActionState::Stumbled { ticks_left }
                         | PlayerActionState::Cooldown { ticks_left } => {
@@ -567,7 +585,8 @@ pub extern "C" fn sim_pack_render_state() -> usize {
                         | ((finesse & 0x1) << 3)
                         | ((action_ticks & 0xFF) << 4)
                         | ((dir_bam & 0xFFFF) << 12)
-                        | ((has_dir & 0x1) << 28);
+                        | ((has_dir & 0x1) << 28)
+                        | ((dive_kind & 0x7) << 29);
                     out.push(cue);
                 }
             }

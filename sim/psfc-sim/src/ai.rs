@@ -15,8 +15,8 @@ pub struct AiMoveIntent {
     pub move_dir: Vec2,
     pub sprint: bool,
     pub jockey: bool,
-    /// Optional `(horizontal_dive_dir, vertical_takeoff_vz_mm_s)` for low skimming vs airborne top-corner dives.
-    pub trigger_dive: Option<(Vec2, i64)>,
+    /// A committed dive, scheduled backward from the ball's arrival ([`schedule_dive`]).
+    pub trigger_dive: Option<DiveTrigger>,
 }
 
 /// Computes exact desired charge ticks (`1..=22`) matching `execute_kick`'s `pref_dist` curve
@@ -507,7 +507,9 @@ fn gk_shot_save(
 
     let gk_skill = p.attributes.goalkeeping as i64;
     // Human GK reflex latency (~117ms elite Hard .. ~250ms Easy) + FIFA 23 Line-of-Sight screen penalty (+50ms).
-    let base_react = ((13 - gk_skill / 20).clamp(7, 12) + profile.react_adjust_ticks).max(6) as u32;
+    // Reaction floor 10 ticks (Ibrahim 2019: 211 +- 25 ms, no attribute or posture effect).
+    let base_react = ((13 - gk_skill / 20).clamp(7, 12) + profile.react_adjust_ticks)
+        .max(DIVE_REACTION_FLOOR_TICKS) as u32;
     let mut screened = false;
     if live_shot {
         let ray = p.pos - state.ball.shot_origin;
@@ -538,10 +540,22 @@ fn gk_shot_save(
         return Some(gk_intent(Vec2::ZERO, false, true));
     }
 
-    let dist_to_gk_x = (ball_xy.x - p.pos.x).abs();
-    let t_to_gk = dist_to_gk_x.div(vel_toward_goal);
-    let pred_ticks = ((t_to_gk.to_milli() * 60 + 500) / 1_000).clamp(1, 60) as u32;
-    let proj_3d = predict_ball_3d_at_ticks(state, pred_ticks);
+    // Arrival tick and point at the hands' plane (the glove reaches out in front of the body),
+    // integrated with the free-ball model (drag, spin, gravity), which is where a scheduled dive
+    // must meet the ball.
+    let hands_x = p.pos.x + geo.into.mul(Fp::from_milli(DIVE_HAND_LEAD_MM));
+    let (pred_ticks, proj_3d) = {
+        let mut pos = state.ball.pos;
+        let mut vel = state.ball.vel;
+        let mut spin_side = state.ball.spin_side;
+        let mut spin_top = state.ball.spin_top;
+        let mut t = 0_u32;
+        while t < 60 && (pos.x - hands_x).mul(geo.into) > Fp::ZERO {
+            step_free_ball_kinematics(&mut pos, &mut vel, &mut spin_side, &mut spin_top, geo.is_5v5);
+            t += 1;
+        }
+        (t.max(1), pos)
+    };
     let projected_y = proj_3d.y;
     let projected_z = proj_3d.z.max(Fp::ZERO);
     let max_guard_y = geo.goal_hw + Fp::from_milli(950);
@@ -551,29 +565,39 @@ fn gk_shot_save(
 
     let lateral_gap = projected_y - p.pos.y;
     let dive_reach = Fp::from_milli(1_850 + gk_skill * 12);
-    let close_enough_in_time =
-        t_to_gk <= Fp::from_milli(440) || dist_to_gk_x <= Fp::from_milli(9_500);
-    if close_enough_in_time
-        && lateral_gap.abs() > Fp::from_milli(480)
-        && lateral_gap.abs() <= dive_reach
-    {
-        let dive_dir = Vec2::new(
-            geo.into.mul(Fp::from_milli(180)),
-            Fp::from_int(lateral_gap.signum_int()),
-        )
-        .normalize_or_zero();
-        let dive_vz_mm = if projected_z > Fp::from_milli(880) {
-            let z_excess = (projected_z.to_milli() - 880).clamp(0, 1_600);
-            (2_150 + (z_excess * 12) / 10).clamp(2_150, 4_000)
-        } else {
-            280
-        };
-        return Some(AiMoveIntent {
-            move_dir: dive_dir,
-            sprint: true,
-            jockey: false,
-            trigger_dive: Some((dive_dir, dive_vz_mm)),
-        });
+    if lateral_gap.abs() > Fp::from_milli(480) && lateral_gap.abs() <= dive_reach {
+        let gap_mm = lateral_gap.abs().to_milli();
+        // `pred_ticks` counts from the state this decision reads; the launch tick is the next one.
+        let arrival_from_launch = pred_ticks.saturating_sub(1).max(1);
+        match schedule_dive(gap_mm, projected_z.to_milli(), arrival_from_launch, gk_skill) {
+            DivePlan::Commit {
+                kind,
+                start_offset,
+                burst_mm_s,
+            } => {
+                let dive_dir = Vec2::new(
+                    geo.into.mul(Fp::from_milli(180)),
+                    Fp::from_int(lateral_gap.signum_int()),
+                )
+                .normalize_or_zero();
+                return Some(AiMoveIntent {
+                    move_dir: dive_dir,
+                    sprint: true,
+                    jockey: false,
+                    trigger_dive: Some(DiveTrigger {
+                        dir: dive_dir,
+                        kind,
+                        start_offset,
+                        burst_mm_s,
+                        takeoff_vz_mm_s: dive_height_vz_mm_s(projected_z.to_milli()),
+                    }),
+                });
+            }
+            // Too early for any kind: stay set and track the intercept until the deadline.
+            // No kind fits (too late, or beyond the time-limited reach): no futile dive, the
+            // keeper shuffles toward the intercept and watches (FIFA "desperation" class).
+            DivePlan::Wait | DivePlan::NoDive => {}
+        }
     }
     if lateral_gap.abs() <= dive_reach + Fp::from_milli(650) {
         let intercept = Vec2::new(p.pos.x, projected_y.clamp(-geo.goal_hw, geo.goal_hw));
@@ -584,6 +608,165 @@ fn gk_shot_save(
         ));
     }
     None
+}
+
+/// A committed dive handed from the keeper AI to the sim.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DiveTrigger {
+    /// Unit dive direction (lateral, slightly into the pitch).
+    pub dir: Vec2,
+    /// `DIVE_KIND_*`.
+    pub kind: u8,
+    /// Ticks of launch skipped (compression, `<= DIVE_LAUNCH_COMPRESS_MAX_TICKS[kind]`).
+    pub start_offset: u8,
+    /// Warped lateral speed so the glove meets the intercept at the contact tick.
+    pub burst_mm_s: u16,
+    /// Take-off vertical speed the intercept height asks for (0: the kind's own flight).
+    pub takeoff_vz_mm_s: u16,
+}
+
+/// Outcome of the backward dive scheduler.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DivePlan {
+    /// Launch now; hand contact lands within `DIVE_CONTACT_TOLERANCE_TICKS` of arrival.
+    Commit {
+        kind: u8,
+        start_offset: u8,
+        burst_mm_s: u16,
+    },
+    /// The ball arrives later than the slowest fitting kind's contact tick: hold and re-plan.
+    Wait,
+    /// No kind can reach the intercept in time: take a non-dive behaviour.
+    NoDive,
+}
+
+/// Geometric dive class of the intercept (report "Dive lifecycle constants for Agent P"): height
+/// band low `< 0.6 m`, mid `0.6-1.5 m`, high `> 1.5 m`; lateral offset collapse `<= 1.0 m`, mid
+/// `1.0-2.0 m`, full extension `> 2.0 m`; the larger class wins.
+pub fn select_dive_kind(lateral_gap_mm: i64, ball_z_mm: i64) -> u8 {
+    use crate::state::{DIVE_KIND_FULL, DIVE_KIND_LOW, DIVE_KIND_MID};
+    let gap = lateral_gap_mm.abs();
+    let by_height = if ball_z_mm > DIVE_HIGH_MIN_Z_MM {
+        DIVE_KIND_FULL
+    } else if ball_z_mm >= DIVE_MID_MIN_Z_MM {
+        DIVE_KIND_MID
+    } else {
+        DIVE_KIND_LOW
+    };
+    let by_reach = if gap > DIVE_FULL_MIN_GAP_MM {
+        DIVE_KIND_FULL
+    } else if gap > DIVE_LOW_MAX_GAP_MM {
+        DIVE_KIND_MID
+    } else {
+        DIVE_KIND_LOW
+    };
+    by_height.max(by_reach)
+}
+
+/// Distance (mm) in front of the keeper's centre at which the hands meet a shot.
+pub const DIVE_HAND_LEAD_MM: i64 = 700;
+/// Minimum shot reaction hold (ticks) before any save movement on a late reaction.
+pub const DIVE_REACTION_FLOOR_TICKS: i64 = 10;
+/// Height band edges (mm) for [`select_dive_kind`].
+pub const DIVE_MID_MIN_Z_MM: i64 = 600;
+pub const DIVE_HIGH_MIN_Z_MM: i64 = 1_500;
+/// Lateral offset edges (mm) for [`select_dive_kind`].
+pub const DIVE_LOW_MAX_GAP_MM: i64 = 1_000;
+pub const DIVE_FULL_MIN_GAP_MM: i64 = 2_000;
+/// A ball arriving within this many ticks (after the reaction hold) gets the reflex parry.
+pub const DIVE_REFLEX_MAX_ARRIVAL_TICKS: u32 = 20;
+/// Lateral glove offset (mm) from the body centre at full stretch: the warp moves the body so the
+/// glove (not the body) meets the intercept.
+pub const DIVE_GLOVE_LATERAL_MM: i64 = 1_000;
+/// Reflex parry launch compression (ticks) for a late reaction: up to its whole push-off
+/// (`DIVE_LAUNCH_END_TICKS[4]`), so a ball arriving 1-13 ticks after the reaction hold still gets
+/// a hands-only parry (keepers start moving 50-350 ms before contact; PES 2017 "instant reaction
+/// to shot to the side they are not expecting"). Other kinds keep the ~15 % bound.
+pub const DIVE_REFLEX_LATE_COMPRESS_MAX_TICKS: u8 = 12;
+/// Glove capsule radius (mm) at zero goalkeeping, as in `resolve_ball_contacts` (+2 mm per point).
+pub const DIVE_GLOVE_RADIUS_BASE_MM: i64 = 440;
+/// Minimum warped lateral speed (mm/s): even a collapse onto the ball moves the body into the fall.
+pub const DIVE_MIN_BURST_MM_S: i64 = 600;
+
+/// Take-off vertical speed (mm/s) a high intercept asks for (the pre-round-5 mapping: 2.15 m/s
+/// at 0.88 m rising 1.2 mm/s per mm to 4 m/s); 0 below 0.88 m (the kind's own flight).
+pub fn dive_height_vz_mm_s(ball_z_mm: i64) -> u16 {
+    if ball_z_mm > 880 {
+        let z_excess = (ball_z_mm - 880).clamp(0, 1_600);
+        (2_150 + (z_excess * 12) / 10).clamp(2_150, 4_000) as u16
+    } else {
+        0
+    }
+}
+
+/// Legacy peak take-off burst (mm/s) for a keeper's `goalkeeping`, the warp's upper bound.
+pub fn dive_max_burst_mm_s(goalkeeping: i64) -> i64 {
+    3_550 + goalkeeping * 8 + 600
+}
+
+/// Backward dive scheduling from the arrival tick (`arrival_ticks` = ticks until the ball reaches
+/// the keeper's plane, counted from now, after the reaction hold): launch so that
+/// `contact_tick(kind) - start_offset` equals the arrival within the contact tolerance, choosing
+/// the slowest kind (at most the geometric class) that still fits; the reflex parry for a ball
+/// arriving within [`DIVE_REFLEX_MAX_ARRIVAL_TICKS`]; [`DivePlan::NoDive`] when nothing fits or
+/// the glove cannot reach the intercept in the time left.
+pub fn schedule_dive(lateral_gap_mm: i64, ball_z_mm: i64, arrival_ticks: u32, goalkeeping: i64) -> DivePlan {
+    use crate::state::{
+        DIVE_CONTACT_TICKS, DIVE_CONTACT_TOLERANCE_TICKS, DIVE_KIND_FULL, DIVE_KIND_LOW,
+        DIVE_KIND_MID, DIVE_KIND_REFLEX, DIVE_LAUNCH_COMPRESS_MAX_TICKS,
+    };
+    let ta = arrival_ticks as i64;
+    let tol = i64::from(DIVE_CONTACT_TOLERANCE_TICKS);
+    let geometric = select_dive_kind(lateral_gap_mm, ball_z_mm);
+    let candidates: &[u8] = if arrival_ticks <= DIVE_REFLEX_MAX_ARRIVAL_TICKS {
+        &[DIVE_KIND_REFLEX]
+    } else {
+        match geometric {
+            DIVE_KIND_FULL => &[DIVE_KIND_FULL, DIVE_KIND_MID, DIVE_KIND_LOW],
+            DIVE_KIND_MID => &[DIVE_KIND_MID, DIVE_KIND_LOW],
+            _ => &[DIVE_KIND_LOW],
+        }
+    };
+    let travel_mm = (lateral_gap_mm.abs() - DIVE_GLOVE_LATERAL_MM).max(0);
+    let max_burst = dive_max_burst_mm_s(goalkeeping);
+    for &kind in candidates {
+        let contact = i64::from(DIVE_CONTACT_TICKS[kind as usize]);
+        let compress = if kind == DIVE_KIND_REFLEX {
+            // Late reaction: the reflex parry may start anywhere in its push-off (hands only).
+            i64::from(DIVE_REFLEX_LATE_COMPRESS_MAX_TICKS)
+        } else {
+            i64::from(DIVE_LAUNCH_COMPRESS_MAX_TICKS[kind as usize])
+        };
+        if ta > contact + tol {
+            // Too early for the slowest fitting kind: wait for its deadline.
+            return DivePlan::Wait;
+        }
+        if ta < contact - compress - tol {
+            continue;
+        }
+        let start_offset = (contact - ta).clamp(0, compress);
+        // The body already moves on the launch tick: contact - offset + 1 ticks of travel.
+        let to_contact = (contact - start_offset + 1).max(1);
+        let need = (travel_mm * 60) / to_contact;
+        // Out of reach only if even the edge of the glove capsule (radius 440 + 2 mm per
+        // goalkeeping point, as in the contact check) cannot get there at full burst.
+        let edge_travel = (travel_mm - (DIVE_GLOVE_RADIUS_BASE_MM + 2 * goalkeeping)).max(0);
+        if (edge_travel * 60) / to_contact > max_burst {
+            return DivePlan::NoDive;
+        }
+        return DivePlan::Commit {
+            kind,
+            start_offset: start_offset as u8,
+            burst_mm_s: need.clamp(DIVE_MIN_BURST_MM_S, max_burst) as u16,
+        };
+    }
+    // Between the slowest fast kind's window and the reflex band: the reflex window opens soon.
+    let reflex_contact = i64::from(DIVE_CONTACT_TICKS[DIVE_KIND_REFLEX as usize]);
+    if ta > reflex_contact + tol {
+        DivePlan::Wait
+    } else {
+        DivePlan::NoDive
+    }
 }
 
 /// Scenario 1 (Set / ready): angle-bisector arc whose depth grows with ball distance and `positioning`.
