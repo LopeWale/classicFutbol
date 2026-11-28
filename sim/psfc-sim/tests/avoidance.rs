@@ -92,11 +92,15 @@ fn run_match(snap: &FixtureSnapshot, m: &mut ContactMetrics) {
                 // such pairs are judged against their own radius.
                 let stride = st.players[0].len().max(st.players[1].len());
                 let fid = |i: usize| flat[i].team.index() * stride + flat[i].index;
+                let jostle_ticks = flat[a].jostle_ticks.max(flat[b].jostle_ticks);
                 let jostling = flat[a].jostle_partner as usize == fid(b) + 1
                     && flat[b].jostle_partner as usize == fid(a) + 1
-                    && flat[a].jostle_ticks < psfc_sim::avoidance::JOSTLE_MAX_TICKS;
+                    && jostle_ticks
+                        < psfc_sim::avoidance::JOSTLE_MAX_TICKS
+                            + psfc_sim::avoidance::JOSTLE_COOLDOWN_TICKS;
                 let body_sum = if jostling {
-                    2.0 * psfc_sim::avoidance::JOSTLE_RADIUS_MM as f64 / 1000.0 - 0.02
+                    // 0.58 m while open, ramping back to the shell sum over the cooldown.
+                    psfc_sim::avoidance::jostle_pair_dist_mm(jostle_ticks) as f64 / 1000.0 - 0.02
                 } else {
                     BODY_SUM_M
                 };

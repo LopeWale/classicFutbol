@@ -35,10 +35,9 @@ const GOAL_SHOT_LOOKBACK_TICKS: u32 = 10 * TICKS_PER_SECOND;
 // Movement-coordination metrics (round 3, see docs/04 / the research report "What to measure").
 /// Centre-to-centre distance below which two players overlap (the sim's `min_sep`, 2 x body radius 0.4 m).
 const OVERLAP_DIST_M: f64 = 0.8;
-/// Round 5: rest distance of an open side-by-side jostle (2 x `avoidance::JOSTLE_RADIUS_MM`). A pair
-/// whose `PlayerState::jostle_partner` fields point at each other (and `jostle_ticks` is still open)
-/// is judged against this instead of `OVERLAP_DIST_M`, so legal shoulder contact is not an overlap.
-const JOSTLE_DIST_M: f64 = 0.58;
+// Round 5: a pair whose `PlayerState::jostle_partner` fields point at each other is judged against
+// its jostle distance (`avoidance::jostle_pair_dist_mm`: 0.58 m while open, ramping back to 0.8 m
+// over the cooldown) instead of `OVERLAP_DIST_M`, so legal shoulder contact is not an overlap.
 /// An overlap episode longer than this many consecutive open-play ticks is a "stuck pair".
 const STUCK_TICKS: u32 = 10;
 /// Overlap depth above which a contact counts as real penetration rather than resting contact
@@ -1382,11 +1381,12 @@ pub fn analyze_seed(cfg: &AnalyzeConfig, seed: u64) -> Result<SeedReport, String
             let carrier_flat = carrier.map(|(cs, ci)| cs.index() * per_side + ci);
             // Round 5: open jostle partner as a flat index (`side * per_side + slot`, the sim's
             // frame id, since per_side == the avoidance frame stride).
-            let jostle_of = |k: usize| -> Option<usize> {
+            let jostle_of = |k: usize| -> Option<(usize, u8)> {
                 let p = st.players[k / per_side].get(k % per_side)?;
-                (p.jostle_partner > 0
-                    && p.jostle_ticks < psfc_sim::avoidance::JOSTLE_MAX_TICKS)
-                    .then(|| usize::from(p.jostle_partner) - 1)
+                let open = psfc_sim::avoidance::JOSTLE_MAX_TICKS
+                    + psfc_sim::avoidance::JOSTLE_COOLDOWN_TICKS;
+                (p.jostle_partner > 0 && p.jostle_ticks < open)
+                    .then(|| (usize::from(p.jostle_partner) - 1, p.jostle_ticks))
             };
             let mut tick_hit = [false; 4];
             let mut tick_deep = [false; 4];
@@ -1402,9 +1402,16 @@ pub fn analyze_seed(cfg: &AnalyzeConfig, seed: u64) -> Result<SeedReport, String
                     let d = pair.map_or(f64::INFINITY, |(x, y)| {
                         ((x.0 - y.0).powi(2) + (x.1 - y.1).powi(2)).sqrt()
                     });
-                    let jostle = jostle_of(a) == Some(b) && jostle_of(b) == Some(a);
-                    let rest_m = if jostle { JOSTLE_DIST_M } else { OVERLAP_DIST_M };
-                    depth.jostle_pair_ticks += u64::from(jostle && d < OVERLAP_DIST_M);
+                    let jostle = match (jostle_of(a), jostle_of(b)) {
+                        (Some((pa_, ta)), Some((pb_, tb))) if pa_ == b && pb_ == a => {
+                            Some(ta.max(tb))
+                        }
+                        _ => None,
+                    };
+                    let rest_m = jostle.map_or(OVERLAP_DIST_M, |t| {
+                        psfc_sim::avoidance::jostle_pair_dist_mm(t) as f64 / 1000.0
+                    });
+                    depth.jostle_pair_ticks += u64::from(jostle.is_some() && d < OVERLAP_DIST_M);
                     if d < rest_m {
                         let depth_m = rest_m - d;
                         let with_carrier = carrier_flat.is_some_and(|c| c == a || c == b);
@@ -2618,7 +2625,7 @@ pub fn metric_definitions() -> BTreeMap<String, String> {
         ("gk.dive.reset_by_kickoff_pct", "% of dives whose Diving state ended on a tick right after a GoalScored tick (the next phase's kickoff arrangement reset the action to Normal): the keeper never got up on his own during the celebration. Expected to drop to 0 once dives keep running during GoalScored."),
         ("collisions.depth.mean_cm / max_cm", "Round 5. Conditional means in gk.dive.* and collisions.depth.* (*_mean_*) are omitted from a match with no samples, so seed means average over the matches that have them. Match-level (identical in both side maps). Penetration depth = 0.8 m - centre distance, in cm, over every overlapping on-pitch pair (both teams, GKs included) on every open-play tick (the same pair-ticks as collision.any.depth_*): mean and match maximum."),
         ("collisions.depth.ticks_gt5cm_per_10min / ticks_gt10cm_per_10min", "Open-play ticks with at least one pair deeper than 5 cm / 10 cm, per 10 open-play minutes."),
-        ("collisions.depth.jostle_pair_ticks_per_10min", "Round 5. Pair-ticks of an open mutual jostle (PlayerState::jostle_partner pointing at each other, jostle_ticks < 60) whose centres are closer than 0.8 m. Such a pair rests at 0.58 m by design (2 x JOSTLE_RADIUS_MM), so every collision.* and collisions.depth.* measure judges it against 0.58 m instead of 0.8 m; this key shows how much legal shoulder contact was excluded that way."),
+        ("collisions.depth.jostle_pair_ticks_per_10min", "Round 5. Pair-ticks of a mutual jostle (PlayerState::jostle_partner pointing at each other, jostle_ticks < 90: 60 open + 30 cooldown) whose centres are closer than 0.8 m. Such a pair rests at 0.58 m by design (2 x JOSTLE_RADIUS_MM) and ramps back to 0.8 m over the cooldown (avoidance::jostle_pair_dist_mm), so every collision.* and collisions.depth.* measure judges it against that distance instead of 0.8 m; this key shows how much legal shoulder contact was excluded that way."),
         ("collisions.depth.carrier_ticks_gt5cm_per_10min / carrier_ticks_gt10cm_per_10min", "Same, counting only pairs one of whose bodies is the ball carrier (MatchState.ball.owner on that tick; no carrier while the ball is loose or in flight)."),
         ("collisions.depth.running_ticks_gt5cm_per_10min / running_ticks_gt10cm_per_10min", "Same as ticks_gt5cm / ticks_gt10cm, counting only pairs whose overlap episode began in running play (not on the first open-play tick after a stoppage; see restart_onset_episodes_per_10min): interpenetration produced by movement rather than by the restart arrangement."),
         ("collisions.depth.carrier_episode_mean_ticks", "Mean length in ticks of overlap episodes (a pair's maximal run of consecutive open-play ticks below 0.8 m, as collision.<class>.events_per_min) in which one body of the pair was the ball carrier on at least one tick."),

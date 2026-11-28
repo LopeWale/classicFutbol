@@ -2631,6 +2631,11 @@ impl MatchSimulation {
         let half_len = self.state.format.half_length();
         let half_wid = self.state.format.half_width();
         for p in self.state.players.iter_mut().flatten() {
+            // The contact solver does not run in a dead-ball phase, so last tick's contact word
+            // and jostle lock would go stale while the bodies drift apart: clear them.
+            p.contact = crate::state::ContactInfo::default();
+            p.jostle_partner = 0;
+            p.jostle_ticks = 0;
             p.jump_recover_ticks = p.jump_recover_ticks.saturating_sub(1);
             if p.z > Fp::ZERO || p.vz != Fp::ZERO {
                 p.z += p.vz.mul(dt);
@@ -7088,6 +7093,7 @@ impl MatchSimulation {
                         && matches!(p.action, PlayerActionState::Normal),
                     stamina_permille: p.stamina_permille,
                     jostle_with: frame.jostle.get(s * stride + i).copied().flatten(),
+                    jostle_ticks: p.jostle_ticks,
                 });
             }
         }

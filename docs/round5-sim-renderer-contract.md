@@ -108,7 +108,8 @@ turn instead of the current distance-only `jostleWeight`.
 - `yielded_this_tick`: the separation solver (shell or core) moved this body by more than 1 mm this tick
   (also set when not in contact, e.g. the tick a pair separates).
 - Distances the renderer can expect: an open side-by-side jostle settles centres at about 0.58 m
-  (`JOSTLE_RADIUS_MM = 290`); all other contacts at about 0.80 m (shell); torso centres never below 0.49 m
+  (`JOSTLE_RADIUS_MM = 290`) and ramps back to 0.80 m over the 30-tick cooldown when it times out
+  (`avoidance::jostle_pair_dist_mm`); all other contacts at about 0.80 m (shell); torso centres never below 0.49 m
   (hard core `CORE_RADIUS_MM = 250`, 1 cm slop). Attach the contact pose below about 0.60 m, ease in from 0.8 m.
 - The contact fields are sim state (the outcome ladder reads last tick's `in_contact`): serialized with
   `serde(default)`, hashed only when non-default.

@@ -181,10 +181,15 @@ fn run_measure(eleven: bool, d: CpuDifficulty, autopilot: bool, seed: u64, m: &m
                 let k = a * n + b;
                 let dd = f((pos[a] - pos[b]).len());
                 let opp = flat[a].team != flat[b].team;
+                let jostle_ticks = flat[a].jostle_ticks.max(flat[b].jostle_ticks);
                 let jostling = flat[a].jostle_partner as usize == fid(b) + 1
                     && flat[b].jostle_partner as usize == fid(a) + 1
-                    && flat[a].jostle_ticks < avoidance::JOSTLE_MAX_TICKS;
-                let r = if jostling { 0.58 } else { 0.81 };
+                    && jostle_ticks < avoidance::JOSTLE_MAX_TICKS + avoidance::JOSTLE_COOLDOWN_TICKS;
+                let r = if jostling {
+                    avoidance::jostle_pair_dist_mm(jostle_ticks) as f64 / 1000.0
+                } else {
+                    0.81
+                };
                 if opp {
                     m.min_opp_dist = m.min_opp_dist.min(dd);
                 }

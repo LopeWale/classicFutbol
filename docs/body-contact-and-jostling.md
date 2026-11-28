@@ -82,6 +82,15 @@ the pair's shell radius is `JOSTLE_RADIUS_MM = 290` (centres settle 0.56-0.62 m)
 `JOSTLE_FRICTION_MILLI = 400` toward the partner's sliding velocity so they run locked. An open jostle
 is never a from-behind foul candidate. Head-on, crossing, from-behind and teammate contacts keep 0.81 m.
 
+Release (merge fix): when the jostle times out the pair distance does not snap back to the shell. Over
+the 30-tick cooldown `avoidance::jostle_pair_dist_mm(ticks)` ramps it linearly from 0.58 m to 0.81 m,
+so the lock lets go over half a second (about 0.46 m/s of separation) instead of the shell popping the
+bodies 23 cm apart in three ticks. The solver, the analytics (`collision.*`, `collisions.depth.*`) and
+the tests judge a mutual jostle pair against that ramped distance. In a dead-ball phase (goal
+celebration, half time) the contact solver does not run, so `step_dead_ball_bodies` clears every
+player's contact word and jostle lock rather than letting last tick's values go stale while the bodies
+drift apart.
+
 ### Outcome ladder
 
 Evaluated per body against an opponent on a **torso impact**: a tick on which the hard core (0.50 m)
@@ -139,8 +148,9 @@ hashed — only when any of them is non-default, so contact-free states hash exa
   `push_pull_slow_ticks`, which already loosens the dribble); a fall releases the ball.
 - The report's mass-weighted sharing of the closing-velocity removal inside `contact_constrain`
   (per-agent, frame based) is not done; the hard core does the mass-weighted removal instead.
-- A pair of an open jostle can come closer than 0.81 m, which `avoidance.rs` contact metrics count
-  as overlap; the round-3 tests still pass (see below).
+- A pair of an open jostle can come closer than 0.81 m; `avoidance.rs` and `psfc-replay` contact
+  metrics judge such a pair against its jostle distance (see "Release" above), and
+  `collisions.depth.jostle_pair_ticks_per_10min` reports how many pair-ticks that excluded.
 
 ## Measurements
 

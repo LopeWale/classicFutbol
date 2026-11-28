@@ -226,7 +226,8 @@ pub fn build_frame(state: &MatchState) -> Frame {
     let mut jostle = vec![None; stride * 2];
     for (s, team) in state.players.iter().enumerate() {
         for (i, p) in team.iter().enumerate() {
-            if p.jostle_partner > 0 && p.jostle_ticks < JOSTLE_MAX_TICKS {
+            // Open jostle, or its cooldown while the pair radius ramps back to the shell.
+            if p.jostle_partner > 0 && p.jostle_ticks < JOSTLE_MAX_TICKS + JOSTLE_COOLDOWN_TICKS {
                 let o = p.jostle_partner as usize - 1;
                 if o < stride * 2 {
                     jostle[s * stride + i] = Some(o);
@@ -981,6 +982,20 @@ pub const JOSTLE_COOLDOWN_TICKS: u8 = 30;
 /// Shell radius of an open jostle pair: shoulders meet, centres settle at `0.58 m` (report
 /// 0.28-0.30 m from ANSUR II bideltoid breadth 50.9 cm).
 pub const JOSTLE_RADIUS_MM: i64 = 290;
+
+/// Centre distance (mm) a jostle pair is held at after `ticks` ticks together: `2 x
+/// JOSTLE_RADIUS_MM` while the jostle is open, then a linear ramp back to the shell sum over the
+/// cooldown, so the lock releases over half a second instead of the shell popping the bodies
+/// 23 cm apart in three ticks when the jostle times out.
+pub fn jostle_pair_dist_mm(ticks: u8) -> i64 {
+    let open = 2 * JOSTLE_RADIUS_MM;
+    let shell = 2 * BODY_RADIUS_MM;
+    if ticks < JOSTLE_MAX_TICKS {
+        return open;
+    }
+    let t = i64::from((ticks - JOSTLE_MAX_TICKS).min(JOSTLE_COOLDOWN_TICKS));
+    open + (shell - open) * t / i64::from(JOSTLE_COOLDOWN_TICKS)
+}
 /// Tangential friction of an open jostle in `contact_constrain` (report mu 0.3-0.5).
 pub const JOSTLE_FRICTION_MILLI: i64 = 400;
 /// Balance budget (PES 2017 Balance = "how many consecutive pushes", FIFA "stay on his feet after
@@ -1029,8 +1044,11 @@ pub struct Body {
     pub can_stumble: bool,
     /// Stamina `0..=1000` (fatigue factor of the effective mass, FC 25 shielding vs fatigue).
     pub stamina_permille: i32,
-    /// Body index of the open jostle partner (the pair's shell radius is `JOSTLE_RADIUS_MM`).
+    /// Body index of the open jostle partner (the pair's shell radius is `JOSTLE_RADIUS_MM`,
+    /// ramping back to `BODY_RADIUS_MM` over the cooldown: see [`jostle_pair_dist_mm`]).
     pub jostle_with: Option<usize>,
+    /// `PlayerState::jostle_ticks` of this body (open `< JOSTLE_MAX_TICKS`, then cooldown).
+    pub jostle_ticks: u8,
 }
 
 impl Default for Body {
@@ -1050,6 +1068,7 @@ impl Default for Body {
             can_stumble: false,
             stamina_permille: 1_000,
             jostle_with: None,
+            jostle_ticks: 0,
         }
     }
 }
@@ -1187,7 +1206,7 @@ pub fn resolve_contacts(bodies: &mut [Body]) -> ContactResult {
             }
             let dist = (bodies[b].pos - bodies[a].pos).len();
             let r_pair = if bodies[a].jostle_with == Some(b) && bodies[b].jostle_with == Some(a) {
-                Fp::from_milli(2 * JOSTLE_RADIUS_MM)
+                Fp::from_milli(jostle_pair_dist_mm(bodies[a].jostle_ticks.max(bodies[b].jostle_ticks)))
             } else {
                 r
             };
@@ -1226,7 +1245,6 @@ pub fn resolve_contacts(bodies: &mut [Body]) -> ContactResult {
 fn shell_pass(bodies: &mut [Body]) {
     let n = bodies.len();
     let r_shell = Fp::from_milli(2 * BODY_RADIUS_MM);
-    let r_jostle = Fp::from_milli(2 * JOSTLE_RADIUS_MM);
     let slop = Fp::from_milli(PUSH_SLOP_MM);
     let relax = Fp::from_milli(PUSH_RELAX_MILLI);
     let cap = Fp::from_milli(PUSH_CAP_MM);
@@ -1248,7 +1266,7 @@ fn shell_pass(bodies: &mut [Body]) {
                 let d = bodies[b].pos - bodies[a].pos;
                 let dist = d.len();
                 let r = if bodies[a].jostle_with == Some(b) && bodies[b].jostle_with == Some(a) {
-                    r_jostle
+                    Fp::from_milli(jostle_pair_dist_mm(bodies[a].jostle_ticks.max(bodies[b].jostle_ticks)))
                 } else {
                     r_shell
                 };

@@ -26,11 +26,17 @@ const ALWAYS: [&str; 17] = [
     "collisions.depth.restart_onset_episodes_per_10min",
 ];
 
-/// Conditional means (omitted from a match without samples); this fixture has samples for all.
-const MEANS: [&str; 8] = [
+/// Conditional means (omitted from a match without samples); a 10-minute hard match always dives.
+const MEANS: [&str; 3] = [
     "gk.dive.duration_mean_ticks",
     "gk.dive.down_mean_ticks",
     "gk.dive.to_normal_mean_ticks",
+];
+
+/// Conditional means that need an overlap episode of the given kind. Since the round-5 contact
+/// solver a short match can have no deep (> 5 cm) or carrier episode at all, so these are only
+/// checked for finiteness when present.
+const OPTIONAL_MEANS: [&str; 5] = [
     "collisions.depth.mean_cm",
     "collisions.depth.carrier_episode_mean_ticks",
     "collisions.depth.onset_closing_speed_mean_mps",
@@ -78,6 +84,11 @@ fn round5_metrics_are_present_and_finite() {
             let x = get(k);
             assert!(x.is_finite() && x >= -1e9, "{k} = {x}");
         }
+        for k in OPTIONAL_MEANS {
+            if let Some(x) = map[k].as_f64() {
+                assert!(x.is_finite() && x >= -1e9, "{k} = {x}");
+            }
+        }
         for k in ALWAYS.iter().filter(|k| !k.contains("speed")) {
             assert!(get(k) >= 0.0, "{k} must be non-negative");
         }
@@ -107,11 +118,18 @@ fn round5_metrics_are_present_and_finite() {
                 <= get("collisions.depth.ticks_gt5cm_per_10min")
         );
         assert!(get("collisions.depth.max_cm") <= 80.0);
-        assert!(get("collisions.depth.mean_cm") <= get("collisions.depth.max_cm"));
+        if let Some(mean_cm) = map["collisions.depth.mean_cm"].as_f64() {
+            assert!(mean_cm <= get("collisions.depth.max_cm"));
+        }
     }
-    // Depth in cm agrees with the round-3 collision.any depth in metres.
+    // Depth in cm agrees with the round-3 collision.any depth in metres (both conditional on an
+    // overlapping pair-tick; absent together when the match has none).
     let home = &seed["home"];
-    let cm = home["collisions.depth.mean_cm"].as_f64().unwrap_or(f64::NAN);
-    let m = home["collision.any.depth_mean_m"].as_f64().unwrap_or(f64::NAN);
-    assert!((cm - 100.0 * m).abs() < 1e-6, "{cm} cm vs {m} m");
+    let cm = home["collisions.depth.mean_cm"].as_f64();
+    let m = home["collision.any.depth_mean_m"].as_f64();
+    match (cm, m) {
+        (Some(cm), Some(m)) => assert!((cm - 100.0 * m).abs() < 1e-6, "{cm} cm vs {m} m"),
+        (None, None) => {}
+        other => panic!("depth means present inconsistently: {other:?}"),
+    }
 }
