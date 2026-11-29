@@ -93,7 +93,8 @@ stale and point at bodies that have walked away.
 
 ### Outcome ladder
 
-Evaluated per body against an opponent on a **torso impact**: a tick on which the hard core (0.50 m)
+(This is the CPU ladder; the human-controlled player's tiers are in "Human-controlled player: the
+steering-authority rule" below.) Evaluated per body against an opponent on a **torso impact**: a tick on which the hard core (0.50 m)
 was reached, or a new contact (`in_contact` rising edge) once the Balance budget is empty. Only for
 players in `Normal` in open play, never keepers, and only for the loser (the body whose inverse-mass
 share is >= 0.5). `closing` = max(start-of-tick velocity closing, centre approach rate);
@@ -144,8 +145,9 @@ hashed — only when any of them is non-default, so contact-free states hash exa
 
 ## Not done / deviations
 
-- The report's "bad touch" for a stumbling carrier is not modelled (the carrier is slowed via
-  `push_pull_slow_ticks`, which already loosens the dribble); a fall releases the ball.
+- The report's "bad touch" for a stumbling carrier is modelled since the steering-authority round:
+  a stumbling carrier (CPU or human) keeps the ball but it is pushed 0.3-0.6 m off his line (see
+  "Outcome ladder for the human" below); a CPU fall still releases the ball.
 - The report's mass-weighted sharing of the closing-velocity removal inside `contact_constrain`
   (per-agent, frame based) is not done; the hard core does the mass-weighted removal instead.
 - A pair of an open jostle can come closer than 0.81 m; `avoidance.rs` and `psfc-replay` contact
@@ -234,3 +236,132 @@ excluded). Bounds moved: `tests/avoidance.rs` judges jostle pairs against 0.58 m
 `push_out_is_position_only_capped_and_spares_class0` checks class-0 exemption in the shell and
 sharing in the core; `tests/exclusivity.rs` 11v11 nearest-teammate < 4 m bound 6 % -> 6.5 % (5.9 % ->
 6.2 %).
+
+## Human-controlled player: the steering-authority rule
+
+Source: `reports/FIFA keeper recovery contact and flow.md`, "Contact bends facing and speed; the
+stick keeps the heading", "Responsiveness is immediate input…", "Where the round-5 numbers were
+misapplied" and recommendations 13-17 and 25. Tags as in the report: **[FIFA: demonstrated]** an EA
+or Konami statement, manual or patch note; **[Inferred]** reconstructed from such statements;
+**[Estimate]** a number chosen because no franchise publishes one.
+
+History. Round 5 applied the full contest to the controlled player (jostle lock, mass-shared carrier
+displacement, contact stumbles), which read on the stick as FIFA 11's "stuck in a little animation
+cycle". The first fix (PR #28) exempted him outright: no jostle, pinned while carrying, never
+stumbled. That is FIFA 10/11's exempt carrier. FIFA 12-17 carriers are displaced, slowed and lose
+touches; what they never lose is the heading. This section replaces the exemption.
+
+### The rule
+
+Contact may move the human's **position** through the shared push-out, scale his **speed** and
+force a **touch**. It may never add a velocity component that turns him past a bound, hold him to a
+partner, apply jostle friction to his commanded velocity, or reverse him. **[FIFA: demonstrated]**
+FIFA 12 "the player can keep moving with the ball when he is not charged too hard", FIFA 13 "lock
+the facing angle … move in any direction while facing any direction", FIFA 17 "you can dribble in
+any direction you want" in shield battles.
+
+- **Same body as everyone else** (rec 16, **[FIFA: demonstrated]** no physicality slider or
+  difficulty column, **[Inferred]** for FIFA 10-14). The human carrier is no longer pinned: shell
+  and hard core share his displacement by effective mass (Strength, kinetic shielding, fatigue)
+  like any carrier. `can_stumble` no longer excludes him. The shielding mass bonus (+8-16 kg) now
+  goes only to the body doing the shielding (the carrier on protect, or the side's controlled
+  player on jockey), on CPU and human sides alike; before, every teammate of a side whose button
+  was held got it.
+- **Velocity projection** (rec 13, **[Estimate]**, the same bounds as `human_adjust`'s avoidance).
+  `step_all_players` records the human's velocity after the motion limits and before any contact
+  stage (`PlayerState::contact_cmd`, transient, never serialized or hashed) and passes both
+  `contact_constrain`'s output and, in `resolve_player_separation`, the hard-core response
+  (closing removal + friction) through `avoidance::human_contact_project(cmd, v, stumbling)`:
+  forward component kept in **[90 %, 100 %]** of the command speed (**[70 %, 100 %]** during a
+  contact stumble, `HUMAN_STUMBLE_MIN_FORWARD_MILLI`), lateral **<= 30 %** of it, so the heading
+  changes by at most atan(0.3/0.9) = 18.4 deg (23.2 deg in a stumble) on a contact tick and never
+  reverses. A standing command (< 1 mm/s) accepts no contact velocity: the push-out moves his
+  position only. CPU bodies keep the unprojected response.
+- **No jostle lock** (rec 15, **[FIFA: demonstrated]** FIFA 11-12 "stall moments" removed). A
+  jostle never opens on a pair that includes the human, so `JOSTLE_MAX_TICKS`, the 0.58 m radius
+  and `JOSTLE_FRICTION_MILLI` never touch his velocity; the contact word still reports the
+  contact, so the renderer can show the shoulder pose. CPU-versus-CPU pairs keep the jostle.
+- **Protect and jockey in contact** (rec 15, **[FIFA: demonstrated]** facing lock FIFA 13, brake
+  FIFA 14; **[Estimate]** multiplier). While the human holds protect with the ball, or jockey
+  without it, and an opponent is within 0.82 m (`avoidance::opponent_in_contact`, start-of-tick
+  frame), his top-speed multiplier is capped at `SHIELD_CONTACT_BRAKE_MILLI = 600` (protect was
+  0.74-0.86, jockey 0.76-1.01): a brake, not a stop. With the ball his facing target is locked away
+  from the nearest opponent at any stick deflection (before: only with the stick under 0.42);
+  turn-rate limits still apply.
+- **Input is never delayed** (rec 17). Nothing in the contact path queues or holds the stick: a
+  contact stumble leaves the action `Normal`, the command is read on the same tick, and the human
+  stays unfiltered by the steering filter as before.
+
+### Outcome ladder for the human
+
+Same contest inputs as the CPU ladder above (torso impact, the loser's absorbed closing speed
+against `T1 = 2.0 m/s + 20 x resist`, resist from Strength head-on and Balance glancing, the
+Balance budget for repeated contact). What differs is what each tier does to him (rec 14,
+**[FIFA: demonstrated]** qualitatively "recover from light challenges more easily", "stumbling
+dribble touches", falls by weight and speed; **[Estimate]** every number):
+
+| tier | condition | human result |
+|---|---|---|
+| light | closing < 1 m/s, the loser's share < 0.5, or no torso impact | nothing beyond the bounded constraint above |
+| stumble | absorbed >= T1, or Balance budget empty at a new contact | `contact_stumble_ticks` = (24 + 24 x severity) x (1.5 - Agility/100), clamped **18-60 ticks** (0.3-1.0 s); top speed x **0.8 -> 0.6** by severity for the whole stumble (`contact_stumble_speed_milli`) and the velocity scaled once by the same factor; action stays `Normal`, the stick steers throughout; a carrier keeps the ball and takes a **forced touch**: the ball is pushed **0.3 -> 0.6 m** off his line (perpendicular to travel, away from the opponent; the dribble's 0.6 m reach limit still applies) and the next stride touch waits 10 ticks |
+| fall | contact alone never floors the human | the CPU fall band (absorbed >= T1 + 2 m/s) is a severity-1 stumble for him; falls come from tackles (`Stumbled` 22 ticks, ball lost) and fouls only |
+
+Severity = position of the absorbed speed between T1 and T1 + 2 m/s (0 for a budget-empty
+stumble). Balance (the sim's `agility` proxy, `(acceleration + dribbling) / 2`) decides whether
+glancing or repeated contact becomes a stumble through the glancing resist and the budget drain;
+Agility (the same proxy, so the two are not independent in this sim) sets the duration. Both state
+fields are `serde(default)` and hashed only while a stumble runs, so states without one hash as
+before. A CPU carrier that stumbles now takes the same forced touch (the round-5 "bad touch" gap);
+CPU non-carriers keep `Stumbled`.
+
+### Measured (driven-input human matches)
+
+`psfc-replay analyze` reports for the autopilot (human-controlled) sides: `human.contact.ticks_per_10min`,
+`human.contact.heading_dev_mean_deg` / `_p95_deg` (angle between the pre-contact command
+`steer_debug.pre_contact` and the end-of-tick velocity on contact ticks), `human.contact.forward_kept_mean`,
+`human.contact.reversal_ticks`, `human.stumbles_per_10min` (of which `human.contact_stumbles_per_10min`)
+and `human.stumble_mean_ticks`. Before = the PR #28 exemption (instrumented, otherwise identical
+to `docs/match-analytics-round5-fix.json`); after = this rule. Baseline preset, 3 seeds x 10 min,
+human side mean.
+
+| metric | 5v5 autopilot-hard vs hard | 11v11 autopilot-normal vs normal |
+|---|---:|---:|
+| human.contact.ticks_per_10min | 1236 → 1229 | 1172 → 828 |
+| human.contact.heading_dev_mean_deg | 3.89 → 2.69 | 3.86 → 3.61 |
+| human.contact.heading_dev_p95_deg | 20.47 → 18.43 | 17.80 → 18.43 |
+| human.contact.forward_kept_mean | 0.95 → 0.98 | 0.95 → 0.97 |
+| human.contact.reversal_ticks (per match) | 0.33 → 0 | 0 → 0 |
+| human.stumbles_per_10min | 0 → 0.33 | 0 → 0 |
+| human.contact_stumbles_per_10min | – → 0 | – → 0 |
+| human.stumble_mean_ticks (mean of per-seed means) | 0 → 7.33 | 0 → 0 |
+| collisions.depth.max_cm (all bodies) | 8.01 → 2.44 | 1.93 → 1.26 |
+| collisions.depth.ticks_gt5cm_per_10min | 0.33 → 0 | 0 → 0 |
+
+The CPU-only presets move slightly too (the shielding-bonus scoping and the CPU forced touch):
+`collisions.depth.max_cm` 3.58 → 3.57, 2.12 → 1.79, 3.22 → 1.82 and
+`collisions.depth.ticks_gt5cm_per_10min` 0.33 → 0.33, 0 → 0, 0.33 → 0 for 5v5 hard, 5v5 normal
+and 11v11 normal; goals 2 → 1.67, 2.83 → 3.33, 0.50 → 0.67 (3 seeds, within noise). The hard core
+holds everywhere (`collision.correction_vel_p99_mps` 0.00, no overlap deeper than 5 cm in any
+human configuration).
+
+`tests/round5_regressions.rs::human_contact_measure` (ignored; a scripted stick pattern with
+protect held on alternate legs against CPU Hard, seeds 11-13, 10 min each) gives contact ticks 396 / 429 / 360, mean heading change tan 0.118 / 0.117 / 0.095 (6.7 / 6.7 / 5.4 deg), p95 0.333 (18.4 deg, the bound) on every seed, 0 reversals, 0 stumbles.
+
+Reading: the heading change contact causes is bounded, not zero. The p95 sits exactly on the
+18.4 deg bound, so on about one contact tick in twenty the non-penetration constraint or the core
+response would have turned him further and the projection held it at the bound; the mean is
+under 4 deg and nothing reverses. Contact stumbles stay as rare for the human as for CPU bodies
+(open-play running contacts are stopped by the shell before the torsos meet), so in these matches
+the stumble tier is exercised by the regression lab, not by play; the one stumble counted in 5v5
+autopilot is a tackle fall (22 ticks).
+
+Tests (`tests/round5_regressions.rs`): `human_controlled_player_keeps_steering_authority_in_contact`
+(driven match, 9 000 ticks: never a jostle partner, never jostled by a CPU body, a contact stumble
+never leaves `Normal`, on every contact tick the velocity keeps a positive forward component and
+a heading change within the stumble bound); `torso_impact_stumbles_the_human_carrier_without_taking_the_stick`
+(a 6 m/s defender into a 5 m/s human carrier, torsos 0.30 m apart: stumble 18-60 ticks at
+0.6-0.8, still `Normal`, keeps the ball, ball >= 0.25 m off line, carrier displaced, and the stick
+turns him to +y within 8 ticks at reduced speed); `protecting_human_carrier_in_contact_faces_away_and_is_braked`
+(protect with an opponent held 0.7 m alongside: slower than protect alone by > 15 %, not a stop,
+facing within 45 deg of away); `human_body_is_unpinned_and_its_contact_response_is_projected_onto_the_stick`
+(core share strictly between 0 and 1; projection bounds).

@@ -34,5 +34,6 @@ pub use state::{
     BallState, ContactInfo, GkScenario, GoalkeeperBrain, MatchPhase, MatchState, PlayerActionState,
     PlayerState, PossessionContext, RestartKind, DIVE_CONTACT_TICKS, DIVE_GROUND_TICKS,
     DIVE_KIND_FULL, DIVE_KIND_LOW, DIVE_KIND_MID, DIVE_KIND_REFLEX, DIVE_LAUNCH_END_TICKS,
-    DIVE_TOTAL_TICKS, GETUP_TOTAL_TICKS,
+    DIVE_TOTAL_TICKS, GETUP_TOTAL_TICKS, GkRecovery, GK_BRANCH_DEAD_BALL, GK_BRANCH_GATHER,
+    GK_BRANCH_REDIVE, GK_BRANCH_SCRAMBLE, GK_MAX_CHAIN,
 };

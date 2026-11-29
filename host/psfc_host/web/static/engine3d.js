@@ -1150,6 +1150,9 @@ const CONTACT_STRENGTH_MASK = 0x3ff;
 const CONTACT_IN_CONTACT_BIT = 26;
 const CONTACT_OTHER_CARRIER_BIT = 27;
 const CONTACT_YIELDED_BIT = 28;
+// Keeper live-ball branch (contract §3.2): 0 dead-ball, 1 gather, 2 chained re-dive, 3 scramble.
+const CONTACT_GK_BRANCH_SHIFT = 29;
+const GK_BRANCH_GATHER = 1;
 // Renderer-side tuning (not mirrored): ticks of an unchanged Diving/GettingUp counter (while the sim is
 // stepping) before the pose is advanced on its own, so a stalled counter never freezes the keeper mid-air.
 const DIVE_STALE_TICKS = 6;
@@ -5107,7 +5110,11 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
   // while it is stepping (stalled lifecycle), the pose advances on its own toward lying so it never freezes.
   if (simStepped) {
     const inSave = action === SIM_ACTION_DIVING || action === SIM_ACTION_GETTING_UP;
-    if (inSave && action === actor.saveStaleAction && actionTicks === actor.saveStaleTicks) {
+    // A GatherFromGround holds the get-up counter on purpose (lying, arm reaching for the ball):
+    // that is not a stalled lifecycle, so the pose must not advance on its own.
+    const gkGathering =
+      hasContactWord && ((contactWord >>> CONTACT_GK_BRANCH_SHIFT) & 3) === GK_BRANCH_GATHER;
+    if (inSave && !gkGathering && action === actor.saveStaleAction && actionTicks === actor.saveStaleTicks) {
       actor.saveStaleCount = (actor.saveStaleCount || 0) + 1;
     } else {
       actor.saveStaleCount = 0;
@@ -6004,6 +6011,12 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
       topHand.copy(d > 0 ? actor.diveHoldR : actor.diveHoldL);
     } else if (dvPhase === 3) {
       const w = smoothstep(0, 0.35, dvU);
+      if (!isBallCarrier) {
+        // No ball in hand (parry, or a collapse past the ball): the top arm reaches toward the live
+        // ball instead of gathering nothing to the chest, so a loose rebound never looks caught.
+        const rx = _toBallBS.x * 0.55;
+        _auxVecB.set(rx, Math.max(floorY(rx) + 0.06, 0.12), Math.max(0.12, _toBallBS.z * 0.55));
+      }
       bottomHand.copy(d > 0 ? actor.diveHoldL : actor.diveHoldR).lerp(_auxVecA, w);
       topHand.copy(d > 0 ? actor.diveHoldR : actor.diveHoldL).lerp(_auxVecB, w);
     } else {
@@ -6028,7 +6041,7 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
         else usePalmL = true;
       }
     }
-    gkFingerCurl = dvPhase === 3 ? 0.4 : 0.14;
+    gkFingerCurl = dvPhase === 3 && isBallCarrier ? 0.4 : 0.14;
     armSmoothTime = 0.06;
   } else if (useLegacyDive || isGroundedSave) {
     // 3D Ball-Predictive Goalkeeper Dive Hand IK (`IMG_0364.jpeg` Čech & `IMG_0358.webp` Eduardo!)

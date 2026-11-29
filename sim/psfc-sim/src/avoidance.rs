@@ -841,6 +841,85 @@ pub fn contact_constrain(frame: &Frame, id: usize, v: Vec2) -> Vec2 {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Steering authority (the human-controlled player in contact)
+// ---------------------------------------------------------------------------------------------
+//
+// FIFA 12-17: contact displaces and slows the carrier and can force a touch, but the stick keeps
+// the heading (FIFA 12 Precision Dribbling, FIFA 13 facing lock, FIFA 17 "dribble in any direction
+// you want" in shield battles; reports/FIFA keeper recovery contact and flow.md, recs 13-16).
+
+/// During a human contact stumble the contact response may cut the forward component to 70 % of
+/// the stick command (90 % otherwise, [`HUMAN_MIN_FORWARD_MILLI`]) [estimate].
+pub const HUMAN_STUMBLE_MIN_FORWARD_MILLI: i64 = 700;
+/// Human contact stumble duration bounds (ticks; 0.3-1.0 s) [estimate].
+pub const HUMAN_STUMBLE_MIN_TICKS: i64 = 18;
+pub const HUMAN_STUMBLE_MAX_TICKS: i64 = 60;
+/// Human contact stumble base duration at severity 0 and 1 (ticks, before the Agility scale).
+pub const HUMAN_STUMBLE_BASE_TICKS: i64 = 24;
+pub const HUMAN_STUMBLE_SEVERE_TICKS: i64 = 48;
+/// Human contact stumble top-speed scale at severity 0 and 1 (permille) [estimate].
+pub const HUMAN_STUMBLE_SPEED_MAX_MILLI: i64 = 800;
+pub const HUMAN_STUMBLE_SPEED_MIN_MILLI: i64 = 600;
+/// Forced touch of a stumbling carrier: the ball is pushed this far off his line (mm, by
+/// severity), and the next stride touch waits this many ticks [estimate].
+pub const FORCED_TOUCH_MIN_MM: i64 = 300;
+pub const FORCED_TOUCH_MAX_MM: i64 = 600;
+pub const FORCED_TOUCH_CD_TICKS: u8 = 10;
+/// FIFA 14 shield brake: top-speed scale of a human holding protect or jockey while an opponent's
+/// body is in contact (report 0.5-0.7) [estimate].
+pub const SHIELD_CONTACT_BRAKE_MILLI: i64 = 600;
+
+/// Steering-authority projection of a contact-modified velocity `v` for a human-controlled player
+/// whose stick command (velocity before any contact stage) is `cmd`: the component along the
+/// command is kept within `[90 %, 100 %]` of the command speed (`[70 %, 100 %]` while `stumbling`),
+/// the lateral component within 30 % of it, so contact can slow him but never turn him, hold him
+/// to a partner or reverse him. Same bounds as [`human_adjust`]. A standing command (`< 1 mm/s`)
+/// accepts no contact velocity at all: the push-out moves his position, not his velocity.
+pub fn human_contact_project(cmd: Vec2, v: Vec2, stumbling: bool) -> Vec2 {
+    let cmd_sp = cmd.len();
+    if cmd_sp < Fp::from_milli(1) {
+        return Vec2::ZERO;
+    }
+    let u = cmd.normalize_or_zero();
+    let along = v.dot(u);
+    let min_fwd = if stumbling {
+        HUMAN_STUMBLE_MIN_FORWARD_MILLI
+    } else {
+        HUMAN_MIN_FORWARD_MILLI
+    };
+    let fwd = along.clamp(cmd_sp.mul(Fp::from_milli(min_fwd)), cmd_sp);
+    let lat = (v - u.scale(along)).clamp_len(cmd_sp.mul(Fp::from_milli(HUMAN_MAX_LATERAL_MILLI)));
+    u.scale(fwd) + lat
+}
+
+/// Human contact stumble for a severity `sev_milli` (`0` = just over the stumble threshold or an
+/// empty Balance budget, `1000` = the fall band) and the player's Agility: `(ticks, speed_milli)`.
+/// Duration `24..48` ticks by severity, scaled by `(150 - Agility) / 100` and clamped to
+/// `18..=60`; top speed `0.8..0.6` by severity.
+pub fn human_stumble(sev_milli: i64, agility: i64) -> (u8, u16) {
+    let sev = sev_milli.clamp(0, 1_000);
+    let base = HUMAN_STUMBLE_BASE_TICKS + (HUMAN_STUMBLE_SEVERE_TICKS - HUMAN_STUMBLE_BASE_TICKS) * sev / 1_000;
+    let ticks = (base * (150 - agility.clamp(0, 99)) / 100).clamp(HUMAN_STUMBLE_MIN_TICKS, HUMAN_STUMBLE_MAX_TICKS);
+    let speed = HUMAN_STUMBLE_SPEED_MAX_MILLI - (HUMAN_STUMBLE_SPEED_MAX_MILLI - HUMAN_STUMBLE_SPEED_MIN_MILLI) * sev / 1_000;
+    (ticks as u8, speed as u16)
+}
+
+/// An active opponent of agent `id` is within the contact distance (shell sum plus
+/// `CONTACT_SLOP_MM`, 0.82 m) in the frame.
+pub fn opponent_in_contact(frame: &Frame, id: usize) -> bool {
+    let Some(me) = frame.agents.get(id).copied() else {
+        return false;
+    };
+    let touch = Fp::from_milli(2 * BODY_RADIUS_MM + CONTACT_SLOP_MM);
+    frame.agents.iter().enumerate().any(|(j, o)| {
+        j != id && o.active && o.team != me.team && {
+            let d = o.pos - me.pos;
+            d.x.abs() < touch && d.y.abs() < touch && d.len() < touch
+        }
+    })
+}
+
+// ---------------------------------------------------------------------------------------------
 // Motion limits
 // ---------------------------------------------------------------------------------------------
 
@@ -1049,6 +1128,10 @@ pub struct Body {
     pub jostle_with: Option<usize>,
     /// `PlayerState::jostle_ticks` of this body (open `< JOSTLE_MAX_TICKS`, then cooldown).
     pub jostle_ticks: u8,
+    /// The human-controlled player of a human side (steering authority): displaced and stumbled by
+    /// contact like any body, but never part of a jostle, and the sim projects his contact velocity
+    /// response onto his stick command ([`human_contact_project`]).
+    pub human: bool,
 }
 
 impl Default for Body {
@@ -1069,6 +1152,7 @@ impl Default for Body {
             stamina_permille: 1_000,
             jostle_with: None,
             jostle_ticks: 0,
+            human: false,
         }
     }
 }

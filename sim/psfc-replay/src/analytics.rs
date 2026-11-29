@@ -91,6 +91,11 @@ const SIDE_FLIP_SCHMITT_DWELL: u8 = 4;
 const FLIP_CAUSES: [&str; 4] = ["desired", "sampler", "filter", "limiter"];
 /// A Pass event is attributed to the open-play carrier sampled at most this many ticks before it.
 const PASS_CARRIER_LOOKBACK_TICKS: u32 = 2;
+/// Human-contact metrics (`human.contact.*`): an opponent closer than this (m, the sim's 0.81 m
+/// shell plus its 1 cm contact slop) puts the controlled player in contact.
+const HUMAN_CONTACT_M: f64 = 0.82;
+/// Contact ticks whose pre-contact command is slower than this (m/s) carry no heading.
+const HUMAN_CMD_MIN_MPS: f64 = 0.5;
 
 #[inline]
 fn dist(a: (f64, f64), b: (f64, f64)) -> f64 {
@@ -200,6 +205,18 @@ const DIVE_DOWN_Z_MM: i64 = 40;
 /// Round 5: depth thresholds (m) for the `collisions.depth.*` deep-overlap tick counters.
 const DEPTH_GT5_M: f64 = 0.05;
 const DEPTH_GT10_M: f64 = 0.10;
+/// Round-5 fix: a goal conceded within this many ticks of the keeper's own parry / tip is a rebound.
+const REBOUND_GOAL_TICKS: u32 = 120;
+/// Round-5 fix: a grounded keeper counts as "down with a live ball" while the ball is in open play,
+/// not in his hands, and within this distance of him.
+const LIVE_BALL_RANGE_MM: i64 = 4_000;
+/// Keeper live-ball branch: a parry "comes to rest" in the central channel when, at rest, it is
+/// within this depth of the goal line and between the posts (sim GK_CENTRAL_CHANNEL_DEPTH_MM).
+const PARRY_CHANNEL_DEPTH_M: f64 = 6.0;
+/// A followed parry is at rest once its ground speed falls below this (m/s).
+const PARRY_REST_SPEED_MPS: f64 = 1.0;
+/// A followed parry is resolved at the latest this many ticks after the save.
+const PARRY_FOLLOW_TICKS: u32 = 240;
 
 /// Round 5: one goalkeeper dive being followed from its first Diving tick.
 #[derive(Clone, Copy)]
@@ -280,6 +297,11 @@ fn f(x: Fp) -> f64 {
 }
 
 #[inline]
+/// The player is in a stumble: the action state, or a human contact stumble that keeps steering.
+fn human_stumbling(p: &PlayerState) -> bool {
+    matches!(p.action, PlayerActionState::Stumbled { .. }) || p.contact_stumble_ticks > 0
+}
+
 fn v2(v: Vec2) -> (f64, f64) {
     (f(v.x), f(v.y))
 }
@@ -647,6 +669,35 @@ struct SideAcc {
     dive_frozen_ticks: u64,
     dive_in_goal: u64,
     dive_kickoff_reset: u64,
+    /// Round-5 fix: Diving / GettingUp ticks with a live ball within LIVE_BALL_RANGE_MM.
+    dive_live_ball_down_ticks: u64,
+    /// Round-5 fix: goals conceded within REBOUND_GOAL_TICKS of this side's own parry / tip.
+    rebound_goals: u64,
+    // Steering-authority round: the human-controlled player in contact (human sides only).
+    /// Open-play ticks the controlled player had an opponent within HUMAN_CONTACT_M.
+    hc_contact_ticks: u64,
+    /// Per contact tick with a command above HUMAN_CMD_MIN_MPS: angle (deg) between the
+    /// pre-contact velocity (steer_debug.pre_contact) and the end-of-tick velocity.
+    hc_dev: Vec<f32>,
+    /// Forward speed kept along the command (end-of-tick velocity . u_cmd / |cmd|).
+    hc_fwd_keep: Mean,
+    /// Contact ticks on which the end-of-tick velocity points against the command.
+    hc_reversals: u64,
+    /// Stumble episodes of the controlled player (onset while controlled) and their lengths.
+    hc_stumbles: u64,
+    /// Of those, the ones that are human contact stumbles (PlayerState::contact_stumble_ticks).
+    hc_contact_stumbles: u64,
+    hc_stumble_len: Mean,
+    /// Per slot: tick the current stumble started (None when not stumbling or not tracked).
+    hc_stumble_start: Vec<Option<u32>>,
+    /// Live-ball branch split of dive_live_ball_down_ticks (PlayerState::gk_recovery.branch):
+    /// [dead-ball, gather, re-dive, scramble], plus the airborne subset of dead-ball.
+    live_down_branch: [u64; 4],
+    live_down_airborne: u64,
+    /// Parries / body blocks followed to where they come to rest, and how many rest in the
+    /// central channel (PARRY_CHANNEL_DEPTH_M in front of goal, between the posts) or go in.
+    parry_tracked: u64,
+    parry_central: u64,
 }
 
 /// An active defensive-transition episode of the side that lost the ball.
@@ -713,9 +764,20 @@ fn close_dive_phase(a: &mut SideAcc, t: &mut DiveTrack, end: u32) {
 
 /// Round 5: advances the dive lifecycle of `side`'s slot `slot` by one sampled tick (every phase,
 /// not only open play: the point is to see the keeper during `MatchPhase::GoalScored`).
-fn dive_step(a: &mut SideAcc, slot: usize, p: &PlayerState, tick: u32, gs: bool) {
+fn dive_step(a: &mut SideAcc, slot: usize, p: &PlayerState, tick: u32, gs: bool, live_near: bool) {
     if a.dive_tracks.len() <= slot {
         a.dive_tracks.resize(slot + 1, None);
+    }
+    if live_near && p.action.is_dive_lifecycle() {
+        a.dive_live_ball_down_ticks += 1;
+        let b = usize::from(p.gk_recovery.branch).min(3);
+        a.live_down_branch[b] += 1;
+        if let PlayerActionState::Diving { ticks_left, kind, .. } = p.action {
+            let k = usize::from(psfc_sim::state::effective_dive_kind(kind));
+            if b == 0 && psfc_sim::state::dive_elapsed_ticks(ticks_left, kind) < psfc_sim::DIVE_GROUND_TICKS[k] {
+                a.live_down_airborne += 1;
+            }
+        }
     }
     let diving = matches!(p.action, PlayerActionState::Diving { .. });
     let down = p.z <= Fp::from_milli(DIVE_DOWN_Z_MM);
@@ -885,6 +947,9 @@ pub fn analyze_seed(cfg: &AnalyzeConfig, seed: u64) -> Result<SeedReport, String
     // GK distance from own goal line per tick (index = tick), for "GK off line at the shot".
     let mut gk_line_hist: Vec<[f32; 2]> = vec![[0.0, 0.0]];
     let mut last_shot_tick: [Option<u32>; 2] = [None, None];
+    let mut last_parry_tick: [Option<u32>; 2] = [None, None];
+    // Parry being followed to rest: (save tick, opponent score at the save).
+    let mut parry_follow: [Option<(u32, u16)>; 2] = [None, None];
     let mut prev_score = sim.state().score;
     let mut prev_gk_owner = [false, false];
     let mut open_ticks_total: u64 = 0;
@@ -950,7 +1015,69 @@ pub fn analyze_seed(cfg: &AnalyzeConfig, seed: u64) -> Result<SeedReport, String
         for side in [TeamSide::Home, TeamSide::Away] {
             let s = side.index();
             for (slot, p) in st.players[s].iter().enumerate() {
-                dive_step(&mut acc[s], slot, p, st.tick, goal_scored);
+                let live_near = open
+                    && st.ball.owner.map(|(os, oi)| (os.index(), oi)) != Some((s, slot))
+                    && p.pos.dist(st.ball.pos.xy()).to_milli() <= LIVE_BALL_RANGE_MM;
+                dive_step(&mut acc[s], slot, p, st.tick, goal_scored, live_near);
+            }
+        }
+
+        // Steering authority: the human-controlled player in contact (autopilot sides only).
+        for side in [TeamSide::Home, TeamSide::Away] {
+            let s = side.index();
+            let human_side = if s == 0 { cfg.home_autopilot } else { cfg.away_autopilot };
+            if !human_side {
+                continue;
+            }
+            let a = &mut acc[s];
+            if a.hc_stumble_start.len() != st.players[s].len() {
+                a.hc_stumble_start = vec![None; st.players[s].len()];
+            }
+            let ctrl = st.controlled_idx[s];
+            for (slot, p) in st.players[s].iter().enumerate() {
+                let stumbling = open && human_stumbling(p);
+                match (a.hc_stumble_start[slot], stumbling) {
+                    (None, true) if slot == ctrl => {
+                        a.hc_stumble_start[slot] = Some(st.tick);
+                        a.hc_stumbles += 1;
+                        a.hc_contact_stumbles += u64::from(p.contact_stumble_ticks > 0);
+                    }
+                    (Some(t0), false) => {
+                        a.hc_stumble_len.add(f64::from(st.tick.saturating_sub(t0)));
+                        a.hc_stumble_start[slot] = None;
+                    }
+                    _ => {}
+                }
+            }
+            let Some(p) = st.players[s].get(ctrl) else {
+                continue;
+            };
+            if !open || p.sent_off || ctrl == 0 {
+                continue;
+            }
+            let pos = v2(p.pos);
+            let in_contact = st.players[side.opponent().index()]
+                .iter()
+                .any(|o| !o.sent_off && dist(pos, v2(o.pos)) < HUMAN_CONTACT_M);
+            if !in_contact {
+                continue;
+            }
+            a.hc_contact_ticks += 1;
+            let dbg = p.steer_debug;
+            let cmd = v2(dbg.pre_contact);
+            let cmd_sp = (cmd.0 * cmd.0 + cmd.1 * cmd.1).sqrt();
+            if dbg.tick != st.tick || cmd_sp < HUMAN_CMD_MIN_MPS {
+                continue;
+            }
+            let vel = v2(p.vel);
+            let dot = cmd.0 * vel.0 + cmd.1 * vel.1;
+            let cross = cmd.0 * vel.1 - cmd.1 * vel.0;
+            let sp = (vel.0 * vel.0 + vel.1 * vel.1).sqrt();
+            let deg = if sp > 1e-6 { cross.atan2(dot).abs().to_degrees() } else { 0.0 };
+            a.hc_dev.push(deg as f32);
+            a.hc_fwd_keep.add(dot / (cmd_sp * cmd_sp));
+            if dot < 0.0 {
+                a.hc_reversals += 1;
             }
         }
 
@@ -973,8 +1100,11 @@ pub fn analyze_seed(cfg: &AnalyzeConfig, seed: u64) -> Result<SeedReport, String
                         acc[s].gk_catches += 1;
                     } else if ev.detail.contains("tips") {
                         acc[s].gk_tips += 1;
+                        last_parry_tick[s] = Some(ev.tick);
                     } else {
                         acc[s].gk_parries += 1;
+                        last_parry_tick[s] = Some(ev.tick);
+                        parry_follow[s] = Some((ev.tick, st.score[ev.team.opponent().index()]));
                     }
                 }
                 _ => {}
@@ -988,6 +1118,11 @@ pub fn analyze_seed(cfg: &AnalyzeConfig, seed: u64) -> Result<SeedReport, String
             for _ in 0..scored {
                 let conceding = side.opponent().index();
                 acc[conceding].goals_conceded += 1;
+                if last_parry_tick[conceding]
+                    .is_some_and(|t| st.tick.saturating_sub(t) <= REBOUND_GOAL_TICKS)
+                {
+                    acc[conceding].rebound_goals += 1;
+                }
                 let shot_tick = last_shot_tick[s]
                     .filter(|&t| st.tick.saturating_sub(t) <= GOAL_SHOT_LOOKBACK_TICKS);
                 match shot_tick {
@@ -1002,6 +1137,35 @@ pub fn analyze_seed(cfg: &AnalyzeConfig, seed: u64) -> Result<SeedReport, String
                     }
                     None => acc[conceding].goals_conceded_no_shot += 1,
                 }
+            }
+        }
+        // Parry landing zone: where each followed parry comes to rest (or is first played).
+        for side in [TeamSide::Home, TeamSide::Away] {
+            let s = side.index();
+            let Some((t0, opp_score)) = parry_follow[s] else {
+                continue;
+            };
+            if st.tick <= t0 {
+                continue;
+            }
+            let conceded = st.score[side.opponent().index()] > opp_score;
+            let ball = v2(st.ball.pos.xy());
+            let speed = v2(st.ball.vel.xy());
+            let speed = (speed.0 * speed.0 + speed.1 * speed.1).sqrt();
+            let touched_since = st.ball.last_touch_player != Some((side, 0));
+            let done = conceded
+                || !open
+                || st.ball.owner.is_some()
+                || touched_since
+                || speed < PARRY_REST_SPEED_MPS
+                || st.tick.saturating_sub(t0) >= PARRY_FOLLOW_TICKS;
+            if done {
+                let (_, _, depth) = box_flags(st, side, ball);
+                let goal_hw = st.format.goal_width_mm as f64 / 2_000.0;
+                let central = conceded || (open && depth <= PARRY_CHANNEL_DEPTH_M && ball.1.abs() <= goal_hw);
+                acc[s].parry_tracked += 1;
+                acc[s].parry_central += u64::from(central);
+                parry_follow[s] = None;
             }
         }
         prev_score = st.score;
@@ -2020,6 +2184,30 @@ pub fn analyze_seed(cfg: &AnalyzeConfig, seed: u64) -> Result<SeedReport, String
         m.insert("gk.dive.gt90_count".into(), a.dive_gt90 as f64);
         m.insert("gk.dive.frozen_ticks".into(), a.dive_frozen_ticks as f64);
         m.insert(
+            "gk.dive.live_ball_down_ticks".into(),
+            a.dive_live_ball_down_ticks as f64,
+        );
+        m.insert(
+            "gk.dive.live_ball_down_ticks_per_10min".into(),
+            per10(a.dive_live_ball_down_ticks),
+        );
+        for (name, c) in [
+            ("dead_ball", a.live_down_branch[0]),
+            ("gather", a.live_down_branch[1]),
+            ("redive", a.live_down_branch[2]),
+            ("scramble", a.live_down_branch[3]),
+            ("airborne", a.live_down_airborne),
+        ] {
+            m.insert(format!("gk.dive.live_ball_down.{name}_ticks_per_10min"), per10(c));
+        }
+        let saves_ev = a.gk_catches + a.gk_parries + a.gk_tips;
+        if saves_ev > 0 {
+            m.insert("gk.catch_share_pct".into(), pct(a.gk_catches, saves_ev));
+        }
+        if a.parry_tracked > 0 {
+            m.insert("gk.parry_central_rest_pct".into(), pct(a.parry_central, a.parry_tracked));
+        }
+        m.insert(
             "gk.dive.frozen_ticks_per_10min".into(),
             per10(a.dive_frozen_ticks),
         );
@@ -2049,6 +2237,28 @@ pub fn analyze_seed(cfg: &AnalyzeConfig, seed: u64) -> Result<SeedReport, String
             a.gk_gathers.saturating_sub(a.gk_catches) as f64,
         );
         m.insert("gk.goals_conceded".into(), a.goals_conceded as f64);
+        m.insert("gk.rebound_goals_conceded".into(), a.rebound_goals as f64);
+        if (s == 0 && cfg.home_autopilot) || (s == 1 && cfg.away_autopilot) {
+            let mut dev = a.hc_dev.clone();
+            m.insert("human.contact.ticks_per_10min".into(), per10(a.hc_contact_ticks));
+            m.insert(
+                "human.contact.heading_dev_mean_deg".into(),
+                if dev.is_empty() {
+                    0.0
+                } else {
+                    dev.iter().map(|&d| f64::from(d)).sum::<f64>() / dev.len() as f64
+                },
+            );
+            m.insert("human.contact.heading_dev_p95_deg".into(), percentile(&mut dev, 0.95));
+            m.insert("human.contact.forward_kept_mean".into(), a.hc_fwd_keep.get());
+            m.insert("human.contact.reversal_ticks".into(), a.hc_reversals as f64);
+            m.insert("human.stumbles_per_10min".into(), per10(a.hc_stumbles));
+            m.insert(
+                "human.contact_stumbles_per_10min".into(),
+                per10(a.hc_contact_stumbles),
+            );
+            m.insert("human.stumble_mean_ticks".into(), a.hc_stumble_len.get());
+        }
         m.insert(
             "gk.goals_conceded_gk_gt3m_off_line".into(),
             a.goals_conceded_gk_off_line as f64,
@@ -2636,6 +2846,19 @@ pub fn metric_definitions() -> BTreeMap<String, String> {
         ("gk.gathers", "Open-play ticks where ball.owner becomes (side, 0) after not being (side, 0) on the previous open-play tick (any GK gaining possession: catches, claims, picking up loose balls)."),
         ("gk.claims_non_save", "gk.gathers - gk.catches (possession gains that were not a shot catch: crosses, loose balls, back passes; approximate)."),
         ("gk.goals_conceded", "Opponent score increments (includes own goals)."),
+        ("human.contact.ticks_per_10min", "Steering-authority round; human (autopilot) sides only. Open-play ticks on which the side's controlled outfield player (MatchState::controlled_idx) had an opponent closer than 0.82 m (the sim's 0.81 m shell plus 1 cm contact slop), per 10 open-play minutes."),
+        ("human.contact.heading_dev_mean_deg", "Steering-authority round. Over those contact ticks whose pre-contact command (PlayerState::steer_debug.pre_contact: the velocity after the motion limits, before the non-penetration constraint, the hard-core response and the outcome ladder) is at least 0.5 m/s: mean angle in degrees between that command and the end-of-tick velocity. This is the heading change contact induces on the controlled player."),
+        ("human.contact.heading_dev_p95_deg", "Steering-authority round. Nearest-rank 95th percentile of the angle in human.contact.heading_dev_mean_deg."),
+        ("human.contact.forward_kept_mean", "Steering-authority round. Mean over the same ticks of (end-of-tick velocity . command) / |command|^2: the share of the command's speed kept along its own direction (1 = untouched)."),
+        ("human.contact.reversal_ticks", "Steering-authority round. Count of those contact ticks on which the end-of-tick velocity points against the command (negative dot product): contact reversed the controlled player's heading. Must be 0."),
+        ("human.contact_stumbles_per_10min", "Steering-authority round. The part of human.stumbles_per_10min that is a contact stumble from the body-contact outcome ladder (PlayerState::contact_stumble_ticks > 0 at onset; slowed, still steering); the rest are tackle falls (PlayerActionState::Stumbled)."),
+        ("human.stumbles_per_10min", "Steering-authority round; human sides only. Stumble episodes that start while the player is the side's controlled player (PlayerActionState::Stumbled, or the human contact stumble PlayerState::contact_stumble_ticks > 0), per 10 open-play minutes."),
+        ("human.stumble_mean_ticks", "Steering-authority round. Mean length in ticks of those stumble episodes (open-play ticks from onset until neither stumble state is active)."),
+        ("gk.rebound_goals_conceded", "Round-5 fix. Goals conceded within 120 ticks (2 s) of this side's keeper's own parry or tip-over (MatchEventType::Save not classified as a catch): the rebound the keeper could not get up for."),
+        ("gk.dive.live_ball_down_ticks / live_ball_down_ticks_per_10min", "Round-5 fix. Ticks the keeper spends in Diving or GettingUp while the ball is in open play, not in his hands, and within 4 m of him: time he is out of action with a live ball next to him. Per match and per 10 open-play minutes."),
+        ("gk.dive.live_ball_down.<branch>_ticks_per_10min", "Keeper live-ball branch split of gk.dive.live_ball_down_ticks per 10 open-play minutes, by PlayerState::gk_recovery.branch on the tick: gather (GatherFromGround, hands on the way to a loose ball within reach), redive (a chained reflex dive from the ground at a follow-up shot), scramble (ScrambleUp: live ball within 4 m but out of reach), dead_ball (everything else, mainly the uncut airborne phase of the dive). gather + redive + scramble + dead_ball = live_ball_down_ticks_per_10min; airborne is the subset of dead_ball ticks in the dive proper (Diving before its ground-contact edge: launch, flight and landing, which the branch never cuts)."),
+        ("gk.catch_share_pct", "gk.catches / (gk.catches + gk.parries + gk.tips_over) * 100 (MatchEventType::Save events); omitted from a match without saves. Report target 55-70 % (FIFA 10-14 keepers caught most saves)."),
+        ("gk.parry_central_rest_pct", "% of this keeper's parries (Save events classified as parry, including blocks off his body on the ground) whose ball comes to rest in the central channel, or goes in: the ball is followed from the save until it is owned, touched by anyone, slower than 1 m/s, out of open play or 240 ticks old; central = a goal conceded meanwhile, or at that moment within 6 m of the goal line and between the posts. Omitted without parries. Report target <= 15 %."),
         ("gk.goals_conceded_gk_gt3m_off_line", "Conceded goals where the GK's distance from his own goal line at the tick of the scoring side's last Shot event (within 10 s before the goal) was > 3 m."),
         ("gk.goals_conceded_no_shot_found", "Conceded goals with no Shot event by the scoring side in the preceding 10 s (own goals, deflections); excluded from the line-distance check."),
         ("gk.line_dist_at_conceded_shot_mean_m", "Mean GK line distance at the attributed shot tick over conceded goals with a shot found."),

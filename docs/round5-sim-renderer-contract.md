@@ -51,6 +51,19 @@ not packed into any render word.
   parry (kind 4) on a late reaction `k` can be up to 12 (`DIVE_REFLEX_LATE_COMPRESS_MAX_TICKS`,
   the whole push-off). Renderer: start the clip at that progress, never assume the first frame is
   `ticks_left == total`.
+- Live-ball branch (`docs/goalkeeper-dive-lifecycle.md`, "Live-ball branch"; no new action code):
+  - ScrambleUp: with a live ball within 4 m out of reach, a grounded keeper's `ticks_left` can jump down
+    once (Diving to 2 remaining, GettingUp entered or capped at 20); facing turns toward the ball while
+    he gets up. The renderer derives progress from the counter every frame, never from elapsed frames.
+  - GatherFromGround: GettingUp `ticks_left` is **held** (does not count down) for 12-24 ticks while the
+    lying keeper's hands go to a loose ball; contact word bits 29..=30 read 1 meanwhile (§3.2), and the
+    renderer must not treat the held counter as a stalled lifecycle. At hand contact the ball becomes his
+    (`gk_hold_ticks` > 0) and `ticks_left` restarts at `GETUP_TOTAL_TICKS[kind]` (the dead-ball get-up
+    with the ball safe), so the counter jumps up once. Play the gather-to-chest arms only when the keeper
+    is the ball carrier; before that the top arm reaches toward the ball.
+  - Chained re-dive: a grounded keeper (Diving past ground contact or GettingUp) can go straight back
+    into `Diving { kind: 4 }` (reflex, action code 4) from the turf, once, possibly with a compressed
+    start like any late reflex parry; contact word bits 29..=30 read 2 until it lands.
 - `ticks_left` decrements every tick (no clamp, including during `MatchPhase::GoalScored`). When it
   reaches 0 the keeper enters `GettingUp { ticks_left: GETUP_TOTAL_TICKS[kind], dir, kind }` with
   `z = 0, vz = 0`; when that reaches 0 → Normal. Neither exit depends on `z` or on the ball.
@@ -65,6 +78,7 @@ not packed into any render word.
   player's actions, gravity and the dive lifecycle keep running; the beaten keeper finishes the dive
   and get-up, then walks to the ball; the restart waits (bounded) until nobody is Diving/GettingUp.
 - Hashing: `kind` and `burst_mm_s` are hashed; GettingUp hashes as code 8 with `ticks_left`, `dir`, `kind`.
+  `PlayerState::gk_recovery { branch, chain, gather_ticks }` (serde default) is hashed only when non-default.
 
 ## 3. Render words (`sim_pack_render_state`, `sim/psfc-wasm/src/lib.rs`)
 
@@ -87,7 +101,11 @@ after the elev words. Detection: `hasPlayerContactWords = currPacked.length >= c
 - bit 26: `in_contact` (bodies overlapping or within the contact slop this tick)
 - bit 27: `other_is_carrier` (the touching body currently has the ball)
 - bit 28: `yielded_this_tick` (this body was displaced by the separation solver this tick)
-- bits 29..=31: reserved, 0
+- bits 29..=30: keeper live-ball branch, `PlayerState::gk_recovery.branch` (0 dead-ball budget or not
+  grounded, 1 GatherFromGround, 2 chained re-dive, 3 ScrambleUp); always 0 for outfielders. Added after
+  round 5 (`contact_render_word` in `sim/psfc-wasm/src/lib.rs`); the renderer reads 1 to suspend its
+  stalled-dive detector.
+- bit 31: reserved, 0
 
 The renderer uses `in_contact`/`contact_dir`/`strength` to drive the shoulder lean, shielding arm and head
 turn instead of the current distance-only `jostleWeight`.
@@ -95,7 +113,8 @@ turn instead of the current distance-only `jostleWeight`.
 **Q's final values (round 5, `sim/psfc-sim/src/avoidance.rs`, `state.rs::ContactInfo`; details in
 `docs/body-contact-and-jostling.md`):**
 - Packing: `ContactInfo::pack_word()` / `unpack_word()` (psfc-sim), pushed as `i32` per player in
-  `st.players` order (home 0..n, then away 0..n), exactly the bit layout above; bits 29..=31 are always 0.
+  `st.players` order (home 0..n, then away 0..n), exactly the bit layout above; bits 29..=30 carry the
+  keeper live-ball branch (see above) and bit 31 is always 0.
 - `contact_strength_permille = clamp(closing / 6 m/s, 0, 1) * 1000` (`CONTACT_FULL_MM_S = 6000`), so the
   sim's 4.8 m/s hard-contact threshold is 800. `closing` = the larger of the start-of-tick velocity
   closing along the contact normal and the centre approach rate over the tick. While the contact persists

@@ -437,3 +437,193 @@ fn dive_lifecycle_does_not_reduce_saves() {
     assert_eq!(b.grounded_at_restart, 0, "{b:?}");
 }
 
+
+// ---------------------------------------------------------------------------------------------
+// Live-ball branch (`docs/goalkeeper-dive-lifecycle.md`, "Live-ball branch"; spec
+// `reports/FIFA keeper recovery contact and flow.md`, recommendations 1-4).
+// ---------------------------------------------------------------------------------------------
+
+/// The HOME keeper lying on the turf (GettingUp from a full-extension dive, full budget left) on
+/// his line, the ball at rest at `(dx, dy)` from him; `holds` puts it in his hands.
+fn grounded_lab(dx_mm: i64, dy_mm: i64, holds: bool) -> MatchSimulation {
+    let mut sim = lab(false);
+    edit(&mut sim, |st| {
+        let gk = &mut st.players[HOME][0];
+        gk.action = PlayerActionState::GettingUp {
+            ticks_left: GETUP_TOTAL_TICKS[DIVE_KIND_FULL as usize],
+            dir: Vec2::from_milli(0, 1_000),
+            kind: DIVE_KIND_FULL,
+        };
+        gk.z = Fp::ZERO;
+        gk.vz = Fp::ZERO;
+        gk.facing_bam = 0;
+        let at = gk.pos;
+        st.ball.pos = Vec3::new(at.x + Fp::from_milli(dx_mm), at.y + Fp::from_milli(dy_mm), Fp::ZERO);
+        st.ball.vel = Vec3::ZERO;
+        // A parried ball: the keeper touched it last.
+        st.ball.last_touch_team = Some(TeamSide::Home);
+        st.ball.last_touch_player = Some((TeamSide::Home, 0));
+        st.ball.owner = if holds { Some((TeamSide::Home, 0)) } else { None };
+        st.ball.gk_hold_ticks = if holds { 105 } else { 0 };
+    });
+    sim
+}
+
+/// (a) A parried ball 1.0 m from the grounded keeper is gathered within 24 ticks and is then
+/// held; the get-up then runs its dead-ball budget with the ball safe.
+#[test]
+fn grounded_keeper_gathers_a_ball_within_arm_reach() {
+    let mut sim = grounded_lab(1_000, 0, false);
+    let mut gathered_at = None;
+    for t in 1..=40_u32 {
+        idle(&mut sim);
+        let st = sim.state();
+        if t == 1 {
+            assert_eq!(st.players[HOME][0].gk_recovery.branch, psfc_sim::GK_BRANCH_GATHER);
+        }
+        if st.ball.owner == Some((TeamSide::Home, 0)) {
+            gathered_at = Some(t);
+            break;
+        }
+    }
+    let t = gathered_at.expect("keeper must gather the loose ball");
+    assert!(t <= u32::from(psfc_sim::sim::GATHER_MAX_TICKS), "gathered after {t} ticks");
+    assert!(t >= u32::from(psfc_sim::sim::GATHER_MIN_TICKS), "hands cannot be there in {t} ticks");
+    let st = sim.state();
+    assert!(st.ball.gk_hold_ticks > 0, "the gathered ball is held");
+    assert!(
+        matches!(st.players[HOME][0].action, PlayerActionState::GettingUp { ticks_left, .. }
+            if ticks_left + 1 >= GETUP_TOTAL_TICKS[DIVE_KIND_FULL as usize]),
+        "dead-ball budget starts with the ball safe: {:?}",
+        st.players[HOME][0].action
+    );
+    assert_eq!(st.players[HOME][0].gk_recovery.branch, psfc_sim::GK_BRANCH_DEAD_BALL);
+}
+
+/// (c) A live ball 3 m away (out of reach, inside 4 m): ScrambleUp, Normal within 30 ticks of the
+/// grounded tick, turning toward the ball while getting up.
+#[test]
+fn grounded_keeper_scrambles_up_toward_a_ball_three_metres_away() {
+    let mut sim = grounded_lab(0, 3_000, false);
+    let mut normal_at = None;
+    for t in 1..=60_u32 {
+        idle(&mut sim);
+        let gk = &sim.state().players[HOME][0];
+        if t == 1 {
+            assert_eq!(gk.gk_recovery.branch, psfc_sim::GK_BRANCH_SCRAMBLE);
+        }
+        if matches!(gk.action, PlayerActionState::Normal) {
+            normal_at = Some(t);
+            break;
+        }
+    }
+    let t = normal_at.expect("keeper must be up");
+    assert!(t <= 30, "scramble took {t} ticks");
+    // Facing started along +x (0 BAM); the ball is at +y (16384 BAM): he must have turned toward it.
+    let gk = &sim.state().players[HOME][0];
+    let to_ball = (sim.state().ball.pos.xy() - gk.pos).to_bam();
+    let diff = i32::from(to_ball.wrapping_sub(gk.facing_bam) as i16).unsigned_abs();
+    assert!(diff < 16_384, "keeper did not turn toward the ball (diff {diff} BAM)");
+}
+
+/// (d) A ball in his hands keeps the dead-ball budget.
+#[test]
+fn grounded_keeper_holding_the_ball_keeps_the_dead_ball_budget() {
+    let mut sim = grounded_lab(400, 0, true);
+    let full = u32::from(GETUP_TOTAL_TICKS[DIVE_KIND_FULL as usize]);
+    let mut n = 0;
+    while !matches!(sim.state().players[HOME][0].action, PlayerActionState::Normal) {
+        idle(&mut sim);
+        n += 1;
+        assert_eq!(sim.state().players[HOME][0].gk_recovery.branch, psfc_sim::GK_BRANCH_DEAD_BALL);
+        assert!(n <= full, "{n}");
+    }
+    assert_eq!(n, full, "held ball: full dead-ball get-up");
+    assert_eq!(sim.state().ball.owner, Some((TeamSide::Home, 0)));
+}
+
+/// Number of times the HOME keeper enters `Diving` within `ticks`.
+fn count_dives(sim: &mut MatchSimulation, ticks: u32) -> u32 {
+    let mut dives = 0;
+    let mut prev = is_diving(sim.state().players[HOME][0].action);
+    for _ in 0..ticks {
+        idle(sim);
+        let now = is_diving(sim.state().players[HOME][0].action);
+        dives += u32::from(now && !prev);
+        prev = now;
+    }
+    dives
+}
+
+/// (b) A follow-up shot at a grounded keeper inside the reflex window produces exactly one
+/// chained save attempt (a reflex dive from the landing pose); once chained, a further shot
+/// before he has stood gets none.
+#[test]
+fn follow_up_shot_at_a_grounded_keeper_gets_exactly_one_chained_save() {
+    let mut sim = grounded_lab(0, 6_000, false);
+    edit(&mut sim, |st| shoot(st, 6_500, 400, 700, 400, 16_000));
+    let mut saw_redive = false;
+    let mut dives = 0;
+    let mut prev = false;
+    for _ in 0..90 {
+        idle(&mut sim);
+        let gk = &sim.state().players[HOME][0];
+        let now = is_diving(gk.action);
+        if now && !prev {
+            dives += 1;
+            assert!(matches!(gk.action, PlayerActionState::Diving { kind, .. } if kind == DIVE_KIND_REFLEX));
+            assert_eq!(gk.gk_recovery.branch, psfc_sim::GK_BRANCH_REDIVE);
+            assert_eq!(gk.gk_recovery.chain, 1);
+            saw_redive = true;
+        }
+        prev = now;
+        if matches!(sim.state().phase, MatchPhase::GoalScored { .. }) {
+            break;
+        }
+    }
+    assert!(saw_redive, "no chained save attempt");
+    assert_eq!(dives, 1, "exactly one chained dive");
+
+    // Already chained once and still on the turf: a second follow-up gets no third dive.
+    let mut chained = grounded_lab(0, 6_000, false);
+    edit(&mut chained, |st| {
+        st.players[HOME][0].gk_recovery.chain = psfc_sim::GK_MAX_CHAIN;
+        shoot(st, 6_500, 400, 700, 400, 16_000);
+    });
+    assert_eq!(count_dives(&mut chained, 60), 0, "no third chain without standing");
+}
+
+/// (Recommendation 5) The lying keeper's torso is a ball collider: a low shot into his body is
+/// blocked, counted as a save, and the deflection is steered wide (never in, never to rest in
+/// the central channel in front of goal).
+#[test]
+fn grounded_keeper_body_blocks_a_low_shot_and_steers_it_wide() {
+    let mut sim = grounded_lab(0, 6_000, false);
+    edit(&mut sim, |st| {
+        st.players[HOME][0].gk_recovery.chain = psfc_sim::GK_MAX_CHAIN;
+        shoot(st, 7_000, 0, 0, 150, 15_000);
+    });
+    let mut blocked = false;
+    for _ in 0..240 {
+        idle(&mut sim);
+        let st = sim.state();
+        blocked |= st.recorded_events.iter().any(|e| e.detail.contains("blocks it with his body"));
+        if blocked && (st.ball.owner.is_some() || st.ball.vel.xy().len() < Fp::from_milli(1_000)) {
+            break;
+        }
+        if !matches!(st.phase, MatchPhase::OpenPlay) {
+            break;
+        }
+    }
+    let st = sim.state();
+    assert!(blocked, "the lying keeper must block the low shot");
+    assert_eq!(st.score[AWAY], 0, "the block must not go in");
+    // Gathered after the block (the slowed ball is within reach) or resting wide of the channel.
+    if matches!(st.phase, MatchPhase::OpenPlay) && st.ball.owner != Some((TeamSide::Home, 0)) {
+        let hl = st.format.half_length().to_milli();
+        let depth = st.ball.pos.x.to_milli() + hl;
+        let central = depth <= psfc_sim::sim::GK_CENTRAL_CHANNEL_DEPTH_MM
+            && st.ball.pos.y.abs() <= st.format.goal_half_width();
+        assert!(!central, "block came to rest in the central channel at {:?}", st.ball.pos);
+    }
+}

@@ -210,7 +210,67 @@ pub struct PlayerState {
     /// Ticks since the jostle opened (`< JOSTLE_MAX_TICKS` open, then cooldown).
     #[serde(default)]
     pub jostle_ticks: u8,
+    /// Human contact stumble (steering-authority rule, `docs/body-contact-and-jostling.md`): ticks
+    /// left. The human-controlled player who loses a contact is not put into
+    /// `PlayerActionState::Stumbled` (which drops the stick); he keeps steering at
+    /// `contact_stumble_speed_milli` of his top speed while this counts down. `0` = none.
+    #[serde(default)]
+    pub contact_stumble_ticks: u8,
+    /// Top-speed scale (permille, 600..=800) of the running human contact stumble.
+    #[serde(default)]
+    pub contact_stumble_speed_milli: u16,
+    /// This tick's velocity command of a human-controlled player before any contact stage, the
+    /// reference the steering-authority projection bounds contact against. TRANSIENT: written and
+    /// read within one tick (`step_all_players` -> `resolve_player_separation`), never serialized,
+    /// hashed or compared.
+    #[serde(skip)]
+    pub contact_cmd: ContactCmd,
+    /// Keeper live-ball branch while grounded after a dive (`docs/goalkeeper-dive-lifecycle.md`,
+    /// "Live-ball branch"). All zero outside the dive lifecycle; old snapshots load as zero and it
+    /// is hashed only when non-default.
+    #[serde(default)]
+    pub gk_recovery: GkRecovery,
 }
+
+/// See [`PlayerState::contact_cmd`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ContactCmd {
+    /// Tick the command was written on (`0` = never); a stale value is ignored.
+    pub tick: u32,
+    pub vel: Vec2,
+}
+
+impl PartialEq for ContactCmd {
+    /// Transient per-tick scratch never takes part in state equality.
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+impl Eq for ContactCmd {}
+
+/// Grounded keeper live-ball branch (FIFA 18 TU 1.06 gather, FIFA 21 chained save, FIFA 11 /
+/// FC 26 scramble facing the ball): which exit of the post-save state machine is running.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GkRecovery {
+    /// `GK_BRANCH_*`: 0 dead-ball budget (or not grounded), 1 gather, 2 chained re-dive,
+    /// 3 scramble up.
+    pub branch: u8,
+    /// Chained dives since the keeper last stood (`<= GK_MAX_CHAIN`; no third dive without standing).
+    pub chain: u8,
+    /// GatherFromGround: ticks until the hands reach the ball (counts down to 0).
+    pub gather_ticks: u8,
+}
+
+/// Dead-ball get-up budget ([`GETUP_TOTAL_TICKS`]): ball held, dead, far, or still airborne.
+pub const GK_BRANCH_DEAD_BALL: u8 = 0;
+/// GatherFromGround: a loose ball within arm reach of the lying keeper.
+pub const GK_BRANCH_GATHER: u8 = 1;
+/// Chained reflex re-dive from the landing pose at a follow-up shot.
+pub const GK_BRANCH_REDIVE: u8 = 2;
+/// ScrambleUp: live ball within 4 m but out of reach; get up facing the ball.
+pub const GK_BRANCH_SCRAMBLE: u8 = 3;
+/// At most one chained save from the ground before the keeper must stand again.
+pub const GK_MAX_CHAIN: u8 = 1;
 
 pub const fn full_balance_budget() -> u16 {
     1_000
@@ -268,6 +328,11 @@ pub struct SteerDebug {
     pub desired: Vec2,
     pub selected: Vec2,
     pub filtered: Vec2,
+    /// The velocity after the motion limits and before any contact stage (the non-penetration
+    /// constraint, the hard-core response, the outcome ladder): the stick's command for a
+    /// human-controlled player. `psfc-replay` compares it with the end-of-tick velocity to measure
+    /// the heading change contact induces.
+    pub pre_contact: Vec2,
 }
 
 impl PartialEq for SteerDebug {
@@ -1643,6 +1708,20 @@ impl MatchState {
                     h.u16(p.balance_budget);
                     h.u8(p.jostle_partner);
                     h.u8(p.jostle_ticks);
+                }
+                // Human contact stumble: hashed only while one runs, so states without one hash
+                // exactly as before.
+                if p.contact_stumble_ticks != 0 || p.contact_stumble_speed_milli != 0 {
+                    h.u8(0xC6);
+                    h.u8(p.contact_stumble_ticks);
+                    h.u16(p.contact_stumble_speed_milli);
+                }
+                // Live-ball branch: hashed only when non-default (keeps older hashes).
+                if p.gk_recovery != GkRecovery::default() {
+                    h.u8(0xC7);
+                    h.u8(p.gk_recovery.branch);
+                    h.u8(p.gk_recovery.chain);
+                    h.u8(p.gk_recovery.gather_ticks);
                 }
                 h.u8(p.yellow_cards);
                 h.u8(u8::from(p.sent_off));

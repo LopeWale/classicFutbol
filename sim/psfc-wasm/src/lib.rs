@@ -68,6 +68,12 @@ thread_local! {
     static SESSION: RefCell<Option<WasmSession>> = const { RefCell::new(None) };
 }
 
+/// Contact render word (contract §3.2) with the keeper live-ball branch in bits `29..=30`
+/// (`docs/round5-sim-renderer-contract.md`).
+fn contact_render_word(p: &psfc_sim::PlayerState) -> u32 {
+    p.contact.pack_word() | (u32::from(p.gk_recovery.branch & 0x3) << 29)
+}
+
 fn set_output_bytes(bytes: Vec<u8>) -> usize {
     let len = bytes.len();
     OUTPUT_BUF.with(|b| {
@@ -622,10 +628,11 @@ pub extern "C" fn sim_pack_render_state() -> usize {
             // - bits `16..=25`: `contact_strength_permille` (1000 = 6 m/s closing at onset, x0.92
             //   decay per tick while the contact persists)
             // - bit `26`: `in_contact`, bit `27`: `other_is_carrier`, bit `28`: `yielded_this_tick`
-            // - bits `29..=31`: reserved (0)
+            // - bits `29..=30`: keeper live-ball branch `PlayerState::gk_recovery.branch` (0 dead-ball,
+            //   1 gather, 2 chained re-dive, 3 scramble; 0 for everyone else), bit `31`: reserved (0)
             for side_players in &st.players {
                 for p in side_players {
-                    out.push(p.contact.pack_word() as i32);
+                    out.push(contact_render_word(p) as i32);
                 }
             }
             out.len()
@@ -749,7 +756,7 @@ mod tests {
                     .players
                     .iter()
                     .flatten()
-                    .map(|p| p.contact.pack_word() as i32)
+                    .map(|p| contact_render_word(p) as i32)
                     .collect();
                 let words = PACKED_STATE.with(|b| b.borrow().clone());
                 (st.format.players_per_side, words, expect)
@@ -761,9 +768,9 @@ mod tests {
             assert_eq!(&words[words.len() - 2 * pps..], &expect[..]);
             seen += expect.iter().filter(|&&w| (w >> 26) & 1 == 1).count();
             for &w in &expect {
-                let c = psfc_sim::ContactInfo::unpack_word(w as u32);
-                assert_eq!(c.pack_word() as i32, w);
-                assert_eq!((w as u32) >> 29, 0);
+                let c = psfc_sim::ContactInfo::unpack_word(w as u32 & 0x1FFF_FFFF);
+                assert_eq!(c.pack_word() as i32, w & 0x1FFF_FFFF);
+                assert_eq!((w as u32) >> 31, 0);
             }
         }
         assert!(seen > 0, "no contact word set in 40 s");
