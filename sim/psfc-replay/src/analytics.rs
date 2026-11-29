@@ -210,6 +210,13 @@ const REBOUND_GOAL_TICKS: u32 = 120;
 /// Round-5 fix: a grounded keeper counts as "down with a live ball" while the ball is in open play,
 /// not in his hands, and within this distance of him.
 const LIVE_BALL_RANGE_MM: i64 = 4_000;
+/// Keeper live-ball branch: a parry "comes to rest" in the central channel when, at rest, it is
+/// within this depth of the goal line and between the posts (sim GK_CENTRAL_CHANNEL_DEPTH_MM).
+const PARRY_CHANNEL_DEPTH_M: f64 = 6.0;
+/// A followed parry is at rest once its ground speed falls below this (m/s).
+const PARRY_REST_SPEED_MPS: f64 = 1.0;
+/// A followed parry is resolved at the latest this many ticks after the save.
+const PARRY_FOLLOW_TICKS: u32 = 240;
 
 /// Round 5: one goalkeeper dive being followed from its first Diving tick.
 #[derive(Clone, Copy)]
@@ -683,6 +690,14 @@ struct SideAcc {
     hc_stumble_len: Mean,
     /// Per slot: tick the current stumble started (None when not stumbling or not tracked).
     hc_stumble_start: Vec<Option<u32>>,
+    /// Live-ball branch split of dive_live_ball_down_ticks (PlayerState::gk_recovery.branch):
+    /// [dead-ball, gather, re-dive, scramble], plus the airborne subset of dead-ball.
+    live_down_branch: [u64; 4],
+    live_down_airborne: u64,
+    /// Parries / body blocks followed to where they come to rest, and how many rest in the
+    /// central channel (PARRY_CHANNEL_DEPTH_M in front of goal, between the posts) or go in.
+    parry_tracked: u64,
+    parry_central: u64,
 }
 
 /// An active defensive-transition episode of the side that lost the ball.
@@ -755,6 +770,14 @@ fn dive_step(a: &mut SideAcc, slot: usize, p: &PlayerState, tick: u32, gs: bool,
     }
     if live_near && p.action.is_dive_lifecycle() {
         a.dive_live_ball_down_ticks += 1;
+        let b = usize::from(p.gk_recovery.branch).min(3);
+        a.live_down_branch[b] += 1;
+        if let PlayerActionState::Diving { ticks_left, kind, .. } = p.action {
+            let k = usize::from(psfc_sim::state::effective_dive_kind(kind));
+            if b == 0 && psfc_sim::state::dive_elapsed_ticks(ticks_left, kind) < psfc_sim::DIVE_GROUND_TICKS[k] {
+                a.live_down_airborne += 1;
+            }
+        }
     }
     let diving = matches!(p.action, PlayerActionState::Diving { .. });
     let down = p.z <= Fp::from_milli(DIVE_DOWN_Z_MM);
@@ -925,6 +948,8 @@ pub fn analyze_seed(cfg: &AnalyzeConfig, seed: u64) -> Result<SeedReport, String
     let mut gk_line_hist: Vec<[f32; 2]> = vec![[0.0, 0.0]];
     let mut last_shot_tick: [Option<u32>; 2] = [None, None];
     let mut last_parry_tick: [Option<u32>; 2] = [None, None];
+    // Parry being followed to rest: (save tick, opponent score at the save).
+    let mut parry_follow: [Option<(u32, u16)>; 2] = [None, None];
     let mut prev_score = sim.state().score;
     let mut prev_gk_owner = [false, false];
     let mut open_ticks_total: u64 = 0;
@@ -1079,6 +1104,7 @@ pub fn analyze_seed(cfg: &AnalyzeConfig, seed: u64) -> Result<SeedReport, String
                     } else {
                         acc[s].gk_parries += 1;
                         last_parry_tick[s] = Some(ev.tick);
+                        parry_follow[s] = Some((ev.tick, st.score[ev.team.opponent().index()]));
                     }
                 }
                 _ => {}
@@ -1111,6 +1137,35 @@ pub fn analyze_seed(cfg: &AnalyzeConfig, seed: u64) -> Result<SeedReport, String
                     }
                     None => acc[conceding].goals_conceded_no_shot += 1,
                 }
+            }
+        }
+        // Parry landing zone: where each followed parry comes to rest (or is first played).
+        for side in [TeamSide::Home, TeamSide::Away] {
+            let s = side.index();
+            let Some((t0, opp_score)) = parry_follow[s] else {
+                continue;
+            };
+            if st.tick <= t0 {
+                continue;
+            }
+            let conceded = st.score[side.opponent().index()] > opp_score;
+            let ball = v2(st.ball.pos.xy());
+            let speed = v2(st.ball.vel.xy());
+            let speed = (speed.0 * speed.0 + speed.1 * speed.1).sqrt();
+            let touched_since = st.ball.last_touch_player != Some((side, 0));
+            let done = conceded
+                || !open
+                || st.ball.owner.is_some()
+                || touched_since
+                || speed < PARRY_REST_SPEED_MPS
+                || st.tick.saturating_sub(t0) >= PARRY_FOLLOW_TICKS;
+            if done {
+                let (_, _, depth) = box_flags(st, side, ball);
+                let goal_hw = st.format.goal_width_mm as f64 / 2_000.0;
+                let central = conceded || (open && depth <= PARRY_CHANNEL_DEPTH_M && ball.1.abs() <= goal_hw);
+                acc[s].parry_tracked += 1;
+                acc[s].parry_central += u64::from(central);
+                parry_follow[s] = None;
             }
         }
         prev_score = st.score;
@@ -2136,6 +2191,22 @@ pub fn analyze_seed(cfg: &AnalyzeConfig, seed: u64) -> Result<SeedReport, String
             "gk.dive.live_ball_down_ticks_per_10min".into(),
             per10(a.dive_live_ball_down_ticks),
         );
+        for (name, c) in [
+            ("dead_ball", a.live_down_branch[0]),
+            ("gather", a.live_down_branch[1]),
+            ("redive", a.live_down_branch[2]),
+            ("scramble", a.live_down_branch[3]),
+            ("airborne", a.live_down_airborne),
+        ] {
+            m.insert(format!("gk.dive.live_ball_down.{name}_ticks_per_10min"), per10(c));
+        }
+        let saves_ev = a.gk_catches + a.gk_parries + a.gk_tips;
+        if saves_ev > 0 {
+            m.insert("gk.catch_share_pct".into(), pct(a.gk_catches, saves_ev));
+        }
+        if a.parry_tracked > 0 {
+            m.insert("gk.parry_central_rest_pct".into(), pct(a.parry_central, a.parry_tracked));
+        }
         m.insert(
             "gk.dive.frozen_ticks_per_10min".into(),
             per10(a.dive_frozen_ticks),
@@ -2785,6 +2856,9 @@ pub fn metric_definitions() -> BTreeMap<String, String> {
         ("human.stumble_mean_ticks", "Steering-authority round. Mean length in ticks of those stumble episodes (open-play ticks from onset until neither stumble state is active)."),
         ("gk.rebound_goals_conceded", "Round-5 fix. Goals conceded within 120 ticks (2 s) of this side's keeper's own parry or tip-over (MatchEventType::Save not classified as a catch): the rebound the keeper could not get up for."),
         ("gk.dive.live_ball_down_ticks / live_ball_down_ticks_per_10min", "Round-5 fix. Ticks the keeper spends in Diving or GettingUp while the ball is in open play, not in his hands, and within 4 m of him: time he is out of action with a live ball next to him. Per match and per 10 open-play minutes."),
+        ("gk.dive.live_ball_down.<branch>_ticks_per_10min", "Keeper live-ball branch split of gk.dive.live_ball_down_ticks per 10 open-play minutes, by PlayerState::gk_recovery.branch on the tick: gather (GatherFromGround, hands on the way to a loose ball within reach), redive (a chained reflex dive from the ground at a follow-up shot), scramble (ScrambleUp: live ball within 4 m but out of reach), dead_ball (everything else, mainly the uncut airborne phase of the dive). gather + redive + scramble + dead_ball = live_ball_down_ticks_per_10min; airborne is the subset of dead_ball ticks in the dive proper (Diving before its ground-contact edge: launch, flight and landing, which the branch never cuts)."),
+        ("gk.catch_share_pct", "gk.catches / (gk.catches + gk.parries + gk.tips_over) * 100 (MatchEventType::Save events); omitted from a match without saves. Report target 55-70 % (FIFA 10-14 keepers caught most saves)."),
+        ("gk.parry_central_rest_pct", "% of this keeper's parries (Save events classified as parry, including blocks off his body on the ground) whose ball comes to rest in the central channel, or goes in: the ball is followed from the save until it is owned, touched by anyone, slower than 1 m/s, out of open play or 240 ticks old; central = a goal conceded meanwhile, or at that moment within 6 m of the goal line and between the posts. Omitted without parries. Report target <= 15 %."),
         ("gk.goals_conceded_gk_gt3m_off_line", "Conceded goals where the GK's distance from his own goal line at the tick of the scoring side's last Shot event (within 10 s before the goal) was > 3 m."),
         ("gk.goals_conceded_no_shot_found", "Conceded goals with no Shot event by the scoring side in the preceding 10 s (own goals, deflections); excluded from the line-distance check."),
         ("gk.line_dist_at_conceded_shot_mean_m", "Mean GK line distance at the attributed shot tick over conceded goals with a shot found."),

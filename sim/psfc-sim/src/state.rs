@@ -225,6 +225,11 @@ pub struct PlayerState {
     /// hashed or compared.
     #[serde(skip)]
     pub contact_cmd: ContactCmd,
+    /// Keeper live-ball branch while grounded after a dive (`docs/goalkeeper-dive-lifecycle.md`,
+    /// "Live-ball branch"). All zero outside the dive lifecycle; old snapshots load as zero and it
+    /// is hashed only when non-default.
+    #[serde(default)]
+    pub gk_recovery: GkRecovery,
 }
 
 /// See [`PlayerState::contact_cmd`].
@@ -242,6 +247,30 @@ impl PartialEq for ContactCmd {
     }
 }
 impl Eq for ContactCmd {}
+
+/// Grounded keeper live-ball branch (FIFA 18 TU 1.06 gather, FIFA 21 chained save, FIFA 11 /
+/// FC 26 scramble facing the ball): which exit of the post-save state machine is running.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GkRecovery {
+    /// `GK_BRANCH_*`: 0 dead-ball budget (or not grounded), 1 gather, 2 chained re-dive,
+    /// 3 scramble up.
+    pub branch: u8,
+    /// Chained dives since the keeper last stood (`<= GK_MAX_CHAIN`; no third dive without standing).
+    pub chain: u8,
+    /// GatherFromGround: ticks until the hands reach the ball (counts down to 0).
+    pub gather_ticks: u8,
+}
+
+/// Dead-ball get-up budget ([`GETUP_TOTAL_TICKS`]): ball held, dead, far, or still airborne.
+pub const GK_BRANCH_DEAD_BALL: u8 = 0;
+/// GatherFromGround: a loose ball within arm reach of the lying keeper.
+pub const GK_BRANCH_GATHER: u8 = 1;
+/// Chained reflex re-dive from the landing pose at a follow-up shot.
+pub const GK_BRANCH_REDIVE: u8 = 2;
+/// ScrambleUp: live ball within 4 m but out of reach; get up facing the ball.
+pub const GK_BRANCH_SCRAMBLE: u8 = 3;
+/// At most one chained save from the ground before the keeper must stand again.
+pub const GK_MAX_CHAIN: u8 = 1;
 
 pub const fn full_balance_budget() -> u16 {
     1_000
@@ -1686,6 +1715,13 @@ impl MatchState {
                     h.u8(0xC6);
                     h.u8(p.contact_stumble_ticks);
                     h.u16(p.contact_stumble_speed_milli);
+                }
+                // Live-ball branch: hashed only when non-default (keeps older hashes).
+                if p.gk_recovery != GkRecovery::default() {
+                    h.u8(0xC7);
+                    h.u8(p.gk_recovery.branch);
+                    h.u8(p.gk_recovery.chain);
+                    h.u8(p.gk_recovery.gather_ticks);
                 }
                 h.u8(p.yellow_cards);
                 h.u8(u8::from(p.sent_off));

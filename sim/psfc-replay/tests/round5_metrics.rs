@@ -6,7 +6,7 @@
 use std::process::Command;
 
 /// Keys every match must report (counters and rates, present even when zero).
-const ALWAYS: [&str; 17] = [
+const ALWAYS: [&str; 23] = [
     "collisions.depth.running_ticks_gt5cm_per_10min",
     "collisions.depth.running_ticks_gt10cm_per_10min",
     "gk.dive.per_10min",
@@ -24,6 +24,13 @@ const ALWAYS: [&str; 17] = [
     "collisions.depth.carrier_ticks_gt5cm_per_10min",
     "collisions.depth.carrier_ticks_gt10cm_per_10min",
     "collisions.depth.restart_onset_episodes_per_10min",
+    // Keeper live-ball branch split (sums to live_ball_down_ticks_per_10min).
+    "gk.dive.live_ball_down_ticks_per_10min",
+    "gk.dive.live_ball_down.dead_ball_ticks_per_10min",
+    "gk.dive.live_ball_down.gather_ticks_per_10min",
+    "gk.dive.live_ball_down.redive_ticks_per_10min",
+    "gk.dive.live_ball_down.scramble_ticks_per_10min",
+    "gk.dive.live_ball_down.airborne_ticks_per_10min",
 ];
 
 /// Conditional means (omitted from a match without samples); a 10-minute hard match always dives.
@@ -36,12 +43,15 @@ const MEANS: [&str; 3] = [
 /// Conditional means that need an overlap episode of the given kind. Since the round-5 contact
 /// solver a short match can have no deep (> 5 cm) or carrier episode at all, so these are only
 /// checked for finiteness when present.
-const OPTIONAL_MEANS: [&str; 5] = [
+const OPTIONAL_MEANS: [&str; 7] = [
     "collisions.depth.mean_cm",
     "collisions.depth.carrier_episode_mean_ticks",
     "collisions.depth.onset_closing_speed_mean_mps",
     "collisions.depth.onset_closing_speed_deep_mean_mps",
     "collisions.depth.onset_closing_speed_shallow_mean_mps",
+    // Keeper shares: omitted from a side's match without saves / parries.
+    "gk.catch_share_pct",
+    "gk.parry_central_rest_pct",
 ];
 
 #[test]
@@ -91,6 +101,21 @@ fn round5_metrics_are_present_and_finite() {
         }
         for k in ALWAYS.iter().filter(|k| !k.contains("speed")) {
             assert!(get(k) >= 0.0, "{k} must be non-negative");
+        }
+        // The branch split adds up to the live-ball down time; airborne is part of dead-ball.
+        let split: f64 = ["dead_ball", "gather", "redive", "scramble"]
+            .iter()
+            .map(|b| get(&format!("gk.dive.live_ball_down.{b}_ticks_per_10min")))
+            .sum();
+        assert!((split - get("gk.dive.live_ball_down_ticks_per_10min")).abs() < 1e-6);
+        assert!(
+            get("gk.dive.live_ball_down.airborne_ticks_per_10min")
+                <= get("gk.dive.live_ball_down.dead_ball_ticks_per_10min") + 1e-9
+        );
+        for k in ["gk.catch_share_pct", "gk.parry_central_rest_pct"] {
+            if let Some(x) = map[k].as_f64() {
+                assert!((0.0..=100.0).contains(&x), "{k} = {x}");
+            }
         }
         // Lifecycle ordering: down <= diving duration <= time back to Normal.
         assert!(get("gk.dive.down_mean_ticks") <= get("gk.dive.duration_mean_ticks") + 1e-9);

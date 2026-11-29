@@ -136,6 +136,7 @@ impl MatchSimulation {
                     contact_stumble_ticks: 0,
                     contact_stumble_speed_milli: 0,
                     contact_cmd: crate::state::ContactCmd::default(),
+                    gk_recovery: crate::state::GkRecovery::default(),
                 });
                 stats.push(PlayerMatchStats {
                     footballer_id: p.footballer_id.clone(),
@@ -2672,6 +2673,11 @@ impl MatchSimulation {
                     p.vz = Fp::ZERO;
                 }
             }
+            // No live ball: a gather in progress is abandoned (dead-ball budget).
+            if p.gk_recovery.branch == crate::state::GK_BRANCH_GATHER {
+                p.gk_recovery.branch = crate::state::GK_BRANCH_DEAD_BALL;
+                p.gk_recovery.gather_ticks = 0;
+            }
             p.action = match p.action {
                 PlayerActionState::Diving { .. } | PlayerActionState::GettingUp { .. } => {
                     step_dive_lifecycle(p);
@@ -2740,6 +2746,203 @@ impl MatchSimulation {
                 ticks_left: cooldown_ticks,
             };
         }
+    }
+
+    /// Lateral sign (`+1` / `-1` along `y`) for a keeper's parry or body deflection: the nearer
+    /// touchline for a ball off centre, else the side with more room from opposing outfielders.
+    fn gk_parry_lat_sign(&self, side: TeamSide, ball_y: Fp) -> Fp {
+        if ball_y.abs() >= Fp::from_milli(650) {
+            return if ball_y >= Fp::ZERO { Fp::ONE } else { Fp::NEG_ONE };
+        }
+        let attack_sign = side.attack_sign(self.state.second_half_swapped());
+        let own_goal_x = Fp::from_milli(-attack_sign * self.state.format.half_length().to_milli());
+        let mut pos_y_clear = Fp::from_milli(15_000);
+        let mut neg_y_clear = Fp::from_milli(15_000);
+        let test_x = own_goal_x + Fp::from_milli(attack_sign * 4_500);
+        for opp in self.state.players[side.opponent().index()].iter().skip(1) {
+            if !opp.sent_off {
+                pos_y_clear = pos_y_clear.min(opp.pos.dist(Vec2::new(test_x, Fp::from_milli(5_500))));
+                neg_y_clear = neg_y_clear.min(opp.pos.dist(Vec2::new(test_x, Fp::from_milli(-5_500))));
+            }
+        }
+        if pos_y_clear >= neg_y_clear {
+            Fp::ONE
+        } else {
+            Fp::NEG_ONE
+        }
+    }
+
+    /// Where a deflection from the keeper of `side` ends: `false` if it would go into his goal or
+    /// come to rest (or be stopped by the 4 s horizon) inside the central channel
+    /// (`GK_CENTRAL_CHANNEL_DEPTH_MM` in front of goal, between the posts); `true` once it leaves
+    /// the pitch elsewhere or rests outside the channel. Spin-free free-ball model.
+    fn gk_deflection_is_safe(&self, side: TeamSide, from: Vec3, vel: Vec3) -> bool {
+        let attack_sign = side.attack_sign(self.state.second_half_swapped());
+        let into = Fp::from_int(attack_sign as i32);
+        let half_len = self.state.format.half_length();
+        let half_wid = self.state.format.half_width();
+        let own_goal_x = -into.mul(half_len);
+        let goal_hw = self.state.format.goal_half_width();
+        let goal_h = self.state.format.goal_height();
+        let is_5v5 = self.state.format.players_per_side <= 6;
+        let in_channel = |pos: Vec3| {
+            (pos.x - own_goal_x).mul(into) <= Fp::from_milli(GK_CENTRAL_CHANNEL_DEPTH_MM)
+                && pos.y.abs() <= goal_hw
+        };
+        let mut pos = from;
+        let mut v = vel;
+        let mut spin_side = Fp::ZERO;
+        let mut spin_top = Fp::ZERO;
+        for _ in 0..240 {
+            step_free_ball_kinematics(&mut pos, &mut v, &mut spin_side, &mut spin_top, is_5v5);
+            if (pos.x - own_goal_x).mul(into) < Fp::ZERO {
+                // Over his own goal line: a goal between the posts under the bar, else a corner.
+                return !(pos.y.abs() <= goal_hw && pos.z <= goal_h);
+            }
+            if pos.y.abs() > half_wid || pos.x.abs() > half_len {
+                return true;
+            }
+            if v.xy().len() < Fp::from_milli(GK_DEFLECTION_REST_MM_S) && pos.z <= Fp::from_milli(150) {
+                return !in_channel(pos);
+            }
+        }
+        !in_channel(pos)
+    }
+
+    /// Steers a keeper deflection `vel` (from `from`) so it neither goes into the goal nor rests
+    /// in the central channel: keep the planned direction if it is safe, else turn it toward the
+    /// touchline in steps (same speed), then try the other touchline; the most lateral attempt
+    /// is the fallback.
+    fn steer_gk_deflection(&self, side: TeamSide, from: Vec3, vel: Vec3) -> Vec3 {
+        if self.gk_deflection_is_safe(side, from, vel) {
+            return vel;
+        }
+        let attack_sign = side.attack_sign(self.state.second_half_swapped());
+        let into = Fp::from_int(attack_sign as i32);
+        let base_speed = vel.xy().len().max(Fp::from_milli(1_000));
+        let lat_sign = if vel.y >= Fp::ZERO { Fp::ONE } else { Fp::NEG_ONE };
+        // (forward permille, lateral permille) of the planned speed: from 30 degrees off the
+        // touchline into the pitch down to straight at it.
+        const TURNS: [(i64, i64); 4] = [(500, 866), (342, 940), (174, 985), (0, 1_000)];
+        // A soft deflection that cannot clear the channel at its own pace is pushed harder
+        // (up to `GK_DEFLECTION_MAX_PUSH_MM_S`).
+        const PUSH: [i64; 4] = [1_000, 1_500, 2_200, 3_000];
+        let mut last = vel;
+        for &push in &PUSH {
+            let speed = base_speed
+                .mul(Fp::from_milli(push))
+                .min(Fp::from_milli(GK_DEFLECTION_MAX_PUSH_MM_S).max(base_speed));
+            for sign in [lat_sign, -lat_sign] {
+                for &(f, l) in &TURNS {
+                    let cand = Vec3::new(
+                        into.mul(speed.mul(Fp::from_milli(f))),
+                        sign.mul(speed.mul(Fp::from_milli(l))),
+                        vel.z,
+                    );
+                    if self.gk_deflection_is_safe(side, from, cand) {
+                        return cand;
+                    }
+                    if sign == lat_sign {
+                        last = cand;
+                    }
+                }
+            }
+        }
+        last
+    }
+
+    /// Grounded torso as a ball collider (report recommendation 5; FIFA 18 TU3, FIFA 21, FIFA 22
+    /// TU4): a keeper lying in his get-up (capsule `GK_BODY_HALF_LEN_MM` either side of his centre
+    /// along the lying direction, radius `GK_BODY_RADIUS_MM`, up to `GK_BODY_MAX_Z_MM`) blocks a
+    /// low ball moving into him. The block loses most of the ball's pace and is steered like a
+    /// parry. Returns `true` when it handled the ball this tick.
+    fn resolve_grounded_keeper_body(&mut self) -> bool {
+        let dt = Fp::from_ratio(1, TICKS_PER_SECOND as i64);
+        let ball_xy = self.state.ball.pos.xy();
+        let ball_vel = self.state.ball.vel;
+        let prev_xy = ball_xy - ball_vel.xy().scale(dt);
+        if self.state.ball.pos.z > Fp::from_milli(GK_BODY_MAX_Z_MM) || ball_vel.xy().len() < Fp::from_milli(1_500) {
+            return false;
+        }
+        for side in [TeamSide::Home, TeamSide::Away] {
+            let s_idx = side.index();
+            let Some(gk) = self.state.players[s_idx].first() else {
+                continue;
+            };
+            let PlayerActionState::GettingUp { dir, .. } = gk.action else {
+                continue;
+            };
+            if gk.sent_off
+                || self
+                    .state
+                    .ball
+                    .kicker_lockout
+                    .is_some_and(|(ls, li, left)| ls == side && li == 0 && left > 0)
+            {
+                continue;
+            }
+            let axis = if dir.len() > Fp::from_milli(100) { dir.normalize_or_zero() } else { Vec2::new(Fp::ZERO, Fp::ONE) };
+            let a = gk.pos - axis.scale(Fp::from_milli(GK_BODY_HALF_LEN_MM));
+            let b = gk.pos + axis.scale(Fp::from_milli(GK_BODY_HALF_LEN_MM));
+            let hit_r = Fp::from_milli(GK_BODY_RADIUS_MM + 110);
+            // Sample the ball's path this tick against the torso segment.
+            let mut hit: Option<Vec2> = None;
+            for k in 0..=4_i64 {
+                let pt = prev_xy + (ball_xy - prev_xy).scale(Fp::from_milli(k * 250));
+                let (d, t) = point_to_segment_dist_and_t(pt, a, b);
+                if d <= hit_r {
+                    hit = Some(a + (b - a).scale(t));
+                    break;
+                }
+            }
+            let Some(closest) = hit else {
+                continue;
+            };
+            let normal = (ball_xy - closest).normalize_or_zero();
+            if normal.dot(ball_vel.xy()) >= Fp::ZERO {
+                continue; // already moving away from the body
+            }
+            let attack_sign = side.attack_sign(self.state.second_half_swapped());
+            let vel_toward_own_goal = if attack_sign > 0 { -ball_vel.x } else { ball_vel.x };
+            let was_shot_threat = self.state.ball.last_touch_team == Some(side.opponent())
+                && vel_toward_own_goal > Fp::from_milli(5_400);
+            let out_speed = ball_vel
+                .xy()
+                .len()
+                .mul(Fp::from_milli(GK_BODY_RESTITUTION_PERMILLE))
+                .clamp(Fp::from_milli(2_500), Fp::from_milli(11_000));
+            let lat = self.gk_parry_lat_sign(side, self.state.ball.pos.y);
+            let into = Fp::from_int(attack_sign as i32);
+            let planned = Vec3::new(
+                into.mul(out_speed.mul(Fp::from_milli(500))),
+                lat.mul(out_speed.mul(Fp::from_milli(866))),
+                Fp::from_milli(800),
+            );
+            let from = self.state.ball.pos;
+            self.state.ball.vel = self.steer_gk_deflection(side, from, planned);
+            self.state.ball.spin_side = Fp::ZERO;
+            self.state.ball.spin_top = Fp::ZERO;
+            self.state.ball.kicker_lockout = Some((side, 0, 18));
+            self.state.ball.shot_launched_tick = 0;
+            self.state.ball.pass_in_flight = None;
+            self.state.ball.assist_candidate = None;
+            self.set_last_touch(side, 0);
+            if was_shot_threat {
+                self.state.ball.pending_shot_on_target = None;
+                self.state.player_stats[s_idx][0].saves += 1;
+                let pid = self.state.players[s_idx][0].footballer_id.clone();
+                let pname = self.state.players[s_idx][0].name.clone();
+                self.emit_event(
+                    MatchEventType::Save,
+                    side,
+                    Some(pid),
+                    None,
+                    format!("{pname} blocks it with his body on the ground!"),
+                );
+            }
+            return true;
+        }
+        false
     }
 
     fn step_celebration_drift(&mut self, scoring_team: TeamSide, scorer_idx: usize) {
@@ -3340,6 +3543,12 @@ impl MatchSimulation {
                         None
                     };
                     let p = &mut self.state.players[s_idx][idx];
+                    if !p.action.is_dive_lifecycle()
+                        && p.gk_recovery != crate::state::GkRecovery::default()
+                    {
+                        // Back on his feet (or reset by a restart): the live-ball branch ends.
+                        p.gk_recovery = crate::state::GkRecovery::default();
+                    }
                     let gk_in_own_box = is_gk
                         && (p.pos.x - own_goal_x_now).abs() <= own_box_depth
                         && p.pos.y.abs() <= own_box_hw;
@@ -3404,14 +3613,27 @@ impl MatchSimulation {
                             }
                         }
                         PlayerActionState::Diving { .. } | PlayerActionState::GettingUp { .. } => {
-                            // Round-5 fix: with a live ball next to him the grounded keeper
-                            // scrambles up instead of finishing the dead-ball get-up budget.
-                            let gk_owns = self.state.ball.owner.map(|(os, oi)| (os.index(), oi))
-                                == Some((s_idx, idx));
-                            let ball_live =
-                                matches!(self.state.phase, MatchPhase::OpenPlay) && !gk_owns;
-                            scramble_for_live_ball(p, self.state.ball.pos.xy(), ball_live);
-                            step_dive_lifecycle(p);
+                            // Live-ball branch (gather / chained re-dive / scramble / dead-ball
+                            // budget) before the lifecycle step, keeper slot only.
+                            let step = if is_gk {
+                                let ctx = GkBranchCtx {
+                                    side,
+                                    open_play: is_open_play,
+                                    tick: current_tick,
+                                    is_5v5,
+                                    into: side_attack_sign,
+                                    own_goal_x: own_goal_x_now,
+                                    goal_hw: goal_hw_now,
+                                    box_depth: own_box_depth,
+                                    box_hw: own_box_hw,
+                                };
+                                gk_live_ball_branch(p, &mut self.state.ball, &ctx)
+                            } else {
+                                GkBranchStep::Continue
+                            };
+                            if step == GkBranchStep::Continue {
+                                step_dive_lifecycle(p);
+                            }
                         }
                         PlayerActionState::Stumbled { ticks_left } => {
                             if ticks_left <= 1 {
@@ -4355,6 +4577,13 @@ impl MatchSimulation {
                         None
                     };
                     let face_target = match p.action {
+                        // ScrambleUp gets up facing the ball (FC 26 October update).
+                        PlayerActionState::GettingUp { .. }
+                            if p.gk_recovery.branch == crate::state::GK_BRANCH_SCRAMBLE
+                                && (ball_xy_now - p.pos).len() > Fp::from_milli(100) =>
+                        {
+                            (ball_xy_now - p.pos).to_bam()
+                        }
                         PlayerActionState::Tackling { .. } | PlayerActionState::GettingUp { .. } => {
                             p.facing_bam
                         }
@@ -6275,6 +6504,9 @@ impl MatchSimulation {
         if self.state.ball.owner.is_some() {
             return;
         }
+        if self.resolve_grounded_keeper_body() {
+            return;
+        }
 
         let dt = Fp::from_ratio(1, TICKS_PER_SECOND as i64);
         let ball_xy = self.state.ball.pos.xy();
@@ -6362,9 +6594,15 @@ impl MatchSimulation {
                         }
                     };
                     let d_min = p.pos.dist(ball_xy).min(swept_d);
+                    // A chained re-dive from the ground reaches no higher than 1.0 m.
+                    let reach_z_mm = if p.gk_recovery.branch == crate::state::GK_BRANCH_REDIVE {
+                        REDIVE_MAX_Z_MM
+                    } else {
+                        2_320
+                    };
                     (
                         Fp::from_milli(reach_r_mm),
-                        Fp::from_milli(2_320) + p.z,
+                        Fp::from_milli(reach_z_mm) + p.z,
                         d_min,
                         d_min.to_milli(),
                     )
@@ -6506,11 +6744,8 @@ impl MatchSimulation {
             let was_shot_threat = vel_toward_own_goal > Fp::from_milli(5_400);
             let close_range_strike =
                 was_live_shot && gk_pos.dist(shot_origin_snap) < Fp::from_milli(7_200);
-            let catch_limit = if close_range_strike {
-                Fp::from_milli(11_500 + gk_attr * 30)
-            } else {
-                Fp::from_milli(12_800 + gk_attr * 44)
-            };
+            // A gentle ball (crosses, back-pass-free loose balls, tame shots) is always held.
+            let catch_limit = Fp::from_milli(GK_CERTAIN_CATCH_MM_S);
             self.state.manual_switch_lock[s_idx] = 0;
             // GK save confirms any tentative on-target shot (clear without decrementing!)
             self.state.ball.pending_shot_on_target = None;
@@ -6549,7 +6784,59 @@ impl MatchSimulation {
                 return;
             }
 
-            if ball_speed <= catch_limit {
+            // FIFA 10-14 keepers "would catch most balls they touched" (EA, FIFA 15 keeper
+            // rewrite) and Handling sets catch-versus-parry frequency (report recommendation 6).
+            // Below `GK_CERTAIN_CATCH_MM_S` the catch is certain; up to the torso limit
+            // (`6.0 + 0.2 * goalkeeping` m/s: 20 m/s at 70, 24 m/s at 90) it is a deterministic RNG
+            // roll that halves at full extension, loses 40 % with an attacker in body range, falls
+            // 15 % toward the limit speed and rises with handling. Faster shots are parried.
+            // [Estimate] numbers.
+            let catch_now = ball_speed <= catch_limit || {
+                let torso_limit = Fp::from_milli(GK_TORSO_CATCH_BASE_MM_S + GK_TORSO_CATCH_PER_POINT_MM_S * gk_attr);
+                // A hard shot under the bar (or a riser met by an airborne keeper) is tipped
+                // over, never plucked: the same test as the tip-over branch below.
+                let under_bar = was_shot_threat
+                    && (ball_z > self.state.format.goal_height() - Fp::from_milli(820)
+                        || (gk_z > Fp::from_milli(120)
+                            && ball_z > Fp::from_milli(1_480)
+                            && self.state.ball.vel.z > Fp::from_milli(-400)))
+                    && (ball_xy.x - own_goal_x).abs() <= Fp::from_milli(3_800)
+                    && ball_xy.y.abs() <= self.state.format.goal_half_width();
+                if ball_speed > torso_limit || crowded_high_cross || under_bar {
+                    false
+                } else {
+                    let (seg_d, _) = point_to_segment_dist_and_t(gk_pos, prev_ball_xy, ball_xy);
+                    let torso_gap_mm = seg_d.min(gk_pos.dist(ball_xy)).to_milli();
+                    let full_reach_mm = match self.state.players[s_idx][0].action {
+                        PlayerActionState::Diving { .. } => 1_050 + 440 + 2 * gk_attr,
+                        _ => 530 + 2 * gk_attr,
+                    };
+                    let lat_ext = ((torso_gap_mm - GK_TORSO_GAP_MM) * 1_000
+                        / (full_reach_mm - GK_TORSO_GAP_MM).max(1))
+                    .clamp(0, 1_000);
+                    let rel_z_mm = (ball_z - gk_z).to_milli();
+                    let high_ext = ((rel_z_mm - GK_TORSO_MAX_Z_MM) * 1_000 / 700).clamp(0, 1_000);
+                    let ext = lat_ext.max(high_ext);
+                    let mut p_catch = 1_000 - (GK_CATCH_FULL_EXTENSION_LOSS_PERMILLE * ext) / 1_000;
+                    // Harder shots stick less often: linear loss up to the torso limit.
+                    let over = (ball_speed - catch_limit).to_milli().max(0);
+                    let span = (torso_limit - catch_limit).to_milli().max(1);
+                    p_catch = (p_catch * (1_000 - (GK_CATCH_SPEED_LOSS_PERMILLE * over) / span)) / 1_000;
+                    let contested = self.state.players[side.opponent().index()]
+                        .iter()
+                        .skip(1)
+                        .any(|o| !o.sent_off && o.pos.dist(ball_xy) <= Fp::from_milli(GK_CATCH_CONTEST_RANGE_MM));
+                    if contested {
+                        p_catch = (p_catch * (1_000 - GK_CATCH_CONTESTED_LOSS_PERMILLE)) / 1_000;
+                    }
+                    if close_range_strike {
+                        p_catch = (p_catch * 850) / 1_000;
+                    }
+                    p_catch = (p_catch * (700 + 4 * gk_attr).min(1_000)) / 1_000;
+                    i64::from(self.state.rng.range_i32(0, 999)) < p_catch
+                }
+            };
+            if catch_now {
                 // Clean catch (on ground or plucked out of the air at peak jump `IMG_0365`!) -> full possession resets offside
                 self.state.ball.owner = Some((side, 0));
                 self.state.ball.gk_hold_ticks = 105;
@@ -6594,30 +6881,7 @@ impl MatchSimulation {
                     format!("{player_name} tips it over the bar!")
                 } else {
                     // EA FC 24/25/26 Safe Deflection Control: steer parries wide away from poaching opposing forwards!
-                    let parry_y_sign = if self.state.ball.pos.y.abs() >= Fp::from_milli(650) {
-                        if self.state.ball.pos.y >= Fp::ZERO {
-                            Fp::ONE
-                        } else {
-                            Fp::NEG_ONE
-                        }
-                    } else {
-                        let mut pos_y_clear = Fp::from_milli(15_000);
-                        let mut neg_y_clear = Fp::from_milli(15_000);
-                        let test_x = own_goal_x + Fp::from_milli(attack_sign * 4_500);
-                        for opp in self.state.players[side.opponent().index()].iter().skip(1) {
-                            if !opp.sent_off {
-                                pos_y_clear = pos_y_clear
-                                    .min(opp.pos.dist(Vec2::new(test_x, Fp::from_milli(5_500))));
-                                neg_y_clear = neg_y_clear
-                                    .min(opp.pos.dist(Vec2::new(test_x, Fp::from_milli(-5_500))));
-                            }
-                        }
-                        if pos_y_clear >= neg_y_clear {
-                            Fp::ONE
-                        } else {
-                            Fp::NEG_ONE
-                        }
-                    };
+                    let parry_y_sign = self.gk_parry_lat_sign(side, self.state.ball.pos.y);
                     let tip_behind_for_corner = was_shot_threat
                         && self.state.ball.pos.y.abs() > goal_hw - Fp::from_milli(680)
                         && dist_from_line >= Fp::from_milli(550);
@@ -6632,7 +6896,14 @@ impl MatchSimulation {
                             parry_y_sign.mul(Fp::from_milli(11_800)),
                         )
                     };
-                    self.state.ball.vel = Vec3::new(rebound_x, rebound_y, Fp::from_milli(1_800));
+                    // FIFA 20 TU2 / FC 25 TU4 / FC 26 Deflection Control: the parry is checked
+                    // along its predicted path and turned toward the touchline or byline until
+                    // it neither goes in nor comes to rest in the central channel.
+                    self.state.ball.vel = self.steer_gk_deflection(
+                        side,
+                        self.state.ball.pos,
+                        Vec3::new(rebound_x, rebound_y, Fp::from_milli(1_800)),
+                    );
                     format!("{player_name} parries wide!")
                 };
                 self.state.ball.kicker_lockout = Some((side, 0, 18));
@@ -7281,6 +7552,9 @@ impl MatchSimulation {
                 if t >= crate::avoidance::JOSTLE_MAX_TICKS + crate::avoidance::JOSTLE_COOLDOWN_TICKS
                     || (t < crate::avoidance::JOSTLE_MAX_TICKS && !touching(o))
                     || !open_play
+                    // Control switched onto a body mid-jostle: the human is never held in one.
+                    || bodies[k].human
+                    || bodies[o].human
                 {
                     (0, 0)
                 } else {
@@ -8583,36 +8857,305 @@ fn aerial_teammate_airborne(team: &[PlayerState]) -> bool {
         .any(|m| !m.sent_off && (m.z > Fp::ZERO || m.vz != Fp::ZERO))
 }
 
-/// One tick of the dive lifecycle (`Diving` -> `GettingUp` -> `Normal`). Pure tick timeouts: no
-/// exit depends on `z` reaching a threshold, and a dive never outlasts its total. The body takes
-/// off at the launch edge with the vertical speed whose flight lands on the ground-contact edge;
-/// entering `GettingUp` puts it on the turf (`z = 0`, `vz = 0`) whatever the flight did.
-/// Round-5 fix: the dead-ball get-up budget (`GETUP_TOTAL_TICKS`, from coaching practice after a
-/// save) only applies when the keeper has the ball or the ball is dead. With a live rebound next to
-/// him he scrambles instead: the slide is cut right after ground contact and the get-up is capped
-/// to 20 ticks (a third of a second, the keeper acting from his knees as FIFA keepers do), rather than
-/// lying through a full-extension recovery while an attacker walks the loose ball in.
+/// Live-ball branch of the grounded keeper (`docs/goalkeeper-dive-lifecycle.md`, "Live-ball
+/// branch"; spec `reports/FIFA keeper recovery contact and flow.md`, recommendations 1-4).
+/// Evaluated on every open-play tick on which the keeper is on the turf after a dive (Diving past
+/// its ground-contact edge, or GettingUp) and does not hold the ball:
+/// (a) loose ball within arm reach -> GatherFromGround (hands reach it in 12-24 ticks, then he
+///     holds it and the dead-ball get-up budget runs with the ball safe);
+/// (b) follow-up shot arriving within the reflex window -> one chained reflex re-dive from the
+///     landing pose (no third dive without standing);
+/// (c) live ball within 4 m but out of reach -> ScrambleUp: slide cut to 2 ticks, get-up capped at
+///     20, facing turned toward the ball;
+/// (d) otherwise the dead-ball budget (`GETUP_TOTAL_TICKS`). The airborne phase is never cut.
+/// Ticks are [Estimate] values inside the report's bands.
 pub const SCRAMBLE_GETUP_TICKS: u8 = 20;
-const SCRAMBLE_SLIDE_TICKS: u8 = 2;
-/// Ball distance (mm) within which a loose ball counts as a live rebound for the scramble.
-pub const SCRAMBLE_BALL_RANGE_MM: i64 = 4_000;
 
-fn scramble_for_live_ball(p: &mut PlayerState, ball_xy: Vec2, ball_live: bool) {
-    if !ball_live || p.pos.dist(ball_xy) > Fp::from_milli(SCRAMBLE_BALL_RANGE_MM) {
-        return;
-    }
+/// Central channel a parry or body deflection must not come to rest in (report recommendation 5):
+/// this deep in front of the goal line and between the posts. [Estimate]
+pub const GK_CENTRAL_CHANNEL_DEPTH_MM: i64 = 6_000;
+/// A deflected ball slower than this (mm/s) on the turf counts as at rest for the steering check.
+const GK_DEFLECTION_REST_MM_S: i64 = 1_000;
+/// Hardest push (mm/s) the steering gives a soft deflection to clear the channel. [Estimate]
+const GK_DEFLECTION_MAX_PUSH_MM_S: i64 = 9_000;
+/// Grounded torso collider: half length along the lying direction (1.8 m body), radius and the
+/// highest ball it blocks (report: about 1.8 m by 0.25 m, z up to 0.5 m). [Estimate]
+pub const GK_BODY_HALF_LEN_MM: i64 = 900;
+pub const GK_BODY_RADIUS_MM: i64 = 250;
+pub const GK_BODY_MAX_Z_MM: i64 = 500;
+/// Share of the ball's speed kept after a block off the lying body. [Estimate]
+const GK_BODY_RESTITUTION_PERMILLE: i64 = 450;
+
+/// Catch share (report recommendation 6, [Estimate] numbers): torso-reach catch speed limit
+/// `base + per_point * goalkeeping` mm/s (20 m/s at 70, 24 m/s at 90).
+pub const GK_TORSO_CATCH_BASE_MM_S: i64 = 6_000;
+pub const GK_TORSO_CATCH_PER_POINT_MM_S: i64 = 200;
+/// Ball speed (mm/s) at or below which any keeper contact is a clean catch.
+pub const GK_CERTAIN_CATCH_MM_S: i64 = 9_000;
+/// Torso reach: lateral gap from the body centre to the ball path and height above the keeper.
+pub const GK_TORSO_GAP_MM: i64 = 600;
+pub const GK_TORSO_MAX_Z_MM: i64 = 1_600;
+/// P(catch) lost at full extension (about half) and with an attacker in body range (about 40 %).
+pub const GK_CATCH_FULL_EXTENSION_LOSS_PERMILLE: i64 = 500;
+pub const GK_CATCH_CONTESTED_LOSS_PERMILLE: i64 = 400;
+/// P(catch) lost at the torso limit speed relative to a gentle ball (linear in between).
+pub const GK_CATCH_SPEED_LOSS_PERMILLE: i64 = 150;
+/// "Body range": an opposing outfielder this close to the ball at the save.
+pub const GK_CATCH_CONTEST_RANGE_MM: i64 = 1_200;
+const SCRAMBLE_SLIDE_TICKS: u8 = 2;
+/// Ball distance (mm) within which a live ball sends the grounded keeper into ScrambleUp.
+pub const SCRAMBLE_BALL_RANGE_MM: i64 = 4_000;
+/// Arm sweep (mm) added to the glove capsule (`440 + 2 * goalkeeping` mm) for the gather reach
+/// (report: 0.5-0.7 m; 1.0-1.3 m from the torso in total). [Estimate]
+pub const GATHER_SWEEP_MM: i64 = 600;
+/// Hands reach the ball between these many ticks after the gather decision, scaled by distance
+/// (report: 12-24 ticks, bounded by the 0.40 s single-limb push-off). [Estimate]
+pub const GATHER_MIN_TICKS: u8 = 12;
+pub const GATHER_MAX_TICKS: u8 = 24;
+/// Extra distance (mm) the rolling ball may have drifted at hand contact and still be gathered.
+const GATHER_CONTACT_SLOP_MM: i64 = 150;
+/// Highest ball (mm) a lying keeper can gather (the gather is a ground / knee-height scoop).
+const GATHER_MAX_Z_MM: i64 = 900;
+/// Chained re-dive: vertical reach (report: at or below 1.0 m) and lateral reach as permille of
+/// the standing dive reach `1.85 + 0.012 * goalkeeping` m (report: about 50 %). [Estimate]
+pub const REDIVE_MAX_Z_MM: i64 = 1_000;
+pub const REDIVE_REACH_PERMILLE: i64 = 500;
+
+/// Gather reach (mm) of a lying keeper: glove capsule plus the arm sweep.
+#[inline]
+pub fn gk_gather_reach_mm(goalkeeping: i64) -> i64 {
+    crate::ai::DIVE_GLOVE_RADIUS_BASE_MM + 2 * goalkeeping + GATHER_SWEEP_MM
+}
+
+/// The keeper is on the turf after a dive: past the ground-contact edge with the body down, or
+/// getting up.
+fn gk_is_grounded(p: &PlayerState) -> bool {
     match p.action {
         PlayerActionState::Diving {
-            ticks_left,
-            dir,
-            kind,
-            burst_mm_s,
-            takeoff_vz_mm_s,
+            ticks_left, kind, ..
         } => {
             let k = effective_dive_kind(kind) as usize;
-            let grounded = dive_elapsed_ticks(ticks_left, kind) >= crate::state::DIVE_GROUND_TICKS[k]
-                && p.z <= Fp::from_milli(80);
-            if grounded && ticks_left > SCRAMBLE_SLIDE_TICKS {
+            dive_elapsed_ticks(ticks_left, kind) >= DIVE_GROUND_TICKS[k] && p.z <= Fp::from_milli(80)
+        }
+        PlayerActionState::GettingUp { .. } => true,
+        _ => false,
+    }
+}
+
+/// Pitch facts the live-ball branch reads (copied so the keeper and the ball can be borrowed
+/// mutably side by side).
+#[derive(Clone, Copy)]
+struct GkBranchCtx {
+    side: TeamSide,
+    open_play: bool,
+    tick: u32,
+    is_5v5: bool,
+    /// `+1` / `-1`: direction from the keeper's own goal into the pitch along `x`.
+    into: i64,
+    own_goal_x: Fp,
+    goal_hw: Fp,
+    box_depth: Fp,
+    box_hw: Fp,
+}
+
+/// Hands-plane arrival `(ticks from now, y, z)` of a follow-up shot at a grounded keeper, or `None`
+/// when no on-target opponent shot is incoming.
+fn gk_redive_arrival(p: &PlayerState, ball: &BallState, ctx: &GkBranchCtx) -> Option<(u32, Fp, Fp)> {
+    if ball.owner.is_some() || ball.last_touch_team != Some(ctx.side.opponent()) {
+        return None;
+    }
+    let into = Fp::from_int(ctx.into as i32);
+    let vel_toward_goal = -ball.vel.x.mul(into);
+    let live_shot = ball.shot_launched_tick > 0;
+    if vel_toward_goal <= Fp::from_milli(5_200)
+        || (!live_shot && vel_toward_goal <= Fp::from_milli(9_000))
+        || (live_shot
+            && i64::from(ctx.tick.saturating_sub(ball.shot_launched_tick))
+                < crate::ai::DIVE_REACTION_FLOOR_TICKS)
+    {
+        return None;
+    }
+    let hands_x = p.pos.x + into.mul(Fp::from_milli(crate::ai::DIVE_HAND_LEAD_MM));
+    let mut pos = ball.pos;
+    let mut vel = ball.vel;
+    let mut spin_side = ball.spin_side;
+    let mut spin_top = ball.spin_top;
+    let mut t = 0_u32;
+    while t < 60 && (pos.x - hands_x).mul(into) > Fp::ZERO {
+        step_free_ball_kinematics(&mut pos, &mut vel, &mut spin_side, &mut spin_top, ctx.is_5v5);
+        t += 1;
+    }
+    if t >= 60 || pos.y.abs() > ctx.goal_hw + Fp::from_milli(500) {
+        return None;
+    }
+    Some((t.max(1), pos.y, pos.z.max(Fp::ZERO)))
+}
+
+/// What the live-ball branch did this tick (the caller skips the lifecycle step on a re-dive's
+/// launch tick, as for a dive launched from Normal).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GkBranchStep {
+    Continue,
+    Redived,
+}
+
+fn gk_live_ball_branch(p: &mut PlayerState, ball: &mut BallState, ctx: &GkBranchCtx) -> GkBranchStep {
+    use crate::state::{
+        GkRecovery, GK_BRANCH_DEAD_BALL, GK_BRANCH_GATHER, GK_BRANCH_REDIVE, GK_BRANCH_SCRAMBLE,
+        GK_MAX_CHAIN,
+    };
+    if !p.action.is_dive_lifecycle() {
+        p.gk_recovery = GkRecovery::default();
+        return GkBranchStep::Continue;
+    }
+    let mut rec = p.gk_recovery;
+    let owns = ball.owner == Some((ctx.side, 0));
+    if !ctx.open_play || owns {
+        // (d) Held or dead ball: the dead-ball budget.
+        rec.branch = GK_BRANCH_DEAD_BALL;
+        rec.gather_ticks = 0;
+        p.gk_recovery = rec;
+        return GkBranchStep::Continue;
+    }
+    if !gk_is_grounded(p) {
+        // Still in the air: never cut; a chained dive keeps its label until it lands.
+        if rec.branch != GK_BRANCH_REDIVE {
+            rec.branch = GK_BRANCH_DEAD_BALL;
+        }
+        p.gk_recovery = rec;
+        return GkBranchStep::Continue;
+    }
+    if rec.branch == GK_BRANCH_REDIVE {
+        rec.branch = GK_BRANCH_DEAD_BALL;
+    }
+    let gk_attr = i64::from(p.attributes.goalkeeping);
+    let reach = gk_gather_reach_mm(gk_attr);
+    let ball_xy = ball.pos.xy();
+    let dist_mm = p.pos.dist(ball_xy).to_milli();
+    // Handling is legal only for a ball inside his own penalty area that is not a deliberate
+    // back pass (Law 12; a save is not control, so re-handling a parry is legal).
+    let in_box = (ball_xy.x - ctx.own_goal_x).abs() <= ctx.box_depth && ball_xy.y.abs() <= ctx.box_hw;
+    let may_handle = in_box && ball.deliberate_foot_backpass != Some(ctx.side);
+
+    // (a) GatherFromGround in progress: the hands reach the ball when the countdown ends.
+    if rec.branch == GK_BRANCH_GATHER {
+        if ball.owner.is_none() && rec.gather_ticks > 1 {
+            rec.gather_ticks -= 1;
+            p.gk_recovery = rec;
+            return GkBranchStep::Continue;
+        }
+        if ball.owner.is_none()
+            && may_handle
+            && dist_mm <= reach + GATHER_CONTACT_SLOP_MM
+            && ball.pos.z <= Fp::from_milli(GATHER_MAX_Z_MM)
+        {
+            gk_take_ball_from_ground(p, ball, ctx.side);
+            if let PlayerActionState::GettingUp { dir, kind, .. } = p.action {
+                p.action = PlayerActionState::GettingUp {
+                    ticks_left: getup_total_ticks(kind),
+                    dir,
+                    kind,
+                };
+            }
+            rec.branch = GK_BRANCH_DEAD_BALL;
+            rec.gather_ticks = 0;
+            p.gk_recovery = rec;
+            return GkBranchStep::Continue;
+        }
+        // An attacker got there first, or the ball rolled away: re-evaluate below.
+        rec.branch = GK_BRANCH_DEAD_BALL;
+        rec.gather_ticks = 0;
+    }
+
+    // (a) Start a gather: loose, low ball inside arm reach now and at the hand-contact tick.
+    if ball.owner.is_none()
+        && may_handle
+        && dist_mm <= reach
+        && ball.pos.z <= Fp::from_milli(GATHER_MAX_Z_MM)
+    {
+        let span = i64::from(GATHER_MAX_TICKS - GATHER_MIN_TICKS);
+        let n = (i64::from(GATHER_MIN_TICKS) + (span * dist_mm) / reach.max(1))
+            .clamp(i64::from(GATHER_MIN_TICKS), i64::from(GATHER_MAX_TICKS)) as u8;
+        let mut pos = ball.pos;
+        let mut vel = ball.vel;
+        let mut spin_side = ball.spin_side;
+        let mut spin_top = ball.spin_top;
+        for _ in 0..n {
+            step_free_ball_kinematics(&mut pos, &mut vel, &mut spin_side, &mut spin_top, ctx.is_5v5);
+        }
+        if p.pos.dist(pos.xy()).to_milli() <= reach && pos.z <= Fp::from_milli(GATHER_MAX_Z_MM) {
+            if let PlayerActionState::Diving { dir, kind, .. } = p.action {
+                p.z = Fp::ZERO;
+                p.vz = Fp::ZERO;
+                p.action = PlayerActionState::GettingUp {
+                    ticks_left: getup_total_ticks(kind),
+                    dir,
+                    kind,
+                };
+            }
+            rec.branch = GK_BRANCH_GATHER;
+            rec.gather_ticks = n;
+            p.gk_recovery = rec;
+            return GkBranchStep::Continue;
+        }
+    }
+
+    // (b) One chained reflex re-dive from the landing pose at a follow-up shot.
+    if rec.chain < GK_MAX_CHAIN {
+        if let Some((ta_now, proj_y, proj_z)) = gk_redive_arrival(p, ball, ctx) {
+            let contact = i64::from(DIVE_CONTACT_TICKS[crate::state::DIVE_KIND_REFLEX as usize]);
+            let tol = i64::from(crate::state::DIVE_CONTACT_TOLERANCE_TICKS);
+            let compress = i64::from(crate::ai::DIVE_REFLEX_LATE_COMPRESS_MAX_TICKS);
+            let ta = i64::from(ta_now.saturating_sub(1).max(1));
+            let gap = proj_y - p.pos.y;
+            let gap_mm = gap.abs().to_milli();
+            let lat_reach = ((1_850 + 12 * gk_attr) * REDIVE_REACH_PERMILLE) / 1_000;
+            if ta <= contact + tol && proj_z.to_milli() <= REDIVE_MAX_Z_MM && gap_mm <= lat_reach {
+                let offset = (contact - ta).clamp(0, compress);
+                let to_contact = (contact - offset + 1).max(1);
+                let travel = (gap_mm - crate::ai::DIVE_GLOVE_LATERAL_MM).max(0);
+                let half_burst = crate::ai::dive_max_burst_mm_s(gk_attr) / 2;
+                let edge = (travel - (crate::ai::DIVE_GLOVE_RADIUS_BASE_MM + 2 * gk_attr)).max(0);
+                if (edge * 60) / to_contact <= half_burst {
+                    let burst = ((travel * 60) / to_contact)
+                        .clamp(crate::ai::DIVE_MIN_BURST_MM_S.min(half_burst), half_burst);
+                    let lat_sign = if gap < Fp::ZERO { -1 } else { 1 };
+                    let dir = Vec2::new(
+                        Fp::from_int(ctx.into as i32).mul(Fp::from_milli(180)),
+                        Fp::from_int(lat_sign),
+                    )
+                    .normalize_or_zero();
+                    let kind = crate::state::DIVE_KIND_REFLEX;
+                    p.z = Fp::ZERO;
+                    p.vz = Fp::ZERO;
+                    p.action = PlayerActionState::Diving {
+                        ticks_left: dive_total_ticks(kind).saturating_sub(offset as u8).max(1),
+                        dir,
+                        kind,
+                        burst_mm_s: burst as u16,
+                        takeoff_vz_mm_s: 0,
+                    };
+                    p.gk_recovery = GkRecovery {
+                        branch: GK_BRANCH_REDIVE,
+                        chain: rec.chain + 1,
+                        gather_ticks: 0,
+                    };
+                    return GkBranchStep::Redived;
+                }
+            }
+        }
+    }
+
+    // (c) ScrambleUp: live ball near but out of reach.
+    if dist_mm <= SCRAMBLE_BALL_RANGE_MM {
+        match p.action {
+            PlayerActionState::Diving {
+                ticks_left,
+                dir,
+                kind,
+                burst_mm_s,
+                takeoff_vz_mm_s,
+            } if ticks_left > SCRAMBLE_SLIDE_TICKS => {
                 p.action = PlayerActionState::Diving {
                     ticks_left: SCRAMBLE_SLIDE_TICKS,
                     dir,
@@ -8621,22 +9164,63 @@ fn scramble_for_live_ball(p: &mut PlayerState, ball_xy: Vec2, ball_live: bool) {
                     takeoff_vz_mm_s,
                 };
             }
-        }
-        PlayerActionState::GettingUp {
-            ticks_left,
-            dir,
-            kind,
-        } if ticks_left > SCRAMBLE_GETUP_TICKS => {
-            p.action = PlayerActionState::GettingUp {
-                ticks_left: SCRAMBLE_GETUP_TICKS,
+            PlayerActionState::GettingUp {
+                ticks_left,
                 dir,
                 kind,
-            };
+            } if ticks_left > SCRAMBLE_GETUP_TICKS => {
+                p.action = PlayerActionState::GettingUp {
+                    ticks_left: SCRAMBLE_GETUP_TICKS,
+                    dir,
+                    kind,
+                };
+            }
+            _ => {}
         }
-        _ => {}
+        rec.branch = GK_BRANCH_SCRAMBLE;
+        p.gk_recovery = rec;
+        return GkBranchStep::Continue;
     }
+
+    // (d) Dead-ball budget (a scramble already under way keeps its capped timer and label).
+    if rec.branch != GK_BRANCH_SCRAMBLE {
+        rec.branch = GK_BRANCH_DEAD_BALL;
+    }
+    p.gk_recovery = rec;
+    GkBranchStep::Continue
 }
 
+/// GatherFromGround hand contact: the keeper holds the ball (same possession state as a clean
+/// catch; attackers can no longer take it, `resolve_tackles` skips a holding keeper).
+fn gk_take_ball_from_ground(p: &PlayerState, ball: &mut BallState, side: TeamSide) {
+    ball.owner = Some((side, 0));
+    ball.gk_hold_ticks = 105;
+    ball.dribble_touch_cd = 0;
+    ball.vel = Vec3::ZERO;
+    ball.spin_side = Fp::ZERO;
+    ball.spin_top = Fp::ZERO;
+    ball.offside_team = None;
+    ball.offside_mask = 0;
+    ball.pass_in_flight = None;
+    ball.assist_candidate = None;
+    ball.kicker_lockout = None;
+    ball.shot_launched_tick = 0;
+    ball.pending_shot_on_target = None;
+    ball.deliberate_foot_backpass = None;
+    let fid = p.footballer_id.clone();
+    let pname = p.name.clone();
+    ball.last_team_touch_meta[side.index()] = Some((fid.clone(), pname.clone()));
+    ball.last_touch_team = Some(side);
+    ball.last_touch_player = Some((side, 0));
+    ball.last_touch_meta = Some((side, fid, pname));
+}
+
+/// One tick of the dive lifecycle (`Diving` -> `GettingUp` -> `Normal`). Pure tick timeouts: no
+/// exit depends on `z` reaching a threshold, and a dive never outlasts its total. The body takes
+/// off at the launch edge with the vertical speed whose flight lands on the ground-contact edge;
+/// entering `GettingUp` puts it on the turf (`z = 0`, `vz = 0`) whatever the flight did.
+/// A GatherFromGround holds the get-up countdown until the hands reach the ball; a ScrambleUp
+/// enters the get-up at [`SCRAMBLE_GETUP_TICKS`]; back in Normal the live-ball branch resets.
 fn step_dive_lifecycle(p: &mut PlayerState) {
     match p.action {
         PlayerActionState::Diving {
@@ -8650,7 +9234,11 @@ fn step_dive_lifecycle(p: &mut PlayerState) {
             if left == 0 {
                 p.z = Fp::ZERO;
                 p.vz = Fp::ZERO;
-                let getup = getup_total_ticks(kind);
+                let getup = if p.gk_recovery.branch == crate::state::GK_BRANCH_SCRAMBLE {
+                    getup_total_ticks(kind).min(SCRAMBLE_GETUP_TICKS)
+                } else {
+                    getup_total_ticks(kind)
+                };
                 p.action = if getup == 0 {
                     PlayerActionState::Normal
                 } else {
@@ -8681,7 +9269,14 @@ fn step_dive_lifecycle(p: &mut PlayerState) {
         } => {
             p.z = Fp::ZERO;
             p.vz = Fp::ZERO;
-            let left = ticks_left.min(getup_total_ticks(kind)).saturating_sub(1);
+            // GatherFromGround: lying with the arms out until the hands reach the ball.
+            let gathering = p.gk_recovery.branch == crate::state::GK_BRANCH_GATHER
+                && p.gk_recovery.gather_ticks > 0;
+            let left = if gathering {
+                ticks_left.min(getup_total_ticks(kind)).max(1)
+            } else {
+                ticks_left.min(getup_total_ticks(kind)).saturating_sub(1)
+            };
             p.action = if left == 0 {
                 PlayerActionState::Normal
             } else {
@@ -8693,6 +9288,9 @@ fn step_dive_lifecycle(p: &mut PlayerState) {
             };
         }
         _ => {}
+    }
+    if !p.action.is_dive_lifecycle() {
+        p.gk_recovery = crate::state::GkRecovery::default();
     }
 }
 
@@ -13029,5 +13627,35 @@ mod tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod gk_deflection_tests {
+    use super::*;
+    use crate::config::SideController;
+
+    /// A keeper deflection planned into the central channel (or the goal) is turned until it is
+    /// safe: never in, never at rest within 6 m in front of goal between the posts.
+    #[test]
+    fn unsafe_deflections_are_steered_toward_the_touchline() {
+        let mut snap = FixtureSnapshot::sample_five_a_side(7);
+        snap.rules.home_controller = SideController::Human;
+        snap.rules.away_controller = SideController::Human;
+        let sim = MatchSimulation::new(&snap).expect("valid snapshot");
+        let side = TeamSide::Home;
+        let into = side.attack_sign(sim.state.second_half_swapped());
+        let gx = -into * sim.state.format.half_length().to_milli();
+        let from = Vec3::from_milli(gx + into * 1_500, 0, 300);
+        // Soft push straight out: rests about 3 m in front of goal, dead centre.
+        let soft = Vec3::from_milli(into * 3_000, 0, 0);
+        assert!(!sim.gk_deflection_is_safe(side, from, soft));
+        let steered = sim.steer_gk_deflection(side, from, soft);
+        assert!(sim.gk_deflection_is_safe(side, from, steered), "{steered:?}");
+        // Back toward the goal mouth: never into the goal.
+        let back = Vec3::from_milli(-into * 6_000, 0, 200);
+        assert!(!sim.gk_deflection_is_safe(side, from, back));
+        let steered = sim.steer_gk_deflection(side, from, back);
+        assert!(sim.gk_deflection_is_safe(side, from, steered), "{steered:?}");
     }
 }
