@@ -210,7 +210,38 @@ pub struct PlayerState {
     /// Ticks since the jostle opened (`< JOSTLE_MAX_TICKS` open, then cooldown).
     #[serde(default)]
     pub jostle_ticks: u8,
+    /// Human contact stumble (steering-authority rule, `docs/body-contact-and-jostling.md`): ticks
+    /// left. The human-controlled player who loses a contact is not put into
+    /// `PlayerActionState::Stumbled` (which drops the stick); he keeps steering at
+    /// `contact_stumble_speed_milli` of his top speed while this counts down. `0` = none.
+    #[serde(default)]
+    pub contact_stumble_ticks: u8,
+    /// Top-speed scale (permille, 600..=800) of the running human contact stumble.
+    #[serde(default)]
+    pub contact_stumble_speed_milli: u16,
+    /// This tick's velocity command of a human-controlled player before any contact stage, the
+    /// reference the steering-authority projection bounds contact against. TRANSIENT: written and
+    /// read within one tick (`step_all_players` -> `resolve_player_separation`), never serialized,
+    /// hashed or compared.
+    #[serde(skip)]
+    pub contact_cmd: ContactCmd,
 }
+
+/// See [`PlayerState::contact_cmd`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ContactCmd {
+    /// Tick the command was written on (`0` = never); a stale value is ignored.
+    pub tick: u32,
+    pub vel: Vec2,
+}
+
+impl PartialEq for ContactCmd {
+    /// Transient per-tick scratch never takes part in state equality.
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+impl Eq for ContactCmd {}
 
 pub const fn full_balance_budget() -> u16 {
     1_000
@@ -268,6 +299,11 @@ pub struct SteerDebug {
     pub desired: Vec2,
     pub selected: Vec2,
     pub filtered: Vec2,
+    /// The velocity after the motion limits and before any contact stage (the non-penetration
+    /// constraint, the hard-core response, the outcome ladder): the stick's command for a
+    /// human-controlled player. `psfc-replay` compares it with the end-of-tick velocity to measure
+    /// the heading change contact induces.
+    pub pre_contact: Vec2,
 }
 
 impl PartialEq for SteerDebug {
@@ -1643,6 +1679,13 @@ impl MatchState {
                     h.u16(p.balance_budget);
                     h.u8(p.jostle_partner);
                     h.u8(p.jostle_ticks);
+                }
+                // Human contact stumble: hashed only while one runs, so states without one hash
+                // exactly as before.
+                if p.contact_stumble_ticks != 0 || p.contact_stumble_speed_milli != 0 {
+                    h.u8(0xC6);
+                    h.u8(p.contact_stumble_ticks);
+                    h.u16(p.contact_stumble_speed_milli);
                 }
                 h.u8(p.yellow_cards);
                 h.u8(u8::from(p.sent_off));

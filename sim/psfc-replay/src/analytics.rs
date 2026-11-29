@@ -91,6 +91,11 @@ const SIDE_FLIP_SCHMITT_DWELL: u8 = 4;
 const FLIP_CAUSES: [&str; 4] = ["desired", "sampler", "filter", "limiter"];
 /// A Pass event is attributed to the open-play carrier sampled at most this many ticks before it.
 const PASS_CARRIER_LOOKBACK_TICKS: u32 = 2;
+/// Human-contact metrics (`human.contact.*`): an opponent closer than this (m, the sim's 0.81 m
+/// shell plus its 1 cm contact slop) puts the controlled player in contact.
+const HUMAN_CONTACT_M: f64 = 0.82;
+/// Contact ticks whose pre-contact command is slower than this (m/s) carry no heading.
+const HUMAN_CMD_MIN_MPS: f64 = 0.5;
 
 #[inline]
 fn dist(a: (f64, f64), b: (f64, f64)) -> f64 {
@@ -285,6 +290,11 @@ fn f(x: Fp) -> f64 {
 }
 
 #[inline]
+/// The player is in a stumble: the action state, or a human contact stumble that keeps steering.
+fn human_stumbling(p: &PlayerState) -> bool {
+    matches!(p.action, PlayerActionState::Stumbled { .. }) || p.contact_stumble_ticks > 0
+}
+
 fn v2(v: Vec2) -> (f64, f64) {
     (f(v.x), f(v.y))
 }
@@ -656,6 +666,23 @@ struct SideAcc {
     dive_live_ball_down_ticks: u64,
     /// Round-5 fix: goals conceded within REBOUND_GOAL_TICKS of this side's own parry / tip.
     rebound_goals: u64,
+    // Steering-authority round: the human-controlled player in contact (human sides only).
+    /// Open-play ticks the controlled player had an opponent within HUMAN_CONTACT_M.
+    hc_contact_ticks: u64,
+    /// Per contact tick with a command above HUMAN_CMD_MIN_MPS: angle (deg) between the
+    /// pre-contact velocity (steer_debug.pre_contact) and the end-of-tick velocity.
+    hc_dev: Vec<f32>,
+    /// Forward speed kept along the command (end-of-tick velocity . u_cmd / |cmd|).
+    hc_fwd_keep: Mean,
+    /// Contact ticks on which the end-of-tick velocity points against the command.
+    hc_reversals: u64,
+    /// Stumble episodes of the controlled player (onset while controlled) and their lengths.
+    hc_stumbles: u64,
+    /// Of those, the ones that are human contact stumbles (PlayerState::contact_stumble_ticks).
+    hc_contact_stumbles: u64,
+    hc_stumble_len: Mean,
+    /// Per slot: tick the current stumble started (None when not stumbling or not tracked).
+    hc_stumble_start: Vec<Option<u32>>,
 }
 
 /// An active defensive-transition episode of the side that lost the ball.
@@ -967,6 +994,65 @@ pub fn analyze_seed(cfg: &AnalyzeConfig, seed: u64) -> Result<SeedReport, String
                     && st.ball.owner.map(|(os, oi)| (os.index(), oi)) != Some((s, slot))
                     && p.pos.dist(st.ball.pos.xy()).to_milli() <= LIVE_BALL_RANGE_MM;
                 dive_step(&mut acc[s], slot, p, st.tick, goal_scored, live_near);
+            }
+        }
+
+        // Steering authority: the human-controlled player in contact (autopilot sides only).
+        for side in [TeamSide::Home, TeamSide::Away] {
+            let s = side.index();
+            let human_side = if s == 0 { cfg.home_autopilot } else { cfg.away_autopilot };
+            if !human_side {
+                continue;
+            }
+            let a = &mut acc[s];
+            if a.hc_stumble_start.len() != st.players[s].len() {
+                a.hc_stumble_start = vec![None; st.players[s].len()];
+            }
+            let ctrl = st.controlled_idx[s];
+            for (slot, p) in st.players[s].iter().enumerate() {
+                let stumbling = open && human_stumbling(p);
+                match (a.hc_stumble_start[slot], stumbling) {
+                    (None, true) if slot == ctrl => {
+                        a.hc_stumble_start[slot] = Some(st.tick);
+                        a.hc_stumbles += 1;
+                        a.hc_contact_stumbles += u64::from(p.contact_stumble_ticks > 0);
+                    }
+                    (Some(t0), false) => {
+                        a.hc_stumble_len.add(f64::from(st.tick.saturating_sub(t0)));
+                        a.hc_stumble_start[slot] = None;
+                    }
+                    _ => {}
+                }
+            }
+            let Some(p) = st.players[s].get(ctrl) else {
+                continue;
+            };
+            if !open || p.sent_off || ctrl == 0 {
+                continue;
+            }
+            let pos = v2(p.pos);
+            let in_contact = st.players[side.opponent().index()]
+                .iter()
+                .any(|o| !o.sent_off && dist(pos, v2(o.pos)) < HUMAN_CONTACT_M);
+            if !in_contact {
+                continue;
+            }
+            a.hc_contact_ticks += 1;
+            let dbg = p.steer_debug;
+            let cmd = v2(dbg.pre_contact);
+            let cmd_sp = (cmd.0 * cmd.0 + cmd.1 * cmd.1).sqrt();
+            if dbg.tick != st.tick || cmd_sp < HUMAN_CMD_MIN_MPS {
+                continue;
+            }
+            let vel = v2(p.vel);
+            let dot = cmd.0 * vel.0 + cmd.1 * vel.1;
+            let cross = cmd.0 * vel.1 - cmd.1 * vel.0;
+            let sp = (vel.0 * vel.0 + vel.1 * vel.1).sqrt();
+            let deg = if sp > 1e-6 { cross.atan2(dot).abs().to_degrees() } else { 0.0 };
+            a.hc_dev.push(deg as f32);
+            a.hc_fwd_keep.add(dot / (cmd_sp * cmd_sp));
+            if dot < 0.0 {
+                a.hc_reversals += 1;
             }
         }
 
@@ -2081,6 +2167,27 @@ pub fn analyze_seed(cfg: &AnalyzeConfig, seed: u64) -> Result<SeedReport, String
         );
         m.insert("gk.goals_conceded".into(), a.goals_conceded as f64);
         m.insert("gk.rebound_goals_conceded".into(), a.rebound_goals as f64);
+        if (s == 0 && cfg.home_autopilot) || (s == 1 && cfg.away_autopilot) {
+            let mut dev = a.hc_dev.clone();
+            m.insert("human.contact.ticks_per_10min".into(), per10(a.hc_contact_ticks));
+            m.insert(
+                "human.contact.heading_dev_mean_deg".into(),
+                if dev.is_empty() {
+                    0.0
+                } else {
+                    dev.iter().map(|&d| f64::from(d)).sum::<f64>() / dev.len() as f64
+                },
+            );
+            m.insert("human.contact.heading_dev_p95_deg".into(), percentile(&mut dev, 0.95));
+            m.insert("human.contact.forward_kept_mean".into(), a.hc_fwd_keep.get());
+            m.insert("human.contact.reversal_ticks".into(), a.hc_reversals as f64);
+            m.insert("human.stumbles_per_10min".into(), per10(a.hc_stumbles));
+            m.insert(
+                "human.contact_stumbles_per_10min".into(),
+                per10(a.hc_contact_stumbles),
+            );
+            m.insert("human.stumble_mean_ticks".into(), a.hc_stumble_len.get());
+        }
         m.insert(
             "gk.goals_conceded_gk_gt3m_off_line".into(),
             a.goals_conceded_gk_off_line as f64,
@@ -2668,6 +2775,14 @@ pub fn metric_definitions() -> BTreeMap<String, String> {
         ("gk.gathers", "Open-play ticks where ball.owner becomes (side, 0) after not being (side, 0) on the previous open-play tick (any GK gaining possession: catches, claims, picking up loose balls)."),
         ("gk.claims_non_save", "gk.gathers - gk.catches (possession gains that were not a shot catch: crosses, loose balls, back passes; approximate)."),
         ("gk.goals_conceded", "Opponent score increments (includes own goals)."),
+        ("human.contact.ticks_per_10min", "Steering-authority round; human (autopilot) sides only. Open-play ticks on which the side's controlled outfield player (MatchState::controlled_idx) had an opponent closer than 0.82 m (the sim's 0.81 m shell plus 1 cm contact slop), per 10 open-play minutes."),
+        ("human.contact.heading_dev_mean_deg", "Steering-authority round. Over those contact ticks whose pre-contact command (PlayerState::steer_debug.pre_contact: the velocity after the motion limits, before the non-penetration constraint, the hard-core response and the outcome ladder) is at least 0.5 m/s: mean angle in degrees between that command and the end-of-tick velocity. This is the heading change contact induces on the controlled player."),
+        ("human.contact.heading_dev_p95_deg", "Steering-authority round. Nearest-rank 95th percentile of the angle in human.contact.heading_dev_mean_deg."),
+        ("human.contact.forward_kept_mean", "Steering-authority round. Mean over the same ticks of (end-of-tick velocity . command) / |command|^2: the share of the command's speed kept along its own direction (1 = untouched)."),
+        ("human.contact.reversal_ticks", "Steering-authority round. Count of those contact ticks on which the end-of-tick velocity points against the command (negative dot product): contact reversed the controlled player's heading. Must be 0."),
+        ("human.contact_stumbles_per_10min", "Steering-authority round. The part of human.stumbles_per_10min that is a contact stumble from the body-contact outcome ladder (PlayerState::contact_stumble_ticks > 0 at onset; slowed, still steering); the rest are tackle falls (PlayerActionState::Stumbled)."),
+        ("human.stumbles_per_10min", "Steering-authority round; human sides only. Stumble episodes that start while the player is the side's controlled player (PlayerActionState::Stumbled, or the human contact stumble PlayerState::contact_stumble_ticks > 0), per 10 open-play minutes."),
+        ("human.stumble_mean_ticks", "Steering-authority round. Mean length in ticks of those stumble episodes (open-play ticks from onset until neither stumble state is active)."),
         ("gk.rebound_goals_conceded", "Round-5 fix. Goals conceded within 120 ticks (2 s) of this side's keeper's own parry or tip-over (MatchEventType::Save not classified as a catch): the rebound the keeper could not get up for."),
         ("gk.dive.live_ball_down_ticks / live_ball_down_ticks_per_10min", "Round-5 fix. Ticks the keeper spends in Diving or GettingUp while the ball is in open play, not in his hands, and within 4 m of him: time he is out of action with a live ball next to him. Per match and per 10 open-play minutes."),
         ("gk.goals_conceded_gk_gt3m_off_line", "Conceded goals where the GK's distance from his own goal line at the tick of the scoring side's last Shot event (within 10 s before the goal) was > 3 m."),

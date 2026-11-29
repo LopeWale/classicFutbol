@@ -1,12 +1,14 @@
 //! Regression tests for the two round-5 complaints: a grounded keeper lying through a dead-ball
 //! get-up budget while a live rebound sat next to him, and the contact contest acting on the
-//! human-controlled player (jostle lock, carrier displacement, contact stumbles).
+//! human-controlled player. The human now follows the steering-authority rule
+//! (`docs/body-contact-and-jostling.md`): contact displaces, slows and stumbles him and can force a
+//! touch, but never jostle-locks, turns or reverses him, and a contact stumble keeps the stick.
 
-use psfc_sim::avoidance::{absorbed_share, Body};
+use psfc_sim::avoidance::{absorbed_share, human_contact_project, Body};
 use psfc_sim::sim::{SCRAMBLE_BALL_RANGE_MM, SCRAMBLE_GETUP_TICKS};
 use psfc_sim::{
     CpuDifficulty, FixtureSnapshot, Fp, InputFrame, MatchPhase, MatchSimulation, MatchState,
-    PlayerActionState, SideController, TeamSide, Vec2, Vec3, DIVE_GROUND_TICKS, DIVE_KIND_FULL,
+    PlayerActionState, SideController, TeamSide, Vec2, Vec3, BTN_PACE_CONTROL, DIVE_GROUND_TICKS, DIVE_KIND_FULL,
     DIVE_TOTAL_TICKS, GETUP_TOTAL_TICKS,
 };
 
@@ -95,16 +97,17 @@ fn grounded_keeper_scrambles_up_for_a_live_rebound() {
     assert!(t_far + 2 >= full, "far-ball get-up took {t_far} ticks, expected about {full}");
 }
 
-#[test]
-fn human_controlled_player_is_never_jostle_locked_or_stumbled_by_contact() {
-    let mut snap = FixtureSnapshot::sample_five_a_side(11);
+/// Driven-input human match: the controlled player runs a fixed stick pattern against CPU Hard
+/// for `ticks` ticks. Calls `each` after every tick.
+fn driven_human_match(seed: u64, ticks: u32, mut each: impl FnMut(u32, &MatchState)) {
+    let mut snap = FixtureSnapshot::sample_five_a_side(seed);
     snap.rules.half_duration_ticks = 4 * 60 * 60;
     snap.rules.home_controller = SideController::Human;
     snap.rules.away_controller = SideController::Cpu(CpuDifficulty::Hard);
     let mut sim = MatchSimulation::new(&snap).unwrap();
-    let mut cpu_jostles = 0u32;
-    for t in 0..9_000u32 {
-        // Run the controlled player around the pitch so he meets CPU bodies side by side.
+    for t in 0..ticks {
+        // Run the controlled player around the pitch so he meets CPU bodies from every angle,
+        // protecting the ball on every other leg.
         let phase = (t / 240) % 4;
         let (mx, my): (i8, i8) = match phase {
             0 => (100, 0),
@@ -112,20 +115,30 @@ fn human_controlled_player_is_never_jostle_locked_or_stumbled_by_contact() {
             2 => (-100, 0),
             _ => (0, -100),
         };
+        let buttons = if (t / 480) % 2 == 1 { BTN_PACE_CONTROL } else { 0 };
         let human = InputFrame {
             move_x: mx,
             move_y: my,
+            buttons,
             ..InputFrame::IDLE
         };
         sim.tick(&[human, InputFrame::IDLE]);
-        let st = sim.state();
+        each(t, sim.state());
+        if matches!(sim.state().phase, MatchPhase::FullTime) {
+            break;
+        }
+    }
+}
+
+#[test]
+fn human_controlled_player_keeps_steering_authority_in_contact() {
+    let mut contact_ticks = 0u32;
+    let mut cpu_jostles = 0u32;
+    driven_human_match(11, 9_000, |t, st| {
         let ctrl = st.controlled_idx[HOME];
         let p = &st.players[HOME][ctrl];
+        // No jostle lock on any pair that includes the human.
         assert_eq!(p.jostle_partner, 0, "tick {t}: human player {ctrl} locked in a jostle");
-        assert!(
-            !matches!(p.action, PlayerActionState::Stumbled { .. }),
-            "tick {t}: human player {ctrl} stumbled from contact"
-        );
         for side in [HOME, AWAY] {
             for (i, q) in st.players[side].iter().enumerate() {
                 if side == HOME && i == ctrl {
@@ -134,28 +147,244 @@ fn human_controlled_player_is_never_jostle_locked_or_stumbled_by_contact() {
                 let partner = q.jostle_partner as usize;
                 if partner > 0 {
                     cpu_jostles += 1;
-                    let stride = st.players[0].len().max(st.players[1].len());
                     assert_ne!(partner - 1, ctrl, "tick {t}: a CPU body is jostling the human player");
-                    let _ = stride;
                 }
             }
         }
-        if matches!(st.phase, MatchPhase::FullTime) {
-            break;
+        // A contact stumble keeps him in Normal (the stick stays live), never Stumbled.
+        if p.contact_stumble_ticks > 0 {
+            assert!(
+                matches!(p.action, PlayerActionState::Normal | PlayerActionState::Cooldown { .. } | PlayerActionState::Charging { .. }),
+                "tick {t}: human contact stumble removed control ({:?})",
+                p.action
+            );
+            assert!((600..=800).contains(&p.contact_stumble_speed_milli));
         }
-    }
+        // Steering authority: on every open-play tick his velocity command was bounded against
+        // contact, the end-of-tick velocity never turns more than the 30 % lateral bound allows
+        // and never reverses.
+        let cmd = p.steer_debug.pre_contact;
+        if !matches!(st.phase, MatchPhase::OpenPlay)
+            || p.steer_debug.tick != st.tick
+            || !matches!(p.action, PlayerActionState::Normal)
+            || cmd.len() < Fp::from_milli(500)
+            || !p.contact.in_contact
+        {
+            return;
+        }
+        contact_ticks += 1;
+        let u = cmd.normalize_or_zero();
+        let along = p.vel.dot(u);
+        let lat = (p.vel - u.scale(along)).len();
+        assert!(along > Fp::ZERO, "tick {t}: contact reversed the human (cmd {cmd:?}, vel {:?})", p.vel);
+        // tan(heading change) <= 0.3 / 0.7 (stumble bound), plus 1 mm/s of fixed-point slack.
+        assert!(
+            lat.mul(Fp::from_int(7)) <= along.mul(Fp::from_int(3)) + Fp::from_milli(7),
+            "tick {t}: contact turned the human (cmd {cmd:?}, vel {:?})",
+            p.vel
+        );
+    });
+    assert!(contact_ticks > 50, "the driven match produced only {contact_ticks} contact ticks");
     let _ = cpu_jostles;
 }
 
+/// Open-play lab: HOME carrier (the controlled player, slot 1) at the centre spot running +x,
+/// an AWAY body (not the away side's controlled player) placed `gap_mm` ahead of him running -x.
+fn head_on_lab(carrier_mm_s: i64, defender_mm_s: i64, gap_mm: i64) -> MatchSimulation {
+    let mut snap = FixtureSnapshot::sample_five_a_side(4_242);
+    snap.rules.home_controller = SideController::Human;
+    snap.rules.away_controller = SideController::Human;
+    let mut sim = MatchSimulation::new(&snap).unwrap();
+    edit(&mut sim, |st| {
+        st.phase = MatchPhase::OpenPlay;
+        let hl = st.format.half_length().to_milli();
+        let n = st.players[HOME].len();
+        for side in [HOME, AWAY] {
+            for idx in 0..n {
+                let p = &mut st.players[side][idx];
+                let x = if side == HOME { -hl + 2_000 } else { hl - 2_000 };
+                p.pos = Vec2::from_milli(x, -9_000 + (idx as i64) * 4_000);
+                p.vel = Vec2::ZERO;
+                p.action = PlayerActionState::Normal;
+            }
+        }
+        st.controlled_idx = [1, 3];
+        let c = &mut st.players[HOME][1];
+        c.pos = Vec2::ZERO;
+        c.vel = Vec2::from_milli(carrier_mm_s, 0);
+        c.facing_bam = 0;
+        let d = &mut st.players[AWAY][1];
+        d.pos = Vec2::from_milli(gap_mm, 0);
+        d.vel = Vec2::from_milli(-defender_mm_s, 0);
+        d.facing_bam = 0x8000;
+        st.ball.owner = Some((TeamSide::Home, 1));
+        st.ball.pos = Vec3::from_milli(250, -300, 0);
+        st.ball.vel = Vec3::from_milli(carrier_mm_s, 0, 0);
+        st.ball.possession_grace_ticks = 0;
+        st.ball.pass_in_flight = None;
+        st.restart_touch_state = None;
+        st.prev_buttons = [0, 0];
+    });
+    sim
+}
+
 #[test]
-fn pinned_human_carrier_takes_no_core_displacement() {
+fn torso_impact_stumbles_the_human_carrier_without_taking_the_stick() {
+    let stick = |mx: i8, my: i8| InputFrame {
+        move_x: mx,
+        move_y: my,
+        ..InputFrame::IDLE
+    };
+    // A 6 m/s defender crashes into a 5 m/s carrier, torsos already overlapping (0.30 m apart):
+    // after the shell pass the bodies are still inside the 0.50 m hard core, a torso impact.
+    let mut sim = head_on_lab(5_000, 6_000, 300);
+    let ball_before = sim.state().ball.pos.xy();
+    sim.tick(&[stick(127, 0), InputFrame::IDLE]);
+    let st = sim.state();
+    let c = &st.players[HOME][1];
+    assert!(
+        (18..=60).contains(&c.contact_stumble_ticks),
+        "human carrier stumble ticks {} (action {:?})",
+        c.contact_stumble_ticks,
+        c.action
+    );
+    assert!((600..=800).contains(&c.contact_stumble_speed_milli));
+    assert!(matches!(c.action, PlayerActionState::Normal), "contact must not floor the human: {:?}", c.action);
+    assert_eq!(st.ball.owner, Some((TeamSide::Home, 1)), "a human contact stumble keeps the ball");
+    assert!(c.vel.x > Fp::ZERO, "contact reversed the carrier: {:?}", c.vel);
+    // Forced touch: the ball left the carrier's line.
+    let off_line = (st.ball.pos.xy() - ball_before).y.abs();
+    assert!(off_line >= Fp::from_milli(250), "forced touch moved the ball only {off_line:?} off line");
+    // Displaced like a FIFA 12-17 carrier: he lost ground along x to the defender.
+    assert!(c.pos.x < Fp::from_milli(5_000 / 60), "the human carrier was not displaced: {:?}", c.pos);
+    // The stick still steers during the stumble: turn to +y and the velocity follows within
+    // a few ticks, at the stumble's reduced speed.
+    let top = {
+        let mut free = head_on_lab(5_000, 0, 20_000);
+        for _ in 0..40 {
+            free.tick(&[stick(0, 127), InputFrame::IDLE]);
+        }
+        free.state().players[HOME][1].vel.len()
+    };
+    for _ in 0..8 {
+        sim.tick(&[stick(0, 127), InputFrame::IDLE]);
+    }
+    let c = &sim.state().players[HOME][1];
+    assert!(c.contact_stumble_ticks > 0, "the stumble should still run");
+    assert!(c.vel.y > c.vel.x.abs(), "stick ignored during the stumble: {:?}", c.vel);
+    assert!(c.vel.len() < top, "stumble did not slow him: {:?} vs free {top:?}", c.vel.len());
+}
+
+#[test]
+fn protecting_human_carrier_in_contact_faces_away_and_is_braked() {
+    // Carrier runs +x holding protect; an opponent is held 0.7 m to his left (+y) at the same
+    // velocity. Compare with the same run and no opponent nearby.
+    let run = |with_opponent: bool| -> (Fp, u16) {
+        let mut sim = head_on_lab(3_000, 0, 30_000);
+        for _ in 0..40 {
+            if with_opponent {
+                edit(&mut sim, |st| {
+                    let c = st.players[HOME][1].clone();
+                    let d = &mut st.players[AWAY][1];
+                    d.pos = c.pos + Vec2::from_milli(0, 700);
+                    d.vel = c.vel;
+                    d.action = PlayerActionState::Normal;
+                });
+            }
+            let input = InputFrame {
+                move_x: 127,
+                buttons: BTN_PACE_CONTROL,
+                ..InputFrame::IDLE
+            };
+            sim.tick(&[input, InputFrame::IDLE]);
+        }
+        let c = &sim.state().players[HOME][1];
+        (c.vel.len(), c.facing_bam)
+    };
+    let (v_contact, facing) = run(true);
+    let (v_free, _) = run(false);
+    assert!(
+        v_contact.mul(Fp::from_milli(1_000)) < v_free.mul(Fp::from_milli(850)),
+        "protect in contact is not a brake: {v_contact:?} vs {v_free:?}"
+    );
+    assert!(v_contact > Fp::from_milli(1_000), "protect in contact must not be a stop: {v_contact:?}");
+    // Facing locked away from the opponent at +y: toward -y (BAM 0xC000), within 45 degrees.
+    let diff = facing.wrapping_sub(0xC000) as i16;
+    assert!(diff.unsigned_abs() <= 0x2000, "facing {facing:#06x} not away from the opponent");
+}
+
+#[test]
+fn human_body_is_unpinned_and_its_contact_response_is_projected_onto_the_stick() {
+    // The human carrier shares the core displacement by effective mass (FIFA 12-17 carrier).
     let carrier = Body {
-        pinned: true,
         human: true,
         carrier: true,
         ..Default::default()
     };
     let defender = Body::default();
-    assert_eq!(absorbed_share(&carrier, &defender), Fp::ZERO);
-    assert_eq!(absorbed_share(&defender, &carrier), Fp::ONE);
+    let share = absorbed_share(&carrier, &defender);
+    assert!(share > Fp::ZERO && share < Fp::ONE, "human carrier share {share:?}");
+    // Projection bounds: a head-on stop keeps >= 90 % forward, a sideways shove <= 30 % lateral,
+    // a reversal never survives; 70 % forward during a stumble.
+    let cmd = Vec2::from_milli(6_000, 0);
+    let stop = human_contact_project(cmd, Vec2::ZERO, false);
+    assert!(stop.x >= Fp::from_milli(5_399), "{stop:?}");
+    let shove = human_contact_project(cmd, Vec2::from_milli(6_000, 6_000), false);
+    assert!(shove.y <= Fp::from_milli(1_801), "{shove:?}");
+    let rev = human_contact_project(cmd, Vec2::from_milli(-4_000, 0), false);
+    assert!(rev.x > Fp::ZERO, "{rev:?}");
+    let stumble = human_contact_project(cmd, Vec2::ZERO, true);
+    assert!(stumble.x >= Fp::from_milli(4_199) && stumble.x <= Fp::from_milli(4_201), "{stumble:?}");
+    assert_eq!(human_contact_project(Vec2::ZERO, Vec2::from_milli(3_000, 0), false), Vec2::ZERO);
+}
+
+/// Measurement (not a gate): the driven-input human match above, contact heading deviation and
+/// stumbles for the controlled player. `cargo test --release --test round5_regressions --
+/// --ignored human_contact_measure --nocapture`.
+#[test]
+#[ignore]
+fn human_contact_measure() {
+    for seed in [11_u64, 12, 13] {
+        let mut dev: Vec<i64> = Vec::new();
+        let mut reversals = 0u32;
+        let mut stumbles = 0u32;
+        let mut stumble_ticks = 0u32;
+        let mut was = false;
+        driven_human_match(seed, 36_000, |_, st| {
+            let p = &st.players[HOME][st.controlled_idx[HOME]];
+            let now = p.contact_stumble_ticks > 0 || matches!(p.action, PlayerActionState::Stumbled { .. });
+            if now && !was {
+                stumbles += 1;
+            }
+            if now {
+                stumble_ticks += 1;
+            }
+            was = now;
+            let cmd = p.steer_debug.pre_contact;
+            if !matches!(st.phase, MatchPhase::OpenPlay)
+                || p.steer_debug.tick != st.tick
+                || cmd.len() < Fp::from_milli(500)
+                || !p.contact.in_contact
+            {
+                return;
+            }
+            let along = p.vel.dot(cmd.normalize_or_zero());
+            let lat = (p.vel - cmd.normalize_or_zero().scale(along)).len();
+            if along <= Fp::ZERO {
+                reversals += 1;
+            }
+            // Heading change in milli-radians (small-angle tan, capped), integer only.
+            let mrad = if along > Fp::ZERO { (lat.div(along)).to_milli().min(3_142) } else { 3_142 };
+            dev.push(mrad);
+        });
+        dev.sort_unstable();
+        let n = dev.len().max(1);
+        let mean = dev.iter().sum::<i64>() / n as i64;
+        let p95 = dev.get((n * 95 / 100).min(n - 1)).copied().unwrap_or(0);
+        println!(
+            "seed {seed}: contact ticks {} | heading tan mean {mean} mrad, p95 {p95} mrad | reversals {reversals} | stumbles {stumbles}, mean {} ticks",
+            dev.len(),
+            stumble_ticks.checked_div(stumbles).unwrap_or(0)
+        );
+    }
 }

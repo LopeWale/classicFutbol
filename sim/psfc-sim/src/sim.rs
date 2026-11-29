@@ -133,6 +133,9 @@ impl MatchSimulation {
                     balance_budget: crate::state::full_balance_budget(),
                     jostle_partner: 0,
                     jostle_ticks: 0,
+                    contact_stumble_ticks: 0,
+                    contact_stumble_speed_milli: 0,
+                    contact_cmd: crate::state::ContactCmd::default(),
                 });
                 stats.push(PlayerMatchStats {
                     footballer_id: p.footballer_id.clone(),
@@ -383,6 +386,13 @@ impl MatchSimulation {
         for (s_i, side_players) in self.state.players.iter_mut().enumerate() {
             let active_contain = self.state.teammate_contain_idx[s_i];
             for (p_i, pl) in side_players.iter_mut().enumerate() {
+                // Human contact stumble (steering-authority rule): counts down every tick.
+                if pl.contact_stumble_ticks > 0 {
+                    pl.contact_stumble_ticks -= 1;
+                    if pl.contact_stumble_ticks == 0 {
+                        pl.contact_stumble_speed_milli = 0;
+                    }
+                }
                 if pl.recent_kick_ticks > 0 {
                     pl.recent_kick_ticks -= 1;
                     if pl.recent_kick_ticks == 0 {
@@ -2643,6 +2653,8 @@ impl MatchSimulation {
             p.contact = crate::state::ContactInfo::default();
             p.jostle_partner = 0;
             p.jostle_ticks = 0;
+            p.contact_stumble_ticks = 0;
+            p.contact_stumble_speed_milli = 0;
         }
     }
 
@@ -4037,6 +4049,14 @@ impl MatchSimulation {
 
                     // EA FC 26 *Competitive* Preset: user-controlled active players suffer ZERO Sprint Speed / Acceleration
                     // penalty from stamina!
+                    // Steering authority: a human holding protect (carrier) or jockey with an
+                    // opponent's body in contact (start-of-tick frame, within the 0.82 m contact
+                    // distance) gets the shield brake and, with the ball, the facing lock.
+                    let human_shield_contact = is_controlled
+                        && !side_is_cpu
+                        && !is_gk
+                        && ((has_ball && pace_control) || (jockey && !has_ball))
+                        && crate::avoidance::opponent_in_contact(avoid_frame, avoid_frame.id(s_idx, idx));
                     let pace_mm_s = 5_450 + (p.attributes.pace as i64) * 26;
                     let stamina_scale = if is_controlled && !side_is_cpu {
                         Fp::ONE
@@ -4050,9 +4070,22 @@ impl MatchSimulation {
                         let def_aware_base =
                             755 + (p.attributes.tackling as i64 + p.attributes.positioning as i64) / 4;
                         let rj_mult = def_aware_base + (190 * eff_sprint_throttle) / 1_000;
-                        top_speed = top_speed.mul(Fp::from_milli(rj_mult.min(1_010)));
+                        // Steering authority (FIFA 14 shield brake): a human jockeying in body
+                        // contact with an opponent is braked to SHIELD_CONTACT_BRAKE_MILLI.
+                        let rj_mult = if human_shield_contact {
+                            rj_mult.min(crate::avoidance::SHIELD_CONTACT_BRAKE_MILLI)
+                        } else {
+                            rj_mult.min(1_010)
+                        };
+                        top_speed = top_speed.mul(Fp::from_milli(rj_mult));
                     } else if pace_control && has_ball {
                         let pc_mult = 740 + (120 * eff_sprint_throttle) / 1_000;
+                        // FIFA 14: holding protect in contact is a brake, not a stop.
+                        let pc_mult = if human_shield_contact {
+                            pc_mult.min(crate::avoidance::SHIELD_CONTACT_BRAKE_MILLI)
+                        } else {
+                            pc_mult
+                        };
                         top_speed = top_speed.mul(Fp::from_milli(pc_mult));
                     } else if eff_sprint_throttle > 0 {
                         let sprint_mult = 1_000 + (max_sprint_bonus * eff_sprint_throttle) / 1_000;
@@ -4067,6 +4100,10 @@ impl MatchSimulation {
                         if carrier_push_pulled {
                             top_speed = top_speed.mul(Fp::from_milli(840));
                         }
+                    }
+                    // Human contact stumble: slowed, still steering.
+                    if p.contact_stumble_ticks > 0 && p.contact_stumble_speed_milli > 0 {
+                        top_speed = top_speed.mul(Fp::from_milli(p.contact_stumble_speed_milli as i64));
                     }
 
                     let heading_vec = Vec2::from_bam(p.facing_bam, Fp::ONE);
@@ -4187,6 +4224,7 @@ impl MatchSimulation {
                         desired: dbg_desired,
                         selected: dbg_selected,
                         filtered: desired_vel,
+                        pre_contact: Vec2::ZERO,
                     };
                     let vel_before = p.vel;
 
@@ -4240,6 +4278,13 @@ impl MatchSimulation {
                     if !is_gk && !realistic_accel && matches!(p.action, PlayerActionState::Normal) {
                         p.vel = crate::ai::limit_turn_rate(vel_before, p.vel, &p.attributes, human_driven);
                     }
+                    p.steer_debug.pre_contact = p.vel;
+                    if human_driven {
+                        p.contact_cmd = crate::state::ContactCmd {
+                            tick: current_tick,
+                            vel: p.vel,
+                        };
+                    }
                     // Non-penetration contact constraint (bodies already touching cannot be driven
                     // into; tangential sliding stays free). Scripted lunges, slides and dives skip it.
                     if matches!(
@@ -4248,7 +4293,12 @@ impl MatchSimulation {
                             | PlayerActionState::Cooldown { .. }
                             | PlayerActionState::Charging { .. }
                     ) {
+                        let cmd = p.vel;
                         p.vel = crate::avoidance::contact_constrain(avoid_frame, avoid_frame.id(s_idx, idx), p.vel);
+                        if human_driven {
+                            // Steering authority: contact may slow the human, never turn him.
+                            p.vel = crate::avoidance::human_contact_project(cmd, p.vel, p.contact_stumble_ticks > 0);
+                        }
                     }
                     // Grounded get-up: the body lies still (no braking slide, no steering).
                     if matches!(p.action, PlayerActionState::GettingUp { .. }) {
@@ -4293,7 +4343,10 @@ impl MatchSimulation {
                         }
                     }
 
-                    let shield_away_bam = if has_ball && pace_control && move_dir.len() <= Fp::from_milli(420) {
+                    let shield_away_bam = if has_ball
+                        && pace_control
+                        && (move_dir.len() <= Fp::from_milli(420) || human_shield_contact)
+                    {
                         nearest_opp_to_carrier.and_then(|opp_p| {
                             let away = p.pos - opp_p;
                             (away.len() > Fp::from_milli(80)).then(|| away.to_bam())
@@ -7074,9 +7127,9 @@ impl MatchSimulation {
         let mut bodies: Vec<crate::avoidance::Body> = Vec::with_capacity(stride * 2);
         let mut slots: Vec<Option<(usize, usize)>> = Vec::with_capacity(stride * 2);
         for s in 0..2 {
-            // Round-5 fix: the human-controlled player keeps the pre-round-5 feel on the stick. He is
-            // never locked into a jostle, never displaced while carrying (FIFA 10/11 carrier
-            // immunity) and never put into a contact stumble; CPU bodies keep the full contest.
+            // Steering authority (docs/body-contact-and-jostling.md): the human-controlled player
+            // is displaced, slowed and stumbled by contact like any body (FIFA 12-17), but never
+            // jostle-locked and never turned: his velocity response is projected onto his stick.
             let side_cpu = if s == 0 {
                 self.state.rules.home_controller.is_cpu()
             } else {
@@ -7095,10 +7148,13 @@ impl MatchSimulation {
                     continue;
                 };
                 let owns = self.state.ball.owner.map(|(os, oi)| (os.index(), oi)) == Some((s, i));
+                // The shielding mass bonus belongs to the body doing the shielding: the carrier on
+                // protect, or the side's controlled player on jockey (not every teammate of a side
+                // whose button is held). Same rule for CPU and human sides.
                 let shield = if owns {
                     is_pace_control_bits(self.state.prev_buttons[s], self.state.dual_map_controls[s])
                 } else {
-                    (self.state.prev_buttons[s] & BTN_JOCKEY) != 0
+                    i == self.state.controlled_idx[s] && (self.state.prev_buttons[s] & BTN_JOCKEY) != 0
                 };
                 let shield_bonus = if shield { 8 + (p.stamina_permille as i64 * 8) / 1_000 } else { 0 };
                 slots.push(Some((s, i)));
@@ -7113,15 +7169,13 @@ impl MatchSimulation {
                     balance: crate::ai::agility(&p.attributes).clamp(0, 99) as u8,
                     team: s as u8,
                     carrier: owns,
-                    // A keeper on the turf (diving or getting up) is never displaced by contact,
-                    // and neither is the human-controlled carrier.
+                    // A keeper on the turf (diving or getting up) is never displaced by contact.
                     pinned: matches!(
                         p.action,
                         PlayerActionState::Diving { .. } | PlayerActionState::GettingUp { .. }
-                    ) || (i == human_idx && owns),
+                    ),
                     can_stumble: open_play
                         && i != 0
-                        && i != human_idx
                         && !p.sent_off
                         && matches!(p.action, PlayerActionState::Normal),
                     stamina_permille: p.stamina_permille,
@@ -7162,7 +7216,16 @@ impl MatchSimulation {
                         | PlayerActionState::Stumbled { .. }
                 )
             {
-                p.vel += res.dvel[k];
+                if b.human {
+                    // Steering authority: the hard-core response may slow the human along his
+                    // command but not turn him (the closing removal and the friction are bounded
+                    // to >= 90 % forward, <= 30 % lateral of the stick command).
+                    let cmd = if p.contact_cmd.tick == self.state.tick { p.contact_cmd.vel } else { p.vel };
+                    let stumbling = p.contact_stumble_ticks > 0;
+                    p.vel = crate::avoidance::human_contact_project(cmd, p.vel + res.dvel[k], stumbling);
+                } else {
+                    p.vel += res.dvel[k];
+                }
             }
         }
         // 2. Contact geometry per body: partner, closing speed (the larger of the start-of-tick
@@ -7323,6 +7386,44 @@ impl MatchSimulation {
                 continue;
             };
             let carrier = bodies[k].carrier;
+            // Off-line direction of a forced touch: perpendicular to the body's travel, on the
+            // side away from the opponent it lost to.
+            let touch_dir = {
+                let travel = bodies[k].vel.normalize_or_zero();
+                let away = contact[k]
+                    .map(|(o, _, _)| (bodies[k].pos - bodies[o].pos).normalize_or_zero())
+                    .unwrap_or(Vec2::ZERO);
+                let t = Vec2::new(-travel.y, travel.x);
+                if t == Vec2::ZERO {
+                    away
+                } else if t.dot(away) < Fp::ZERO {
+                    -t
+                } else {
+                    t
+                }
+            };
+            if bodies[k].human {
+                // Human ladder (steering authority): a stumble slows him for 18-60 ticks with the
+                // stick still honoured; contact alone never floors him (falls come only from
+                // tackles and fouls), so the fall band is a heavy stumble and he keeps the ball.
+                let sev = ((loss - crate::avoidance::STUMBLE_LOSS_MIN_MILLI) * 1_000
+                    / (crate::avoidance::STUMBLE_LOSS_MAX_MILLI - crate::avoidance::STUMBLE_LOSS_MIN_MILLI))
+                    .clamp(0, 1_000);
+                let sev = if tier >= 2 { 1_000 } else { sev };
+                let p = &mut self.state.players[s][i];
+                let (ticks, speed) = crate::avoidance::human_stumble(sev, crate::ai::agility(&p.attributes));
+                p.vel = p.vel.scale(Fp::from_milli(speed as i64));
+                p.contact_stumble_ticks = p.contact_stumble_ticks.max(ticks);
+                p.contact_stumble_speed_milli = if p.contact_stumble_speed_milli == 0 {
+                    speed
+                } else {
+                    p.contact_stumble_speed_milli.min(speed)
+                };
+                if carrier {
+                    self.forced_touch(touch_dir, sev);
+                }
+                continue;
+            }
             let p = &mut self.state.players[s][i];
             p.vel = p.vel.scale(Fp::from_milli(1_000 - loss));
             let agi = crate::ai::agility(&p.attributes).clamp(0, 99);
@@ -7330,6 +7431,11 @@ impl MatchSimulation {
             let ticks = (base * (150 - agi) / 100).clamp(base / 2, base * 3 / 2) as u8;
             if carrier && tier < 2 {
                 self.state.push_pull_slow_ticks[s] = self.state.push_pull_slow_ticks[s].max(ticks);
+                // FIFA 13 "stumbling dribble touches": the ball is knocked off the carrier's line.
+                let sev = ((loss - crate::avoidance::STUMBLE_LOSS_MIN_MILLI) * 1_000
+                    / (crate::avoidance::STUMBLE_LOSS_MAX_MILLI - crate::avoidance::STUMBLE_LOSS_MIN_MILLI))
+                    .clamp(0, 1_000);
+                self.forced_touch(touch_dir, sev);
             } else {
                 p.action = PlayerActionState::Stumbled { ticks_left: ticks };
                 if carrier {
@@ -7337,6 +7443,23 @@ impl MatchSimulation {
                 }
             }
         }
+    }
+
+    /// Forced touch of a stumbling carrier (FIFA 13 "stumbling dribble touches"): the ball is
+    /// pushed `FORCED_TOUCH_MIN_MM..=FORCED_TOUCH_MAX_MM` (by severity, permille) off the carrier's
+    /// line along `dir`, and the next stride touch waits `FORCED_TOUCH_CD_TICKS`. The carrier keeps
+    /// possession; the dribble's own reach limit still bounds how far the ball can run from him.
+    fn forced_touch(&mut self, dir: Vec2, sev_milli: i64) {
+        if dir == Vec2::ZERO || self.state.ball.owner.is_none() {
+            return;
+        }
+        let push = crate::avoidance::FORCED_TOUCH_MIN_MM
+            + (crate::avoidance::FORCED_TOUCH_MAX_MM - crate::avoidance::FORCED_TOUCH_MIN_MM) * sev_milli.clamp(0, 1_000)
+                / 1_000;
+        let off = dir.scale(Fp::from_milli(push));
+        self.state.ball.pos.x += off.x;
+        self.state.ball.pos.y += off.y;
+        self.state.ball.dribble_touch_cd = self.state.ball.dribble_touch_cd.max(crate::avoidance::FORCED_TOUCH_CD_TICKS);
     }
 
     /// Gated contact rules for opponent pairs in body contact (rules, not impulses):
