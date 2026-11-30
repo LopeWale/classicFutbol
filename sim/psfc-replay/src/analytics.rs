@@ -524,6 +524,9 @@ struct PhaseAcc {
 #[derive(Default, Clone)]
 struct SideAcc {
     open_ticks: u64,
+    /// Shot origins: distance to the opponent goal centre (m), and how many were inside the box.
+    shot_dist: Mean,
+    shots_in_box: u64,
     // Goalkeeper
     gk_out6: u64,
     gk_outbox: u64,
@@ -1075,7 +1078,17 @@ pub fn analyze_seed(cfg: &AnalyzeConfig, seed: u64) -> Result<SeedReport, String
         for ev in &events {
             let s = ev.team.index();
             match ev.event_type {
-                MatchEventType::Shot => last_shot_tick[s] = Some(ev.tick),
+                MatchEventType::Shot => {
+                    last_shot_tick[s] = Some(ev.tick);
+                    // The shot was struck this tick, so `shot_origin` is this shot's kicker position;
+                    // `box_flags` measures from the opponent's (defending) side.
+                    let (_, inbox, _) = box_flags(st, ev.team.opponent(), v2(st.ball.shot_origin));
+                    let sign = ev.team.attack_sign(st.second_half_swapped()) as f64;
+                    let gx = sign * st.format.pitch_length_mm as f64 / 2_000.0;
+                    let o = v2(st.ball.shot_origin);
+                    acc[s].shot_dist.add(((o.0 - gx).powi(2) + o.1.powi(2)).sqrt());
+                    acc[s].shots_in_box += u64::from(inbox);
+                }
                 MatchEventType::Offside => acc[s].offsides += 1,
                 MatchEventType::Pass => {
                     let a = &mut acc[s];
@@ -2144,6 +2157,10 @@ pub fn analyze_seed(cfg: &AnalyzeConfig, seed: u64) -> Result<SeedReport, String
         );
         m.insert("match.offsides".into(), a.offsides as f64);
         m.insert("match.fouls".into(), sum(|p| p.fouls_committed));
+        m.insert("match.interceptions".into(), sum(|p| p.interceptions));
+        m.insert("match.tackles_won".into(), sum(|p| p.tackles_won));
+        m.insert("match.shot_dist_mean_m".into(), a.shot_dist.get());
+        m.insert("match.shot_in_box_pct".into(), pct(a.shots_in_box, a.shot_dist.n));
         m.insert("match.passes_completed_pct".into(), {
             let att = sum(|p| p.passes_attempted);
             if att > 0.0 {
@@ -2806,6 +2823,10 @@ pub fn metric_definitions() -> BTreeMap<String, String> {
         ("match.possession_pct", "100 * possession_ticks[side] / (possession_ticks[home] + possession_ticks[away]) as kept by the sim."),
         ("match.offsides", "Count of MatchEventType::Offside events whose team is this side (the offending side)."),
         ("match.fouls", "Sum of PlayerMatchStats.fouls_committed."),
+        ("match.interceptions", "Sum of PlayerMatchStats.interceptions (an opponent's pass in flight controlled by this side)."),
+        ("match.tackles_won", "Sum of PlayerMatchStats.tackles_won."),
+        ("match.shot_dist_mean_m", "Mean distance (m) from the shot origin (MatchState.ball.shot_origin on the tick of the Shot event) to the centre of the opponent's goal."),
+        ("match.shot_in_box_pct", "% of this side's shots struck from inside the opponent's penalty area (MatchFormat box depth and width)."),
         ("match.passes_completed_pct", "100 * sum(passes_completed) / sum(passes_attempted)."),
         ("match(meta).goals_total / shots_total", "Both sides combined."),
         ("match(meta).open_play_minutes", "Open-play ticks / 3600."),
