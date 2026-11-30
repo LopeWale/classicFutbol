@@ -1,0 +1,525 @@
+# CPU difficulty levels
+
+The CPU now plays FIFA 10-12's five levels, Amateur, Semi-Pro, Professional, World Class and
+Legendary, and each one plays differently in a CPU-versus-CPU match, which is how the person tests.
+Before this change the code had three sets of values, Semi-Pro played exactly like Amateur and
+Legendary exactly like World Class, and the ladder was upside down: in 5v5 the old Easy beat the
+old Hard 61-25 over six matches, because the lower level shot only from close range against a
+keeper whose extra reaction ticks let almost everything in. Now a higher level beats the level
+below it, Legendary beats Amateur clearly, and in an equal-level match the level shows in how the
+match is played (tackles won, closing down after a turnover, where the shots come from, how many
+of them are on target and how many the keeper saves), not in the scoreline, which FIFA's levels
+cancel when both sides use the same one.
+
+Code: `LevelProfile` and `LEVEL_PROFILES` in `sim/psfc-sim/src/ai.rs` (one row per level, indexed by
+`CpuDifficulty::level()`), the shot gate `shot_quality_pm`, and three CPU-only execution-error
+hooks in `execute_kick` and the first touch (`sim.rs`). Research: `reports/Football laws and FIFA
+engine design.md` rows 6, 7, 13 and 14 and `research_notes/Football laws and FIFA engine design/`
+(`fifa_controls_and_difficulty.md` Key Questions 4 and 6, `fifa_engine_ai_and_player_model.md`).
+
+## How FIFA scales difficulty
+
+- Five levels in FIFA 10-12, chosen per match and fixed during it ([PlayStationTrophies, FIFA 12](https://www.playstationtrophies.org/forum/topic/116447-please-can-you-help-a-fifa-12-complete-beginner)).
+- Difficulty scales the CPU's decisions, reactions and marking, never attributes or physics. EA
+  calls the CPU AI "the virtual user controlling the team you're playing against" ([EA FC 26
+  November update](https://www.ea.com/en/games/ea-sports-fc/fc-26/news/pitch-notes-fc26-feedback-update-november)).
+- The only quantified per-level table (FIFPlay, FIFA 19 onward, not EA-attributed) gives four CPU
+  qualities ([FIFPlay](https://www.fifplay.com/fifa-19-difficulty-levels)):
+
+| Level | Attacking intelligence | GK and defending intelligence | Reaction speed | Marking and space |
+|---|---:|---:|---:|---:|
+| Amateur | 20% | 20% | 40% | 30% |
+| Semi-Pro | 40% | 40% | 50% | 50% |
+| Professional | 50% | 50% | 70% | 60% |
+| World Class | 75% | 75% | 80% | 80% |
+| Legendary | 90% | 90% | 90% | 90% |
+
+- FIFA 12 players: "Semi-Pro to Pro is the biggest jump. The CPU starts to intercept, accurately man
+  mark, play inventive passes and close down far more on Pro", then from World Class "a small
+  increase in CPU interceptions, tighter marking and an increase in ... the 'punishment rate'"; on
+  Semi-Pro "the computer ... leaves them walking about"; after Pro "the pass/tackle/shot %s
+  increase" ([GameFAQs](https://gamefaqs.gamespot.com/boards/631378-fifa-soccer-12/60648358)).
+- The leaked FIFA 18 PC `locale.ini` keeps the CPU's difficulty in a `[CPUAI]` block with per-side
+  `HOME_DIFFICULTY`, `AWAY_DIFFICULTY` and offence and defence splits, and a `[PROFILE_DIFFICULTY]`
+  block whose three attributes are `DifficultyAttribute_Attack`, `_Reaction` and `_Marking` with
+  seven per-level values (the values in the published file are a modder's; [FIFA18-GPMOD locale.ini](https://github.com/AlasterX/FIFA18-GPMOD/blob/master/locale.ini.example)).
+
+## The profile
+
+`LEVEL_PROFILES` places every knob on one of FIFPlay's axes. Professional keeps the old Normal
+values and World Class the old Hard values (a unit test pins them). Semi-Pro, Amateur and Legendary
+sit where their axis value puts them on the line through those two, so on the reaction axis
+(40, 50, 70, 80, 90) Semi-Pro to Professional is the biggest step, as FIFA 12 players describe,
+and Legendary is one step past World Class. Where a straight line runs past what a body or a 30 Hz
+AI can do, the value is clamped and the code says so (Legendary's decision interval is 2 ticks,
+FIFA's 30 Hz AI tick from the FIFA 16 `product.ini`; Legendary's contain distance is 0.70 m, body
+contact). Values that are not on the line (the keeper's extra latency at the bottom two levels,
+Amateur's pass safety, and every knob new this round) were set by measurement; the last section
+lists them.
+Each player's own attributes still scale his part: Reactions scales the carrier's decision
+interval (0.85x at 99, 1.15x at 40), Vision scales how often he sees the inventive options (1.2
+percentage points per point), Shooting scales his error, and shooters of 80 or more accept longer
+chances (FIFA's Long Shot Taker trait).
+
+| knob | Amateur | Semi-Pro | Professional | World Class | Legendary |
+|---|---:|---:|---:|---:|---:|
+| `decision_cadence` | 21 | 17 | 9 | 5 | 2 |
+| `urgent_press` | false | false | true | true | true |
+| `cp_react_ticks` | 18 | 15 | 9 | 6 | 3 |
+| `shape_react_pm` | 110 | 134 | 230 | 360 | 500 |
+| `gk_react_extra_ticks` | 2 | 1 | 0 | 0 | 0 |
+| `pass_safety_ticks` | -2 | 1 | 4 | 5 | 6 |
+| `pass_read_err_ticks` | 10 | 6 | 2 | 0 | 0 |
+| `pass_safety_weight` | 54 | 118 | 150 | 230 | 278 |
+| `see_options_pm` | 250 | 600 | 950 | 1000 | 1000 |
+| `driven_and_skills` | false | false | false | true | true |
+| `finesse_shot` | false | true | true | true | true |
+| `chip_shot` | false | false | false | true | true |
+| `shot_min_quality_pm` | 60 | 75 | 90 | 105 | 120 |
+| `shot_take_at_gate_pm` | 300 | 250 | 200 | 180 | 160 |
+| `shot_sure_quality_pm` | 300 | 300 | 320 | 340 | 360 |
+| `shot_reads_alternatives` | false | true | true | true | true |
+| `shot_reads_blockers` | false | true | true | true | true |
+| `shot_aim_pm` | 700 | 740 | 780 | 810 | 830 |
+| `run_cadence_mult` | 3 | 2 | 1 | 1 | 1 |
+| `sprint_carry_space_mm` | 8000 | 6400 | 5600 | 3600 | 2400 |
+| `sprint_carry_clear_mm` | 3760 | 3120 | 2800 | 2000 | 1520 |
+| `contain_mm` | 1310 | 1116 | 1020 | 780 | 700 |
+| `sprint_close_mm` | 3270 | 2790 | 2550 | 1950 | 1590 |
+| `presser_gap_adj_mm` | 120 | 40 | 0 | -100 | -160 |
+| `tackle_cadence` | 30 | 23 | 20 | 12 | 7 |
+| `tackle_reach_mm` | 1004 | 1068 | 1100 | 1180 | 1228 |
+| `tackle_window_mm` | 0 | 450 | 520 | 580 | 620 |
+| `shape_err_pm` | 1540 | 1180 | 1000 | 550 | 280 |
+| `intercept_contest_ticks` | 6 | 10 | 18 | 22 | 26 |
+| `lane_block_leash_mm` | 2400 | 2800 | 3000 | 3500 | 3800 |
+| `gk_claim_base` | 8 | 7 | 6 | 4 | 3 |
+| `gk_sweep_base` | 11 | 10 | 9 | 7 | 6 |
+| `gk_judgement_err_ticks` | 4 | 3 | 2 | 0 | 0 |
+| `mark_hold` | 40 | 32 | 28 | 20 | 16 |
+| `mark_margin` | 11 | 9 | 8 | 6 | 5 |
+| `mark_dist_mm` | 1725 | 1475 | 1350 | 1100 | 975 |
+| `mark_pull_pm` | -150 | -50 | 0 | 100 | 150 |
+| `shot_sky_pm` | 360 | 330 | 300 | 250 | 200 |
+| `shot_err_pm` | 1600 | 1300 | 1000 | 750 | 580 |
+| `pass_err_pm` | 2500 | 1700 | 1000 | 750 | 600 |
+| `pass_pace_err_pm` | 250 | 180 | 120 | 90 | 70 |
+| `charge_err_units` | 4 | 3 | 2 | 1 | 0 |
+| `touch_adj_mm_s` | -7000 | -4000 | 0 | 0 | 0 |
+
+What the knobs do:
+
+- **Reaction speed.** `decision_cadence`: ticks between the on-ball CPU's pass, shot and cross
+  decisions. `urgent_press`: from Professional the CPU decides at once when tightly pressed.
+  `cp_react_ticks`: ticks before the press-or-fall-back decision after a turnover.
+  `shape_react_pm`: how fast the team shape follows the ball. `gk_react_extra_ticks`: keeper shot
+  latency added on top of the human 10-tick floor (no level beats the floor).
+- **Attacking intelligence.** `pass_safety_ticks` and `pass_read_err_ticks`: the interceptor margin
+  a pass must clear, and how far a low level misreads it. `see_options_pm`: how often the carrier
+  sees a through ball, switch, cross or cutback (FIFA 12: "Players with high vision will see
+  opportunities for through balls that others won't"); Amateur no longer has these switched off,
+  it just sees them rarely. `driven_and_skills`, `finesse_shot`, `chip_shot`: repertoire.
+  `run_cadence_mult`: Amateur's runners make one run in three of their chances (FIFA 12 Run
+  Frequency slider). The shot gate is below.
+- **Defending intelligence.** Contain distance, sprint-to-jockey switch, presser gap, line-stepping
+  error, tackle cadence and reach. `tackle_window_mm`: from Semi-Pro the CPU defender commits to a
+  tackle when the ball, four ticks ahead, will sit at his boot and he faces it ("at the first sign
+  of a bad touch ... move in for the ball", FIFA 11 manual; teammate contain tackles "only ... when
+  the opportunity is right", FIFA 12 manual); Amateur only lunges at the man on a timer.
+  `intercept_contest_ticks`: how readily a defender steps in to cut out an opponent's pass in
+  flight ("the computer actually starts to move players to intercept for Pro, whereas leaves them
+  walking about for Semi"). `lane_block_leash_mm`: how far a zonal holder steps into a passing
+  lane. Keeper claim and sweep margins and loose-ball judgement error.
+- **Marking and space.** `mark_hold`, `mark_margin`: how long a mark or presser is held.
+  `mark_dist_mm`, `mark_pull_pm`: how tight the marker stands and how hard he follows his man away
+  from the zone (FIFA 12 Marking slider: "how tightly the defenders mark their opponents").
+- **Execution** (CPU side only; a human's kicks carry his own stick, power bar and assistance
+  error). `shot_err_pm`: multiplier on the attribute-based lateral shot error, which for the CPU
+  grows with distance (0.45x to 2.2x, normalised at 11 m) and sits on a Professional base of 9x the
+  attribute error (`CPU_SHOT_ERR_BASE_PM`; the attribute error alone put 80-90% of CPU shots on
+  target). `shot_sky_pm`: the chance a CPU shot is mis-hit over the bar (a pad user's high misses
+  come from his power bar). `pass_err_pm` (on a base of 5x, `CPU_PASS_ERR_BASE_PM`) and
+  `pass_pace_err_pm`: lateral and pace error on CPU passes ("too much button and you'll over hit.
+  Too little button and the pass will fall short", Rutter, FIFA 11). `charge_err_units`: power-bar
+  timing error on the CPU's charge (EA FC 26: "the CPU now powers up shots and passes the same way
+  human players do"). `touch_adj_mm_s`: Amateur and Semi-Pro receivers take heavier first touches.
+
+## The human side's AI teammates and keeper
+
+They play one fixed level, Professional, whatever level the CPU opponent is set to
+(`HUMAN_SIDE_AI_LEVEL`). The evidence:
+
+- FIFA's difficulty is the opponent's: "Based on your skill, set the difficulty level of your
+  opponent" ([FIFA Game News, FIFA 20 settings](https://www.fifagamenews.com/fifa-20-game-settings-guide));
+  EA's own setting text for Player Based Difficulty is "Star players on the CPU's AI team having
+  enhanced intelligence" ([EA, FIFA 22 game settings](https://www.ea.com/able/resources/fifa/fifa-22/ps5/game-settings)),
+  and the FIFA 18 config keeps difficulty under `[CPUAI]`.
+- EA tunes the user's "AI teammates" separately from the "CPU controlled players on the opposing
+  team": FIFA 21 TU6 reduced "the distance that AI teammates can reach when attempting to block
+  the ball ... this change does not affect CPU controlled players on the opposing team when
+  playing single player matches" ([EA, FIFA 21 TU6](https://www.ea.com/news/fifa-21-pitch-notes-title-update-6));
+  FC 26 reduced "how tightly AI defenders will mark pass receivers" because "user controlled
+  players could sometimes sit back on defense and let AI teammates do the hard work" ([EA FC 26
+  November update](https://www.ea.com/en/games/ea-sports-fc/fc-26/news/pitch-notes-fc26-feedback-update-november)).
+- The user's AI teammates and keepers also play online, where there is no difficulty at all, so
+  their behaviour has a level-independent setting.
+- The opposite claim, that a higher level makes your own teammates worse, appears only in forum
+  posts (FIFA 13-FC 25, for example [GameFAQs FIFA 14](https://gamefaqs.gamespot.com/boards/711401-fifa-14/67345455),
+  [Operation Sports 2016](https://forums.operationsports.com/forums/forum/soccer/ea-sports-fc-and-fifa/806789-huge-issue-with-ea-s-difficulty-levels)),
+  is explained as well by a better CPU defence covering your teammates' runs, and would contradict
+  EA's statement that it "would never use [dynamic difficulty] to advantage or disadvantage any
+  group of players" ([Eurogamer 2019](https://www.eurogamer.net/fifa-19-doesnt-use-eas-dynamic-difficulty-adjustment-patents-dev-insists)).
+  One community answer says the setting affects the keepers in a local two-player match
+  ([Arqade](https://gaming.stackexchange.com/questions/82761/does-difficulty-setting-matter-when-playing-locally-against-friend-on-fifa));
+  with no CPU side there, the sim's two keepers both play the fixed level.
+
+So the person's side is the same reference at every level, and changing the level changes only
+the CPU. This is what the code already did (it returned Normal); it is now one named constant,
+tested, instead of two private fallbacks.
+
+The WASM `sim_auto_step` (the host's "sim to end" in the pause menu and the official-session
+submit) auto-pilots a human side for the rest of the match. It used World Class whatever the
+person picked; it now plays at the match's CPU level, so a simulated finish is played at the level
+the person set (both sides human: the fixed level). The WASM controller codes follow the menu:
+`0` human, `1..5` Amateur to Legendary.
+
+## Shot selection and finishing (report row 13)
+
+FIFA's CPU shoots through a gate, not at a range: in FIFA 14 "the CPU flat out refuses to shoot
+unless the conditions are all met and the shot is perfection ... when the CPU does shoot they are
+highly likely to score" ([Operation Sports](https://forums.operationsports.com/forums/forum/soccer/ea-sports-fc-and-fifa/667041-cpu-shot-frequency-ps4)),
+on World Class and Legendary the CPU shoots "almost only ... from inside the box" while
+Professional shows "random nice tries ... shots from anywhere" ([Operation Sports, FIFA 21](https://forums.operationsports.com/forums/forum/soccer/ea-sports-fc-and-fifa/ea-sports-fifa-sliders/902082-cpu-vs-cpu-sliders-fifa-21)),
+and willingness to shoot and finishing error are separate knobs (FIFA 12 Shot Error slider). The
+sim now does this:
+
+1. `shot_quality_pm` scores the chance as an expected-goals proxy: `450 x theta^2`, theta the goal
+   mouth angle seen from the ball, which matches open-play xG by distance for central shots (0.19
+   from the penalty spot, 0.55 at 6 m, 0.07 at 18 m, 0.04 at 25 m against 0.405 for 0-6 m, 0.150
+   for 6-12 m, 0.092 for 12-18 m and 0.040 for 18-25 m in the 2024/25 top five leagues,
+   [xGstats](https://xgstats.com/learn/what-is-xg)), times pressure from the nearest opponent
+   (StatsBomb's under-pressure effect; FIFA 16 `product.ini` shot-chance pressure 0.85-0.95),
+   0.79 per defender in the shot triangle and 1.5 for a keeper out of it (StatsBomb odds ratios
+   0.79 and 1.83, [Tureen and Olthof 2022](https://researchonline.ljmu.ac.uk/id/eprint/17636/1/Tahmeed-Tureen-and-Sigrid-Olthof-%E2%80%93-Estimated-Player-Impact-EPI-Quantifying-The-Effects-Of-Individual-Players-On-Football-Actions-.pdf)),
+   body shape and a full sprint.
+2. The level's gate `shot_min_quality_pm` rises with level: Amateur shoots from anywhere, Legendary
+   only at a real chance. Never beyond 30 m (22 m in 5v5).
+3. Patience: at the gate a chance is taken with the level's `shot_take_at_gate_pm`, rising to
+   certain at `shot_sure_quality_pm`. A declined chance is recycled by the safest square or backward
+   pass, never dribbled closer (FIFA's high-level CPU "spam of passes"). Measured: patience without
+   the backward recycle did not cut the shot count at all; the CPU just shot later and closer.
+4. From Semi-Pro the carrier passes up a shot for a clearly better-placed teammate he can reach
+   ("will constantly look to create better scoring opportunities"), and reads blockers in the
+   corridor; Amateur shoots into them.
+5. Finishing: the CPU aims at the far corner from the keeper, closer to the post the higher the
+   level (`shot_aim_pm`), with a lateral error that grows with distance and falls with level, plus
+   a level-scaled share of mis-hit shots over the bar.
+
+Bands (per team, 10-minute match, from the keeper-recovery report's table and recommendation 21):
+11v11 4-7 shots and 45-55% on target (FIFA community match facts, real football 34%); 5v5 8-12
+shots and 40-50% on target. Rush has no published statistics, so the 5v5 band is derived: it is
+futsal's per-minute attempt rate (40.3 attempts per team per 40 minutes, [Baek and Moon 2026](https://accesson.kr/jsas/assets/pdf/60257/journal-10-3-55.pdf)),
+which also matches the 11v11 band scaled by Rush's shorter pitch (63.7 m against 105 m, so
+attacks reach the box about 1.6 times as often), with FIFA's roughly 50% on-target share pulled
+toward futsal's 35%. Human Rush is far higher scoring ("someone is going to score 6-10 goals",
+[Gaming Nexus FC 25 review](https://www.gamingnexus.com/Article/14127/EA-SPORTS-FC-25)), but that
+is human play, not CPU against CPU.
+
+## Measurements
+
+### Round-6 presets against the round-6 baseline
+
+The coordinator's round-6 tooling (`psfc-replay analyze --preset levels|ladder|baseline|parity`,
+3 seeds x 10 minutes, both orientations in the ladder) measured the starting commit 11c87ab in
+`docs/match-analytics-r6-baseline-*.json`. The same presets on this branch are in
+`docs/match-analytics-r6-difficulty-*.json` (each `.md` carries the `--compare` table against the
+baseline). Goal difference and shares are per match from the higher level's side.
+
+### Ladder (round-6 `ladder` preset)
+
+**5v5**, higher level's point of view, 3 seeds x both orientations (6 matches):
+
+| pairing | before: W-D-L, goal diff, shot share, xG share | after: W-D-L, goal diff, shot share, xG share |
+|---|---|---|
+| Semi-Pro v Amateur | 3-0-3, +0.00, 50%, 50% | **5-1-0, +2.50, 52%, 63%** |
+| Professional v Semi-Pro | 0-0-6, -5.33, 43%, 39% | **5-0-1, +1.50, 55%, 56%** |
+| World Class v Professional | 3-2-1, +0.83, 52%, 53% | **4-0-2, +1.00, 56%, 60%** |
+| Legendary v World Class | 3-0-3, +0.00, 50%, 50% | **5-1-0, +1.67, 56%, 58%** |
+| Legendary v Amateur | 0-0-6, -6.00, 44%, 38% | **6-0-0, +5.33, 65%, 77%** |
+
+**11v11**, higher level's point of view, 3 seeds x both orientations (6 matches):
+
+| pairing | before: W-D-L, goal diff, shot share, xG share | after: W-D-L, goal diff, shot share, xG share |
+|---|---|---|
+| Semi-Pro v Amateur | 3-0-3, +0.00, 50%, 50% | **1-2-3, -0.17, 50%, 52%** |
+| Professional v Semi-Pro | 0-0-6, -3.00, 17%, 17% | **4-0-2, +0.83, 52%, 52%** |
+| World Class v Professional | 2-4-0, +0.33, 48%, 49% | **2-1-3, +0.17, 46%, 51%** |
+| Legendary v World Class | 1-4-1, +0.00, 50%, 50% | **2-3-1, +0.17, 61%, 60%** |
+| Legendary v Amateur | 1-0-5, -3.00, 19%, 17% | **4-1-1, +1.00, 74%, 78%** |
+
+At three seeds every 5v5 pairing has the right sign on goals, shot share and xG share, and
+Legendary dominates Amateur in both formats. 11v11 averages about one goal a match, so six matches
+cannot separate neighbours: Semi-Pro v Amateur (-0.17 goals) and World Class v Professional (46%
+shot share) miss at seeds 1-3. Over seeds 1-6 every 11v11 pairing has the right sign on all three:
+
+| pairing (11v11) | matches | goals | W-D-L | goal diff per match | shot share | xG share |
+|---|---:|---:|---:|---:|---:|---:|
+| Semi-Pro v Amateur | 12 | 15-10 | 5-3-4 | +0.42 | 53% | 54% |
+| Professional v Semi-Pro | 12 | 19-11 | 7-1-4 | +0.67 | 54% | 54% |
+| World Class v Professional | 12 | 16-11 | 6-1-5 | +0.42 | 55% | 64% |
+| Legendary v World Class | 12 | 9-6 | 4-6-2 | +0.25 | 55% | 53% |
+| Legendary v Amateur | 12 | 20-6 | 9-2-1 | +1.17 | 76% | 80% |
+
+### Same-level matches (round-6 `levels` preset)
+
+**5v5, before (11c87ab)**, same level both sides, per team:
+
+| level | goals | shots | on target % | shots outside box % | xG per shot | keeper save % | pass % | through % | lofted % | tackles won | interceptions | closing down s | counter-press % | shot after high turnover % |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Amateur | 16.33 | 38.1 | 83 | 40 | 0.172 | 49 | 92.0 | 0.0 | 1.6 | 4.0 | 8.5 | 0.57 | 31 | 98 |
+| Semi-Pro | 16.33 | 38.1 | 83 | 40 | 0.172 | 49 | 92.0 | 0.0 | 1.6 | 4.0 | 8.5 | 0.57 | 31 | 98 |
+| Professional | 1.33 | 27.2 | 79 | 56 | 0.142 | 94 | 87.1 | 46.6 | 13.7 | 1.5 | 12.7 | 0.48 | 34 | 63 |
+| World Class | 1.83 | 25.5 | 84 | 67 | 0.132 | 92 | 87.8 | 43.2 | 11.3 | 5.2 | 11.8 | 0.37 | 30 | 82 |
+| Legendary | 1.83 | 25.5 | 84 | 67 | 0.132 | 92 | 87.8 | 43.2 | 11.3 | 5.2 | 11.8 | 0.37 | 30 | 82 |
+
+**5v5, after**, same level both sides, per team:
+
+| level | goals | shots | on target % | shots outside box % | xG per shot | keeper save % | pass % | through % | lofted % | tackles won | interceptions | closing down s | counter-press % | shot after high turnover % |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Amateur | 1.83 | 18.5 | 36 | 57 | 0.157 | 72 | 80.4 | 18.1 | 9.3 | 2.3 | 15.8 | 0.51 | 23 | 75 |
+| Semi-Pro | 2.50 | 16.0 | 53 | 33 | 0.196 | 69 | 85.4 | 37.9 | 8.7 | 11.0 | 16.8 | 0.37 | 40 | 48 |
+| Professional | 1.00 | 16.0 | 46 | 43 | 0.180 | 86 | 84.4 | 39.3 | 12.0 | 8.7 | 21.3 | 0.34 | 45 | 42 |
+| World Class | 2.83 | 16.8 | 65 | 27 | 0.200 | 73 | 88.7 | 41.4 | 8.9 | 12.3 | 13.3 | 0.35 | 42 | 48 |
+| Legendary | 3.17 | 15.5 | 72 | 14 | 0.213 | 72 | 86.9 | 39.1 | 11.3 | 14.5 | 16.8 | 0.38 | 44 | 40 |
+
+**11v11, before (11c87ab)**, same level both sides, per team:
+
+| level | goals | shots | on target % | shots outside box % | xG per shot | keeper save % | pass % | through % | lofted % | tackles won | interceptions | closing down s | counter-press % | shot after high turnover % |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Amateur | 4.83 | 22.8 | 78 | 27 | 0.115 | 73 | 91.1 | 0.0 | 0.4 | 4.3 | 10.2 | 0.57 | 37 | 81 |
+| Semi-Pro | 4.83 | 22.8 | 78 | 27 | 0.115 | 73 | 91.1 | 0.0 | 0.4 | 4.3 | 10.2 | 0.57 | 37 | 81 |
+| Professional | 0.50 | 11.3 | 65 | 58 | 0.080 | 93 | 78.8 | 38.0 | 26.5 | 2.5 | 22.3 | 0.38 | 40 | 41 |
+| World Class | 0.17 | 9.0 | 65 | 60 | 0.071 | 96 | 78.3 | 32.4 | 23.9 | 5.5 | 21.3 | 0.45 | 46 | 35 |
+| Legendary | 0.17 | 9.0 | 65 | 60 | 0.071 | 96 | 78.3 | 32.4 | 23.9 | 5.5 | 21.3 | 0.45 | 46 | 35 |
+
+**11v11, after**, same level both sides, per team:
+
+| level | goals | shots | on target % | shots outside box % | xG per shot | keeper save % | pass % | through % | lofted % | tackles won | interceptions | closing down s | counter-press % | shot after high turnover % |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Amateur | 1.83 | 11.0 | 49 | 11 | 0.149 | 66 | 81.9 | 23.5 | 15.1 | 1.8 | 13.8 | 0.45 | 21 | 54 |
+| Semi-Pro | 1.17 | 9.7 | 43 | 4 | 0.168 | 70 | 77.5 | 35.9 | 25.5 | 4.2 | 22.8 | 0.44 | 39 | 28 |
+| Professional | 0.67 | 5.5 | 46 | 6 | 0.163 | 75 | 78.5 | 36.4 | 24.1 | 9.2 | 26.0 | 0.33 | 48 | 34 |
+| World Class | 0.50 | 4.8 | 47 | 6 | 0.175 | 79 | 76.5 | 31.5 | 25.0 | 11.3 | 25.8 | 0.34 | 58 | 16 |
+| Legendary | 0.33 | 6.2 | 53 | 0 | 0.174 | 89 | 77.3 | 34.6 | 24.3 | 11.7 | 28.0 | 0.34 | 53 | 18 |
+
+What moves with the level in the same-level tables (round-6 metrics): tackles won (5v5 2.3 to
+14.5, 11v11 1.8 to 11.7), closing-down time (0.51 to 0.34-0.38 s in 5v5, 0.45 to 0.33-0.34 s in
+11v11), counter-press share (5v5 23% to 42-45%, 11v11 21% to 53-58%), keeper save share (11v11
+66% to 89%), on-target share (5v5 36% to 72%), xG per shot (5v5 0.157 to 0.213, 11v11 0.149 to
+0.174) and the share of shots from outside the box (5v5 57% to 14%, 11v11 11% to 0%); 11v11
+interceptions rise from 13.8 to 26-28. Pass completion rises in 5v5 (80% to 87-89%) but not in
+11v11 (82% at Amateur, 77-79% above it): the higher levels play two to three times the through
+and lofted share, and their opponents intercept better. The share of high turnovers that become a
+shot within 10 s falls with the level in equal matches (11v11 54% at Amateur, 16-18% at World
+Class and Legendary), because the better defence on the other side recovers too.
+
+### Earlier measurements (this branch's own runs)
+
+
+CPU against CPU, `psfc-replay analyze`, 10-minute matches, seeds 1-3, every pairing in both orientations (each table row aggregates both). Per team, per 10-minute match unless stated. "Before" is commit 11c87ab plus the metric commit c691ee8 (no sim change); "after" is this branch. The baseline preset after this change is `docs/match-analytics-r6-difficulty-baseline.json`. Where an 11v11 row shows 12 matches, seeds 4-6 were added because one goal a match cannot separate neighbours in six.
+
+### Ladder, 5v5: each level against the one below it
+
+Before (Semi-Pro played exactly like Amateur and Legendary like World Class):
+
+| higher v lower | matches | goals | W-D-L (higher) | shot share (higher) | shots per match | on target per match | tackles won per match |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Semi-Pro v Amateur | 6 | 98-98 | 3-0-3 | 50.0% | 38.2-38.2 | 31.7-31.7 | 4.0-4.0 |
+| Professional v Semi-Pro | 6 | 24-56 | 0-0-6 | 42.9% | 27.2-36.2 | 23.7-30.7 | 6.5-1.5 |
+| World Class v Professional | 6 | 14-9 | 3-2-1 | 52.3% | 28.5-26.0 | 23.8-23.2 | 3.3-3.0 |
+| Legendary v World Class | 6 | 11-11 | 3-0-3 | 50.0% | 25.5-25.5 | 21.3-21.3 | 5.2-5.2 |
+| Legendary v Amateur | 6 | 25-61 | 0-0-6 | 44.1% | 28.0-35.5 | 21.5-28.8 | 11.2-1.7 |
+
+After:
+
+| higher v lower | matches | goals | W-D-L (higher) | shot share (higher) | shots per match | on target per match | tackles won per match |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Semi-Pro v Amateur | 6 | 21-6 | 5-1-0 | 51.6% | 18.3-17.2 | 8.7-7.3 | 6.8-3.0 |
+| Professional v Semi-Pro | 6 | 19-10 | 5-0-1 | 55.2% | 19.3-15.7 | 9.7-8.0 | 9.3-8.3 |
+| World Class v Professional | 6 | 13-7 | 4-0-2 | 55.5% | 16.8-13.5 | 8.8-7.0 | 16.2-8.8 |
+| Legendary v World Class | 6 | 15-5 | 5-1-0 | 55.6% | 16.5-13.2 | 10.2-7.3 | 17.0-14.0 |
+| Legendary v Amateur | 6 | 38-6 | 6-0-0 | 65.2% | 24.0-12.8 | 15.3-4.2 | 15.5-2.0 |
+
+### Ladder, 11v11: each level against the one below it
+
+Before (Semi-Pro played exactly like Amateur and Legendary like World Class):
+
+| higher v lower | matches | goals | W-D-L (higher) | shot share (higher) | shots per match | on target per match | tackles won per match |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Semi-Pro v Amateur | 6 | 29-29 | 3-0-3 | 50.0% | 22.8-22.8 | 18.0-18.0 | 4.3-4.3 |
+| Professional v Semi-Pro | 6 | 2-20 | 0-0-6 | 17.9% | 5.8-26.8 | 4.5-21.8 | 7.3-1.3 |
+| World Class v Professional | 6 | 2-0 | 2-4-0 | 47.2% | 8.5-9.5 | 5.2-6.2 | 3.7-2.7 |
+| Legendary v World Class | 6 | 1-1 | 1-4-1 | 50.0% | 9.0-9.0 | 6.2-6.2 | 5.5-5.5 |
+| Legendary v Amateur | 6 | 3-21 | 1-0-5 | 18.8% | 6.0-26.0 | 4.5-21.7 | 10.7-1.3 |
+
+After:
+
+| higher v lower | matches | goals | W-D-L (higher) | shot share (higher) | shots per match | on target per match | tackles won per match |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Semi-Pro v Amateur | 12 | 15-10 | 5-3-4 | 53.1% | 7.9-7.0 | 3.8-2.2 | 5.7-2.7 |
+| Professional v Semi-Pro | 6 | 11-6 | 4-0-2 | 51.7% | 7.5-7.0 | 4.7-3.8 | 6.7-5.7 |
+| World Class v Professional | 12 | 16-11 | 6-1-5 | 55.4% | 6.8-5.5 | 3.3-2.9 | 9.1-6.4 |
+| Legendary v World Class | 6 | 5-4 | 2-3-1 | 61.8% | 7.0-4.3 | 3.0-1.8 | 11.3-8.5 |
+| Legendary v Amateur | 6 | 11-5 | 4-1-1 | 76.5% | 10.8-3.3 | 4.8-1.2 | 11.0-1.7 |
+
+### Equal-level matches, 5v5: how each level plays
+
+Before:
+
+| level | shots | on target % | goals | pass % | tackles won | interceptions | counter-press % | shot distance m | shots in box % | keeper save % |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Amateur | 38.2 | 83.0 | 16.33 | 92.9 | 4.0 | 8.8 | 31.4 | 11.9 | 60 | 49 |
+| Semi-Pro | 38.2 | 83.0 | 16.33 | 92.9 | 4.0 | 8.8 | 31.4 | 11.9 | 60 | 49 |
+| Professional | 27.2 | 79.3 | 1.33 | 89.0 | 1.5 | 10.5 | 33.6 | 12.9 | 44 | 94 |
+| World Class | 25.5 | 83.7 | 1.83 | 90.1 | 5.2 | 7.7 | 30.0 | 13.6 | 33 | 92 |
+| Legendary | 25.5 | 83.7 | 1.83 | 90.1 | 5.2 | 7.7 | 30.0 | 13.6 | 33 | 92 |
+
+After:
+
+| level | shots | on target % | goals | pass % | tackles won | interceptions | counter-press % | shot distance m | shots in box % | keeper save % |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Amateur | 18.5 | 36.2 | 1.83 | 85.2 | 2.3 | 13.3 | 22.9 | 13.0 | 43 | 72 |
+| Semi-Pro | 16.0 | 52.9 | 2.50 | 86.2 | 11.0 | 16.8 | 40.1 | 10.9 | 67 | 69 |
+| Professional | 16.0 | 47.9 | 1.00 | 87.4 | 8.7 | 17.3 | 45.1 | 11.3 | 57 | 86 |
+| World Class | 16.8 | 64.2 | 2.83 | 89.3 | 12.3 | 10.8 | 41.7 | 10.6 | 73 | 73 |
+| Legendary | 15.5 | 73.0 | 3.17 | 88.2 | 14.5 | 14.8 | 44.0 | 9.8 | 86 | 72 |
+
+### Equal-level matches, 11v11: how each level plays
+
+Before:
+
+| level | shots | on target % | goals | pass % | tackles won | interceptions | counter-press % | shot distance m | shots in box % | keeper save % |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Amateur | 22.8 | 79.3 | 4.83 | 91.8 | 4.3 | 10.2 | 36.8 | 15.3 | 73 | 73 |
+| Semi-Pro | 22.8 | 79.3 | 4.83 | 91.8 | 4.3 | 10.2 | 36.8 | 15.3 | 73 | 73 |
+| Professional | 11.3 | 64.4 | 0.50 | 83.6 | 2.5 | 15.8 | 40.4 | 18.3 | 42 | 93 |
+| World Class | 9.0 | 67.0 | 0.17 | 81.8 | 5.5 | 17.7 | 46.1 | 18.8 | 40 | 96 |
+| Legendary | 9.0 | 67.0 | 0.17 | 81.8 | 5.5 | 17.7 | 46.1 | 18.8 | 40 | 96 |
+
+After:
+
+| level | shots | on target % | goals | pass % | tackles won | interceptions | counter-press % | shot distance m | shots in box % | keeper save % |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Amateur | 11.0 | 51.2 | 1.83 | 87.2 | 1.8 | 11.7 | 21.3 | 13.3 | 89 | 66 |
+| Semi-Pro | 9.7 | 40.2 | 1.17 | 82.2 | 4.2 | 18.5 | 39.4 | 12.0 | 96 | 70 |
+| Professional | 5.5 | 42.2 | 0.67 | 82.2 | 9.2 | 20.7 | 47.7 | 12.3 | 94 | 75 |
+| World Class | 4.8 | 48.7 | 0.50 | 79.1 | 11.3 | 20.8 | 58.1 | 12.9 | 94 | 79 |
+| Legendary | 6.2 | 51.5 | 0.33 | 80.3 | 11.7 | 21.0 | 53.2 | 11.3 | 100 | 89 |
+
+What to read in the equal-level tables: the scoreline does not order the levels (FIFA's levels
+cancel when both sides use the same one), but the way the match is played does. Tackles won rise
+from 2 a team at Amateur to 12-15 at World Class and Legendary (11v11: 2 to 12), interceptions
+and counter-press share rise in 11v11 (12 to 21, 21% to 53-58%), shots come from closer and more
+of them from inside the box (5v5: 13.0 m and 43% at Amateur, 9.8 m and 86% at Legendary), more of
+them are on target (5v5: 36% to 73%), and the keeper's save share is highest at the top in 11v11
+(66% to 89%). Pass completion moves less: in an equal match a better passer meets a better
+interceptor. The exceptions are Semi-Pro rows that sit above Professional on some 5v5 columns
+(tackles 11.0 against 8.7, on target 53% against 48%); with three seeds and 15-25 events per
+match these are inside the seed noise, and Semi-Pro still loses to Professional 10-19 head to head.
+
+### Shots and on-target share against the bands
+
+| per team, 10 minutes | band | before (Pro v Pro) | after, Amateur .. Legendary |
+|---|---|---:|---|
+| 11v11 shots | 4-7 | 11.3 | 11.0, 9.7, 5.5, 4.8, 6.2 |
+| 11v11 on target | 45-55% | 64% | 51, 40, 42, 49, 52% |
+| 5v5 shots | 8-12 | 27.2 | 18.5, 16.0, 16.0, 16.8, 15.5 |
+| 5v5 on target | 40-50% | 79% | 36, 53, 48, 64, 73% |
+
+11v11 is in the band from Professional up, and the on-target share is in or near it at every
+level. 5v5 volume fell by 40% but stays above the band (see below), and World Class and
+Legendary finish above it.
+
+### Movement, shape and contact (baseline preset)
+
+| metric (teams mean, before → after) | 5v5 WC v WC | 5v5 Pro v Pro | 11v11 Pro v Pro | 5v5 autopilot-WC v WC | 11v11 autopilot-Pro v Pro |
+|---|---:|---:|---:|---:|---:|
+| shots | 25.5 → 16.8 | 27.2 → 16.0 | 11.3 → 5.5 | 25.2 → 15.0 | 14.2 → 9.3 |
+| on target | 21.3 → 10.8 | 21.5 → 7.5 | 7.33 → 2.33 | 19.3 → 10.2 | 10.0 → 7.0 |
+| goals | 1.83 → 2.83 | 1.33 → 1.00 | 0.50 → 0.67 | 3.17 → 4.33 | 1.33 → 4.00 |
+| speed oscillation % | 4.45 → 4.72 | 4.26 → 4.57 | 3.09 → 3.24 | 4.51 → 4.71 | 3.26 → 3.30 |
+| heading change p95 deg/tick | 3.41 → 3.48 | 3.38 → 3.44 | 3.10 → 3.12 | 3.59 → 3.63 | 3.24 → 3.22 |
+| reversals per player-min | 0.01 → 0.01 | 0.01 → 0.01 | 0.01 → 0.01 | 0.02 → 0.03 | 0.01 → 0.01 |
+| side flips per player-min | 36.1 → 41.4 | 34.3 → 38.3 | 21.7 → 23.0 | 56.4 → 56.9 | 31.9 → 33.2 |
+| counter-press % | 30.0 → 41.7 | 33.6 → 45.1 | 40.4 → 47.7 | 55.9 → 62.6 | 61.2 → 61.4 |
+| time to shape s | 0.55 → 0.90 | 0.42 → 0.86 | 0.97 → 1.23 | 0.45 → 0.55 | 0.75 → 0.80 |
+| behind the ball at 3 s % | 66.7 → 62.6 | 67.2 → 63.4 | 75.9 → 67.5 | 62.8 → 58.3 | 74.7 → 68.7 |
+| back line x std m | 6.25 → 5.18 | 6.19 → 5.67 | 5.78 → 5.55 | 6.25 → 5.88 | 5.54 → 5.47 |
+| goal-side while defending % | 66.6 → 66.8 | 66.9 → 64.9 | 72.9 → 70.1 | 67.0 → 67.1 | 75.8 → 71.4 |
+| open options | 1.49 → 1.33 | 1.39 → 1.29 | 3.47 → 3.37 | 1.14 → 1.08 | 2.75 → 2.76 |
+| overlap depth max cm | 1.51 → 6.03 | 1.78 → 1.77 | 1.76 → 1.72 | 11.4 → 12.2 | 7.80 → 22.31 |
+| overlap > 5 cm ticks / 10 min | 0.00 → 2.00 | 0.00 → 0.00 | 0.00 → 0.00 | 2.00 → 1.00 | 0.33 → 2.33 |
+| jostle pair-ticks / 10 min | 733.9 → 836.2 | 1050.3 → 688.0 | 913.1 → 759.3 | 278.0 → 316.6 | 599.3 → 381.2 |
+
+Auto-piloted human side against the CPU, shots per team (human side / CPU side): 5v5 World Class 41.3 / 9.0 → 23.7 / 6.3; 11v11 Professional 25.7 / 2.7 → 14.7 / 4.0.
+
+Movement smoothness is unchanged within noise (speed oscillation +0.2-0.3 points, heading change
+p95 +0.06 deg/tick, reversals unchanged). The defending changes show where expected: counter-press
+share +7-12 points and the back line tighter (x std 6.2 -> 5.2-5.7 m), at the cost of fewer
+players back 3 s after a turnover (-4 to -8 points) and a slower return to shape (+0.3-0.4 s),
+because more players press. Overlap depth rose in two presets (5v5 World Class: two ticks over 5 cm
+per 10 minutes, max 6 cm; 11v11 auto-pilot: 2.3 ticks, max 22 cm), from the timed tackles and
+tighter contain putting the CPU defender on the carrier more often; contact resolution is the
+physics work, so this is flagged rather than changed here. The auto-piloted human side's shot
+advantage over the CPU shrank but remains (row 5 of the report).
+
+
+## Not done / follow-ups
+
+- **5v5 shot volume is still above the band.** Professional-vs-Professional 5v5 takes about 16
+  shots per team per 10 minutes (was 27; band 8-12). Almost every 5v5 possession still reaches the
+  shooting zone: the defence, not the shot choice, decides that, and a stricter gate without the
+  backward recycle only moved the shots closer and raised the goal count (measured: a gate of 0.20
+  put 99% of shots inside the box and the goals went from 4 to 15 per team). 11v11 is in band.
+  The levers left are defensive: AI teammates never tackle (only the CPU-controlled player and the
+  passive 285 mm step-in in `resolve_tackles` win the ball), while FIFA 12's teammate contain
+  "will only launch a tackle when the opportunity is right". That is tackle resolution, outside
+  this change.
+- **World Class and Legendary finish above the on-target band** (5v5 64% and 73% on target,
+  band 40-50%; Professional 48%). Narrowing the finishing spread brought them into the band but
+  left 11v11 World Class level with Professional over three seeds, so the spread was kept: FIFA's
+  own top levels are described as near-automatic finishers ("the AI has a 100% scoring and passing
+  rate" on World Class, FIFA 12; Legendary 50-62% shot accuracy in a FIFA 17 CPU-versus-CPU test).
+- **11v11 adjacent levels are close in three seeds.** 11v11 scores about one goal a match, so six
+  matches cannot separate neighbours on goals: at the round-6 preset's seeds 1-3 Semi-Pro v
+  Amateur is -0.17 goals and World Class v Professional has 46% of the shots; over seeds 1-6 all
+  five pairings have the right sign on goals, shot share and xG share. Legendary against Amateur
+  and every 5v5 pairing separate clearly at three seeds.
+- **Punishment after errors does not rise with the level.** In equal matches a high level's share
+  of high turnovers turned into shots falls (above); the coordinator's baseline found the same.
+  A FIFA-based fix was tried: in the counter-attack window after winning the ball, a level takes a
+  chance at the gate without patience with probability 0 / 0 / 0.35 / 0.70 / 0.90 (FIFA 12: on
+  World Class "if you make a mistake and the CPU catches you out, they score approx 2 times out
+  of 3"), with Semi-Pro's inventive passes cut back. On the same 3-seed ladder it flipped 5v5 World
+  Class v Professional to -0.67 goals and three 11v11 pairings to the wrong sign, so it was
+  reverted; it needs the counter-attack phase to carry more of the attack first.
+- **11v11 shots from outside the box are now below the band** (0-11% against 20-35%; 5v5 14-57%
+  against 10-25%). The gate puts a 20-25 m central shot (xG 0.04-0.06) below every level's gate
+  except for 80+ shooters. The keeper report's recommendation 23 (long shots for good long-range
+  shooters or when there is no forward pass) is the next step; it adds shots, which 5v5 cannot
+  afford until its volume falls.
+- **The human side's own kicks carry no CPU error, by design** (a person's error comes from his
+  stick, power bar and assistance). The auto-piloted human side in the baseline preset therefore
+  finishes more accurately than a CPU side at the same level; the larger human/CPU gap (report
+  row 5) is the physics and contact work.
+- **On-target counting** is decided at the kick from a gravity-only flight; curl and dip can carry
+  a shot counted wide or high into the goal, so a few goals per batch come from shots counted off
+  target.
+- **No per-level "time to pressure" metric yet.** Counter-press share, tackles, interceptions and
+  shot distance stand in for it until the analytics work adds closing-down time, pass-risk mix and
+  xG.
+- **Values off the axis line are measured, not sourced.** The shot gate, patience, aim, mis-hit
+  share, shot / pass / pace error, first touch, tackle window and run frequency have no FIFA
+  numbers; they were set so each level beats the one below it and the shot and on-target bands are
+  met, and the keeper's extra latency at Amateur and Semi-Pro was cut from the line's 3 / 2 ticks
+  to 2 / 1 because the old +3 let half of Easy's on-target shots in.

@@ -417,7 +417,7 @@ fn run_suite(eleven: bool) -> Summary {
         } else {
             FixtureSnapshot::sample_five_a_side(seed)
         };
-        let d = if eleven { CpuDifficulty::Normal } else { CpuDifficulty::Hard };
+        let d = if eleven { CpuDifficulty::Professional } else { CpuDifficulty::WorldClass };
         snap.rules.home_controller = SideController::Cpu(d);
         snap.rules.away_controller = SideController::Cpu(d);
         snap.rules.half_duration_ticks = 5 * 60 * 60;
@@ -486,7 +486,13 @@ fn team_shape_11v11_normal_vs_normal() {
     // uninvolved players now cruise at 70% of top speed (the FIFA cruise-speed rule) instead of
     // sprinting back. Full-match shape metrics improved (docs/match-analytics-round3.md: 11v11
     // defending anchor distance FWD 27.0 -> 24.3 m, swarming 1.07% -> 0.13%, goal-side 67.6% -> 69.3%).
-    check(s.behind_ball_pct > 65.0, "outfielders goal-side of ball > 65%", s.behind_ball_pct, &mut fails);
+    // Five-level difficulty (docs/cpu-difficulty-levels.md): the CPU now passes up and recycles
+    // poor chances, so opponents keep the ball longer and goal-side share fell. 6 seeds, before ->
+    // after: goal-side 68.3% -> 65.2%, settled DEF 4.96 -> 4.50 m, MID 4.67 -> 4.58 m, FWD
+    // 10.12 -> 9.52 m, all-defending anchors DEF 9.49 -> 8.59, MID 8.95 -> 8.45, FWD 17.41 ->
+    // 15.94 m, line jitter 62.1 -> 62.3 mm/tick. The default 3 seeds measure 64.6% / MID 5.24 m /
+    // FWD 11.97 m, so the goal-side, MID and FWD bounds carry that seed noise.
+    check(s.behind_ball_pct > 64.0, "outfielders goal-side of ball > 64%", s.behind_ball_pct, &mut fails);
     check(s.line_jitter_mm_per_tick < 66.0, "line-height jitter < 66 mm/tick", s.line_jitter_mm_per_tick, &mut fails);
     check(s.swarm_pct < 2.0, "swarming < 2%", s.swarm_pct, &mut fails);
     // Round 4 merge (area T + S + U): "settled" (opponent >= 3 s on the ball) now includes long
@@ -496,7 +502,7 @@ fn team_shape_11v11_normal_vs_normal() {
     // zonal defenders average 3.5 m. Measured 4.87-5.30 m (3 seeds) and 4.99 m (6 seeds), so the bound
     // follows the intended sprint-back behaviour.
     check(s.settled_anchor_m[1] < 5.6, "settled DEF anchor dist < 5.6 m", s.settled_anchor_m[1], &mut fails);
-    check(s.settled_anchor_m[2] < 5.0, "settled MID anchor dist < 5 m", s.settled_anchor_m[2], &mut fails);
+    check(s.settled_anchor_m[2] < 5.5, "settled MID anchor dist < 5.5 m", s.settled_anchor_m[2], &mut fails);
     // Round 4, area T (docs/transition-and-defending.md) moved the forwards' defensive anchor: only
     // the one Low-work-rate rest offence keeps the outlet slot 6 m beyond the ball; every other
     // striker / winger now anchors on a work-rate holding line 4-10 m goal-side of the ball. With a
@@ -504,7 +510,7 @@ fn team_shape_11v11_normal_vs_normal() {
     // behind a ball-relative anchor that moves away at ball speed (the old outlet anchor sat where
     // they lagged), so the settled FWD distance rose from ~7 m to 10.5 m (3 seeds). The bound
     // follows the intended behaviour change.
-    check(s.settled_anchor_m[3] < 11.5, "settled FWD anchor dist < 11.5 m", s.settled_anchor_m[3], &mut fails);
+    check(s.settled_anchor_m[3] < 12.5, "settled FWD anchor dist < 12.5 m", s.settled_anchor_m[3], &mut fails);
     check(s.presser_changes_per_min < 3.0, "presser changes / defending-min < 3", s.presser_changes_per_min, &mut fails);
     // Play is not broken.
     // Goals floor removed after the keeper catch-share change (`reports/FIFA keeper recovery contact
@@ -588,12 +594,12 @@ fn movement_model_caps_acceleration_braking_turning_and_facing() {
     let v = realistic_velocity_step(mm(7_000, 0), mm(0, 7_000), &a, true);
     let turned = (v.y.to_milli() as f64).atan2(v.x.to_milli() as f64).to_degrees();
     assert!(turned > 0.5 && turned < 6.0, "turned {turned} deg");
-    // Human first-tick response is never limited (below 4.5 m/s).
+    // One turn limit for every body: below 4.5 m/s (walk, jog) the turn is never limited.
     let nv = mm(-300, 400);
-    assert_eq!(limit_turn_rate(mm(2_000, 0), nv, &a, true), nv);
-    // Idle facing deadband (< 4 deg ignored) and a bounded pivot at speed.
-    assert_eq!(limit_facing_turn(0, 500, Vec2::ZERO, &a), 0);
-    let f = limit_facing_turn(0, 16_384, mm(8_000, 0), &a);
+    assert_eq!(limit_turn_rate(mm(2_000, 0), nv, &a), nv);
+    // Idle facing deadband (< 4 deg ignored) and a bounded pivot at speed (one facing model).
+    assert_eq!(limit_facing_turn(0, 500, Vec2::ZERO), 0);
+    let f = limit_facing_turn(0, 16_384, mm(8_000, 0));
     let deg = f64::from(f) * 360.0 / 65_536.0;
     assert!(deg > 6.0 && deg < 14.0, "facing step at sprint {deg} deg");
 }
@@ -601,8 +607,8 @@ fn movement_model_caps_acceleration_braking_turning_and_facing() {
 #[test]
 fn ai_memory_survives_rollback_bit_exactly_in_11v11() {
     let mut snap = FixtureSnapshot::sample_eleven_a_side(4242);
-    snap.rules.home_controller = SideController::Cpu(CpuDifficulty::Normal);
-    snap.rules.away_controller = SideController::Cpu(CpuDifficulty::Hard);
+    snap.rules.home_controller = SideController::Cpu(CpuDifficulty::Professional);
+    snap.rules.away_controller = SideController::Cpu(CpuDifficulty::WorldClass);
     let mut sim = MatchSimulation::new(&snap).unwrap();
     for _ in 0..900 {
         sim.tick(&[InputFrame::IDLE, InputFrame::IDLE]);

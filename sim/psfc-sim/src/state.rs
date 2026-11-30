@@ -204,25 +204,27 @@ pub struct PlayerState {
     /// refills out of contact; empty turns the next losing contact into a stumble.
     #[serde(default = "full_balance_budget")]
     pub balance_budget: u16,
-    /// Open side-by-side jostle: partner frame id + 1 (`side * stride + idx + 1`, `0` = none).
+    /// LEGACY round-5 jostle lock partner (frame id + 1). The sim no longer opens a jostle lock
+    /// (FIFA 12 removed FIFA 11's paired lock for every player) and keeps this at `0`; the field
+    /// stays so older snapshots load and the analytics' legacy metric compiles.
     #[serde(default)]
     pub jostle_partner: u8,
-    /// Ticks since the jostle opened (`< JOSTLE_MAX_TICKS` open, then cooldown).
+    /// LEGACY round-5 jostle lock age; always `0` (see `jostle_partner`).
     #[serde(default)]
     pub jostle_ticks: u8,
-    /// Human contact stumble (steering-authority rule, `docs/body-contact-and-jostling.md`): ticks
-    /// left. The human-controlled player who loses a contact is not put into
-    /// `PlayerActionState::Stumbled` (which drops the stick); he keeps steering at
-    /// `contact_stumble_speed_milli` of his top speed while this counts down. `0` = none.
+    /// Contact stumble (the middle tier of the one-body outcome ladder,
+    /// `docs/body-contact-and-jostling.md`): ticks left. Any body that loses a contact at stumble
+    /// severity keeps steering (stick or AI intent) at `contact_stumble_speed_milli` of its top
+    /// speed while this counts down; only a fall uses `PlayerActionState::Stumbled`. `0` = none.
     #[serde(default)]
     pub contact_stumble_ticks: u8,
-    /// Top-speed scale (permille, 600..=800) of the running human contact stumble.
+    /// Top-speed scale (permille, 600..=800) of the running contact stumble.
     #[serde(default)]
     pub contact_stumble_speed_milli: u16,
-    /// This tick's velocity command of a human-controlled player before any contact stage, the
-    /// reference the steering-authority projection bounds contact against. TRANSIENT: written and
-    /// read within one tick (`step_all_players` -> `resolve_player_separation`), never serialized,
-    /// hashed or compared.
+    /// This tick's velocity command of the body (stick or AI intent, after its motion limits and
+    /// before any contact stage), the reference the steering-authority projection bounds contact
+    /// against. TRANSIENT: written and read within one tick (`step_all_players` ->
+    /// `resolve_player_separation`), never serialized, hashed or compared.
     #[serde(skip)]
     pub contact_cmd: ContactCmd,
     /// Keeper live-ball branch while grounded after a dive (`docs/goalkeeper-dive-lifecycle.md`,
@@ -422,6 +424,20 @@ pub struct PendingAdvantage {
     pub start_ball_x: Fp,
     pub ticks_left: u8,
     pub pending_yellow: bool,
+    /// Restart if the advantage does not ensue (`referee::RestartAward::code`: `0` direct free
+    /// kick, the only restart before the referee rewrite, `1` indirect, `2` penalty kick).
+    #[serde(default)]
+    pub restart_code: u8,
+    /// The held card is a sending-off (red, or a Rush blue card).
+    #[serde(default)]
+    pub pending_red: bool,
+    /// The held card is only for denying an obvious goal-scoring opportunity: it is waived if the
+    /// advantage ends in a goal (Law 12, 2026/27).
+    #[serde(default)]
+    pub dogso: bool,
+    /// The fouled player (Rush: he takes the free kick or penalty).
+    #[serde(default)]
+    pub victim_idx: u8,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1269,6 +1285,10 @@ pub struct MatchState {
     /// Serialized and hashed: it changes the simulation.
     #[serde(default)]
     pub steer_memory: SteerMemory,
+    /// Referee memory (contact episodes, cards held for the next stoppage, the keeper's 8-second
+    /// count, Rush sin bins). Serialized with defaults and hashed only when non-default.
+    #[serde(default)]
+    pub referee: crate::referee::RefereeState,
     #[serde(skip)]
     pub pending_events: Vec<MatchEvent>,
     pub recorded_events: Vec<MatchEvent>,
@@ -1491,6 +1511,14 @@ impl MatchState {
                 h.i64(pa.start_ball_x.raw());
                 h.u8(pa.ticks_left);
                 h.u8(u8::from(pa.pending_yellow));
+                // Referee-rewrite fields: hashed only when non-default (older states keep their hash).
+                if pa.restart_code != 0 || pa.pending_red || pa.dogso || pa.victim_idx != 0 {
+                    h.u8(0xA7);
+                    h.u8(pa.restart_code);
+                    h.u8(u8::from(pa.pending_red));
+                    h.u8(u8::from(pa.dogso));
+                    h.u8(pa.victim_idx);
+                }
             }
             None => h.u8(0),
         }
@@ -1519,6 +1547,10 @@ impl MatchState {
             mem.hash_into(&mut h);
         }
         self.steer_memory.hash_into(&mut h);
+        if !self.referee.is_default() {
+            h.u8(0x5E);
+            self.referee.hash_into(&mut h);
+        }
 
         // Phase
         match self.phase {
@@ -1803,7 +1835,7 @@ impl MatchState {
     }
 }
 
-struct CanonicalHasher(u64);
+pub(crate) struct CanonicalHasher(u64);
 
 impl CanonicalHasher {
     const OFFSET: u64 = 0xCBF2_9CE4_8422_2325;
@@ -1815,7 +1847,7 @@ impl CanonicalHasher {
     }
 
     #[inline]
-    fn bytes(&mut self, data: &[u8]) {
+    pub(crate) fn bytes(&mut self, data: &[u8]) {
         for &b in data {
             self.0 ^= b as u64;
             self.0 = self.0.wrapping_mul(Self::PRIME);
@@ -1823,32 +1855,32 @@ impl CanonicalHasher {
     }
 
     #[inline]
-    fn u8(&mut self, v: u8) {
+    pub(crate) fn u8(&mut self, v: u8) {
         self.bytes(&[v]);
     }
 
     #[inline]
-    fn u16(&mut self, v: u16) {
+    pub(crate) fn u16(&mut self, v: u16) {
         self.bytes(&v.to_le_bytes());
     }
 
     #[inline]
-    fn u32(&mut self, v: u32) {
+    pub(crate) fn u32(&mut self, v: u32) {
         self.bytes(&v.to_le_bytes());
     }
 
     #[inline]
-    fn i32(&mut self, v: i32) {
+    pub(crate) fn i32(&mut self, v: i32) {
         self.bytes(&v.to_le_bytes());
     }
 
     #[inline]
-    fn u64(&mut self, v: u64) {
+    pub(crate) fn u64(&mut self, v: u64) {
         self.bytes(&v.to_le_bytes());
     }
 
     #[inline]
-    fn i64(&mut self, v: i64) {
+    pub(crate) fn i64(&mut self, v: i64) {
         self.bytes(&v.to_le_bytes());
     }
 

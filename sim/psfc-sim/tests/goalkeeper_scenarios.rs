@@ -96,8 +96,8 @@ fn style_and_profile_derivation() {
 
     let mut sim2 = lab(true);
     edit(&mut sim2, |st| {
-        st.rules.home_controller = SideController::Cpu(CpuDifficulty::Easy);
-        st.rules.away_controller = SideController::Cpu(CpuDifficulty::Hard);
+        st.rules.home_controller = SideController::Cpu(CpuDifficulty::Amateur);
+        st.rules.away_controller = SideController::Cpu(CpuDifficulty::WorldClass);
         st.players[AWAY][0].attributes = st.players[HOME][0].attributes;
     });
     let easy = goalkeeper_profile(sim2.state(), TeamSide::Home);
@@ -474,8 +474,8 @@ fn cpu_match_metrics(eleven: bool, seed: u64, half_ticks: u32) -> [KeeperMetrics
         FixtureSnapshot::sample_five_a_side(seed)
     };
     snap.rules.half_duration_ticks = half_ticks;
-    snap.rules.home_controller = SideController::Cpu(CpuDifficulty::Hard);
-    snap.rules.away_controller = SideController::Cpu(CpuDifficulty::Hard);
+    snap.rules.home_controller = SideController::Cpu(CpuDifficulty::WorldClass);
+    snap.rules.away_controller = SideController::Cpu(CpuDifficulty::WorldClass);
     let mut sim = MatchSimulation::new(&snap).unwrap();
     let mut m = [KeeperMetrics::default(); 2];
     let mut in_ga = [true; 2];

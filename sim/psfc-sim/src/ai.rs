@@ -10,6 +10,452 @@ use crate::sim::step_free_ball_kinematics;
 use crate::snapshot::PlayerRole;
 use crate::state::{MatchPhase, MatchState, PlayerActionState, PlayerState, RestartKind};
 
+// ---------------------------------------------------------------------------------------------
+// CPU difficulty: one profile per FIFA level (`docs/cpu-difficulty-levels.md`).
+// ---------------------------------------------------------------------------------------------
+
+/// FIFA's four per-level CPU qualities in permille, `Amateur..Legendary` (FIFPlay, FIFA 19-FC 26
+/// difficulty table: attacking intelligence, GK and defending intelligence, reaction speed,
+/// marking and space; the only quantified per-level table, not EA-attributed). The knobs below are
+/// placed on these axes: Professional is the old Normal, World Class the old Hard, and the other
+/// three levels sit where their axis value puts them on the line through those two, so Semi-Pro to
+/// Professional is the big reaction jump FIFA 12 players describe and Legendary is one step past
+/// World Class. Values a straight line would push past what a body can do are clamped (noted).
+pub const LEVEL_AXIS_ATTACK_PM: [i64; 5] = [200, 400, 500, 750, 900];
+pub const LEVEL_AXIS_DEFEND_PM: [i64; 5] = [200, 400, 500, 750, 900];
+pub const LEVEL_AXIS_REACT_PM: [i64; 5] = [400, 500, 700, 800, 900];
+pub const LEVEL_AXIS_MARK_PM: [i64; 5] = [300, 500, 600, 800, 900];
+
+/// Every CPU difficulty knob for one level. Difficulty scales the CPU's decisions, reactions,
+/// marking and execution, never attributes or physics (FIFA; `docs/cpu-difficulty-levels.md`);
+/// each player's own attributes (Reactions, Vision, Shooting, Passing) still scale his part.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LevelProfile {
+    pub level: CpuDifficulty,
+    // --- Reaction speed ---
+    /// Ticks between the on-ball CPU's (virtual user's) pass / shot / cross decisions.
+    pub decision_cadence: u32,
+    /// The on-ball CPU decides at once when tightly pressed (instead of waiting for its beat).
+    pub urgent_press: bool,
+    /// Ticks before the press-or-fall-back decision after a turnover.
+    pub cp_react_ticks: u16,
+    /// Per-tick low-pass weight (permille) of the team shape's ball reference (higher = faster).
+    pub shape_react_pm: i64,
+    /// Keeper shot-reflex ticks added on top of the human reaction floor (never below it).
+    pub gk_react_extra_ticks: i64,
+    // --- Attacking intelligence ---
+    /// Interceptor margin (ticks) a ground pass must clear; through balls ask 3 more.
+    pub pass_safety_ticks: i32,
+    /// Max misread (ticks) of that margin: a low level sees passes as safer than they are.
+    pub pass_read_err_ticks: i32,
+    /// Score weight (milli per tick of margin) of a safe pass over a risky one.
+    pub pass_safety_weight: i64,
+    /// Base perception (permille, Vision 70) of the inventive options: through balls, switches,
+    /// crosses and cutbacks. Vision moves it by `VISION_SEE_PM_PER_POINT` per point.
+    pub see_options_pm: i64,
+    /// Driven passes, driven cutbacks and taught skill moves.
+    pub driven_and_skills: bool,
+    /// Finesse shots / chips are in the shot repertoire.
+    pub finesse_shot: bool,
+    pub chip_shot: bool,
+    /// Minimum chance quality (xG proxy, permille) to take a shot; a high level waits for a better
+    /// chance, a low level shoots on sight.
+    pub shot_min_quality_pm: i64,
+    /// Patience: the chance (permille) of taking a chance right at the gate; it rises linearly to
+    /// certain at `shot_sure_quality_pm`. A declined chance is recycled backward, not dribbled on.
+    pub shot_take_at_gate_pm: i64,
+    pub shot_sure_quality_pm: i64,
+    /// The carrier passes up a shot for a clearly better-placed, reachable teammate.
+    pub shot_reads_alternatives: bool,
+    /// The carrier reads blockers in the shooting corridor (a low level shoots into them).
+    pub shot_reads_blockers: bool,
+    /// Aim point, permille of the goal half-width (closer to the post = harder to save, riskier).
+    pub shot_aim_pm: i64,
+    /// Off-ball run frequency divisor (FIFA 12 "Run frequency" slider): a low level's runners
+    /// make one run in this many of their chances.
+    pub run_cadence_mult: u32,
+    /// Free space / nearest opponent (mm) at which the carrier sprints into space.
+    pub sprint_carry_space_mm: i64,
+    pub sprint_carry_clear_mm: i64,
+    // --- Defending intelligence ---
+    /// The engaging defender's goal-side contain distance and his sprint-to-jockey switch distance.
+    pub contain_mm: i64,
+    pub sprint_close_mm: i64,
+    /// Committed presser's gap adjustment (mm, negative = tighter).
+    pub presser_gap_adj_mm: i64,
+    /// Standing-tackle attempt cadence (ticks) and reach (mm) for the CPU-controlled defender.
+    pub tackle_cadence: i64,
+    pub tackle_reach_mm: i64,
+    /// Timed tackle: commit when the ball 4 ticks ahead is within this of the boot (0: never reads it).
+    pub tackle_window_mm: i64,
+    /// Line-stepping judgement error (permille scale).
+    pub shape_err_pm: i64,
+    /// Interception read: a defender contests an opponent's pass he reaches within this many ticks
+    /// (or this many ticks behind the intended receiver).
+    pub intercept_contest_ticks: u32,
+    /// Zonal holders' leash (mm) to step into the best passing lane.
+    pub lane_block_leash_mm: i64,
+    /// Keeper claim / sweep arrival margins and loose-ball judgement error (ticks).
+    pub gk_claim_base: i64,
+    pub gk_sweep_base: i64,
+    pub gk_judgement_err_ticks: i64,
+    // --- Marking and space ---
+    /// Minimum ticks a presser / mark is held, and the tick advantage a replacement needs.
+    pub mark_hold: u16,
+    pub mark_margin: u32,
+    /// Marker's distance (mm) from his man, and the extra permille pull toward the man.
+    pub mark_dist_mm: i64,
+    pub mark_pull_pm: i64,
+    // --- Execution ---
+    /// CPU shot and pass error multipliers (permille of the attribute-based error), power-bar
+    /// timing error (charge units) and first-touch tolerance change (mm/s) for the CPU side.
+    /// `shot_sky_pm`: chance (permille) the CPU over-hits a shot into the red bar and skies it.
+    pub shot_sky_pm: i64,
+    pub shot_err_pm: i64,
+    pub pass_err_pm: i64,
+    /// Pass pace error (permille of the solved distance, either way): under-hit passes fall short
+    /// into the defender's path, over-hit ones run past the receiver (FIFA 11, Rutter: "too much
+    /// button and you'll over hit. Too little button and the pass will fall short").
+    pub pass_pace_err_pm: i64,
+    pub charge_err_units: i64,
+    pub touch_adj_mm_s: i64,
+}
+
+/// The five level profiles, `Amateur..Legendary` (indexed by [`CpuDifficulty::level`]).
+///
+/// Off the axis line (calibrated by measurement, `docs/cpu-difficulty-levels.md`): the keeper's
+/// extra latency at Amateur / Semi-Pro is 2 / 1 tick, not the line's 3 / 2 (the old Easy +3 cut
+/// the keeper's save rate to 49% in Easy-vs-Easy 5v5); Amateur's pass safety is the old Easy -2;
+/// and the knobs new this round (shot gate, patience, aim, sky, shot / pass / pace error, touch,
+/// tackle window, run frequency) were set by measurement against the report's bands and the
+/// requirement that each level beats the one below it.
+pub const LEVEL_PROFILES: [LevelProfile; 5] = [
+    LevelProfile {
+        level: CpuDifficulty::Amateur,
+        decision_cadence: 21,
+        urgent_press: false,
+        cp_react_ticks: 18,
+        shape_react_pm: 110,
+        gk_react_extra_ticks: 2,
+        pass_safety_ticks: -2,
+        pass_read_err_ticks: 10,
+        pass_safety_weight: 54,
+        see_options_pm: 250,
+        driven_and_skills: false,
+        finesse_shot: false,
+        chip_shot: false,
+        shot_min_quality_pm: 60,
+        shot_take_at_gate_pm: 300,
+        shot_sure_quality_pm: 300,
+        shot_reads_alternatives: false,
+        shot_reads_blockers: false,
+        shot_aim_pm: 700,
+        run_cadence_mult: 3,
+        sprint_carry_space_mm: 8_000,
+        sprint_carry_clear_mm: 3_760,
+        contain_mm: 1_310,
+        sprint_close_mm: 3_270,
+        presser_gap_adj_mm: 120,
+        tackle_cadence: 30,
+        tackle_reach_mm: 1_004,
+        tackle_window_mm: 0,
+        shape_err_pm: 1_540,
+        intercept_contest_ticks: 6,
+        lane_block_leash_mm: 2_400,
+        gk_claim_base: 8,
+        gk_sweep_base: 11,
+        gk_judgement_err_ticks: 4,
+        mark_hold: 40,
+        mark_margin: 11,
+        mark_dist_mm: 1_725,
+        mark_pull_pm: -150,
+        shot_sky_pm: 360,
+        shot_err_pm: 1600,
+        pass_err_pm: 2500,
+        pass_pace_err_pm: 250,
+        charge_err_units: 4,
+        touch_adj_mm_s: -7000,
+    },
+    LevelProfile {
+        level: CpuDifficulty::SemiPro,
+        decision_cadence: 17,
+        urgent_press: false,
+        cp_react_ticks: 15,
+        shape_react_pm: 134,
+        gk_react_extra_ticks: 1,
+        pass_safety_ticks: 1,
+        pass_read_err_ticks: 6,
+        pass_safety_weight: 118,
+        see_options_pm: 600,
+        driven_and_skills: false,
+        finesse_shot: true,
+        chip_shot: false,
+        shot_min_quality_pm: 75,
+        shot_take_at_gate_pm: 250,
+        shot_sure_quality_pm: 300,
+        shot_reads_alternatives: true,
+        shot_reads_blockers: true,
+        shot_aim_pm: 740,
+        run_cadence_mult: 2,
+        sprint_carry_space_mm: 6_400,
+        sprint_carry_clear_mm: 3_120,
+        contain_mm: 1_116,
+        sprint_close_mm: 2_790,
+        presser_gap_adj_mm: 40,
+        tackle_cadence: 23,
+        tackle_reach_mm: 1_068,
+        tackle_window_mm: 450,
+        shape_err_pm: 1_180,
+        intercept_contest_ticks: 10,
+        lane_block_leash_mm: 2_800,
+        gk_claim_base: 7,
+        gk_sweep_base: 10,
+        gk_judgement_err_ticks: 3,
+        mark_hold: 32,
+        mark_margin: 9,
+        mark_dist_mm: 1_475,
+        mark_pull_pm: -50,
+        shot_sky_pm: 330,
+        shot_err_pm: 1300,
+        pass_err_pm: 1700,
+        pass_pace_err_pm: 180,
+        charge_err_units: 3,
+        touch_adj_mm_s: -4000,
+    },
+    LevelProfile {
+        level: CpuDifficulty::Professional,
+        decision_cadence: 9,
+        urgent_press: true,
+        cp_react_ticks: 9,
+        shape_react_pm: 230,
+        gk_react_extra_ticks: 0,
+        pass_safety_ticks: 4,
+        pass_read_err_ticks: 2,
+        pass_safety_weight: 150,
+        see_options_pm: 950,
+        driven_and_skills: false,
+        finesse_shot: true,
+        chip_shot: false,
+        shot_min_quality_pm: 90,
+        shot_take_at_gate_pm: 200,
+        shot_sure_quality_pm: 320,
+        shot_reads_alternatives: true,
+        shot_reads_blockers: true,
+        shot_aim_pm: 780,
+        run_cadence_mult: 1,
+        sprint_carry_space_mm: 5_600,
+        sprint_carry_clear_mm: 2_800,
+        contain_mm: 1_020,
+        sprint_close_mm: 2_550,
+        presser_gap_adj_mm: 0,
+        tackle_cadence: 20,
+        tackle_reach_mm: 1_100,
+        tackle_window_mm: 520,
+        shape_err_pm: 1_000,
+        intercept_contest_ticks: 18,
+        lane_block_leash_mm: 3_000,
+        gk_claim_base: 6,
+        gk_sweep_base: 9,
+        gk_judgement_err_ticks: 2,
+        mark_hold: 28,
+        mark_margin: 8,
+        mark_dist_mm: 1_350,
+        mark_pull_pm: 0,
+        shot_sky_pm: 300,
+        shot_err_pm: 1000,
+        pass_err_pm: 1000,
+        pass_pace_err_pm: 120,
+        charge_err_units: 2,
+        touch_adj_mm_s: 0,
+    },
+    LevelProfile {
+        level: CpuDifficulty::WorldClass,
+        decision_cadence: 5,
+        urgent_press: true,
+        cp_react_ticks: 6,
+        shape_react_pm: 360,
+        gk_react_extra_ticks: 0,
+        pass_safety_ticks: 5,
+        pass_read_err_ticks: 0,
+        pass_safety_weight: 230,
+        see_options_pm: 1_000,
+        driven_and_skills: true,
+        finesse_shot: true,
+        chip_shot: true,
+        shot_min_quality_pm: 105,
+        shot_take_at_gate_pm: 180,
+        shot_sure_quality_pm: 340,
+        shot_reads_alternatives: true,
+        shot_reads_blockers: true,
+        shot_aim_pm: 810,
+        run_cadence_mult: 1,
+        sprint_carry_space_mm: 3_600,
+        sprint_carry_clear_mm: 2_000,
+        contain_mm: 780,
+        sprint_close_mm: 1_950,
+        presser_gap_adj_mm: -100,
+        tackle_cadence: 12,
+        tackle_reach_mm: 1_180,
+        tackle_window_mm: 580,
+        shape_err_pm: 550,
+        intercept_contest_ticks: 22,
+        lane_block_leash_mm: 3_500,
+        gk_claim_base: 4,
+        gk_sweep_base: 7,
+        gk_judgement_err_ticks: 0,
+        mark_hold: 20,
+        mark_margin: 6,
+        mark_dist_mm: 1_100,
+        mark_pull_pm: 100,
+        shot_sky_pm: 250,
+        shot_err_pm: 750,
+        pass_err_pm: 750,
+        pass_pace_err_pm: 90,
+        charge_err_units: 1,
+        touch_adj_mm_s: 0,
+    },
+    LevelProfile {
+        level: CpuDifficulty::Legendary,
+        // Linear 1 tick, clamped to 2: FIFA's AI runs at 30 Hz (product.ini `AI_RUN_AT_30HZ`).
+        decision_cadence: 2,
+        urgent_press: true,
+        cp_react_ticks: 3,
+        // Linear 826, clamped: a 2-tick time constant is the 30 Hz AI's resolution.
+        shape_react_pm: 500,
+        gk_react_extra_ticks: 0,
+        pass_safety_ticks: 6,
+        pass_read_err_ticks: 0,
+        pass_safety_weight: 278,
+        see_options_pm: 1_000,
+        driven_and_skills: true,
+        finesse_shot: true,
+        chip_shot: true,
+        shot_min_quality_pm: 120,
+        shot_take_at_gate_pm: 160,
+        shot_sure_quality_pm: 360,
+        shot_reads_alternatives: true,
+        shot_reads_blockers: true,
+        shot_aim_pm: 830,
+        run_cadence_mult: 1,
+        sprint_carry_space_mm: 2_400,
+        sprint_carry_clear_mm: 1_520,
+        // Linear 636, clamped to body contact range (two 0.35 m bodies).
+        contain_mm: 700,
+        sprint_close_mm: 1_590,
+        presser_gap_adj_mm: -160,
+        tackle_cadence: 7,
+        tackle_reach_mm: 1_228,
+        tackle_window_mm: 620,
+        shape_err_pm: 280,
+        intercept_contest_ticks: 26,
+        lane_block_leash_mm: 3_800,
+        gk_claim_base: 3,
+        gk_sweep_base: 6,
+        gk_judgement_err_ticks: 0,
+        mark_hold: 16,
+        mark_margin: 5,
+        mark_dist_mm: 975,
+        mark_pull_pm: 150,
+        shot_sky_pm: 200,
+        shot_err_pm: 580,
+        pass_err_pm: 600,
+        pass_pace_err_pm: 70,
+        charge_err_units: 0,
+        touch_adj_mm_s: 0,
+    },
+];
+
+/// Perception change per Vision point above / below 70 (permille of `see_options_pm`).
+pub const VISION_SEE_PM_PER_POINT: i64 = 12;
+
+/// The level profile for `d`.
+#[inline]
+pub const fn level_profile(d: CpuDifficulty) -> &'static LevelProfile {
+    &LEVEL_PROFILES[d.level() as usize]
+}
+
+/// The level the human side's AI teammates and keeper play at: one fixed profile, whatever level
+/// the CPU opponent is set to. FIFA's difficulty is the opponent's ("set the difficulty level of
+/// your opponent"; EA's Player Based Difficulty names "Star players on the CPU's AI team"); EA tunes
+/// "AI teammates" separately from "CPU controlled players on the opposing team" (FIFA 21 TU6), and
+/// the user's AI teammates and keepers also play online, where there is no difficulty at all. So a
+/// level changes only the CPU side, and the person's side is the same reference at every level
+/// (Professional, FIFA's middle level). Sources in `docs/cpu-difficulty-levels.md`.
+pub const HUMAN_SIDE_AI_LEVEL: CpuDifficulty = CpuDifficulty::Professional;
+
+/// The level `side`'s AI plays at: the configured level for a CPU side, [`HUMAN_SIDE_AI_LEVEL`]
+/// for the AI teammates and keeper of a human side.
+#[inline]
+pub fn side_ai_level(state: &MatchState, side: TeamSide) -> CpuDifficulty {
+    let ctrl = match side {
+        TeamSide::Home => state.rules.home_controller,
+        TeamSide::Away => state.rules.away_controller,
+    };
+    match ctrl {
+        crate::config::SideController::Cpu(d) => d,
+        crate::config::SideController::Human => HUMAN_SIDE_AI_LEVEL,
+    }
+}
+
+/// `Some(profile)` when `side` is CPU-controlled (execution error applies to the CPU's own kicks
+/// and touches only; a human's kicks carry his own input and assistance error).
+#[inline]
+pub fn cpu_side_profile(state: &MatchState, side: TeamSide) -> Option<&'static LevelProfile> {
+    let ctrl = match side {
+        TeamSide::Home => state.rules.home_controller,
+        TeamSide::Away => state.rules.away_controller,
+    };
+    match ctrl {
+        crate::config::SideController::Cpu(d) => Some(level_profile(d)),
+        crate::config::SideController::Human => None,
+    }
+}
+
+/// Permille multiplier on the attribute-based shot error of `side`'s kick from `dist_mm` to goal
+/// (1000 for a human side). The CPU's error is an aiming error, so it grows with the distance
+/// (normalised at 11 m, the penalty spot; 0.45x to 2.2x).
+#[inline]
+pub fn cpu_shot_error_pm(state: &MatchState, side: TeamSide, dist_mm: i64) -> i64 {
+    cpu_side_profile(state, side).map_or(1_000, |p| {
+        let dist_pm = (dist_mm * 1_000 / 11_000).clamp(450, 2_200);
+        p.shot_err_pm * CPU_SHOT_ERR_BASE_PM / 1_000 * dist_pm / 1_000
+    })
+}
+
+/// Permille multiplier on the attribute-based pass error of `side`'s kick (1000 for a human side).
+#[inline]
+pub fn cpu_pass_error_pm(state: &MatchState, side: TeamSide) -> i64 {
+    cpu_side_profile(state, side).map_or(1_000, |p| p.pass_err_pm * CPU_PASS_ERR_BASE_PM / 1_000)
+}
+
+/// Pace error (permille of the solved pass distance) for `side`'s CPU passes (0 for a human side).
+#[inline]
+pub fn cpu_pass_pace_error_pm(state: &MatchState, side: TeamSide) -> i64 {
+    cpu_side_profile(state, side).map_or(0, |p| p.pass_pace_err_pm)
+}
+
+/// Chance (permille, before the shot's situational error multiplier) that a CPU shot of `side` is
+/// mis-hit over the bar (0 for a human side, whose high misses come from his own power bar).
+#[inline]
+pub fn cpu_shot_sky_pm(state: &MatchState, side: TeamSide) -> i64 {
+    cpu_side_profile(state, side).map_or(0, |p| p.shot_sky_pm)
+}
+
+/// First-touch tolerance change (mm/s) for `side`'s receivers (0 for a human side).
+#[inline]
+pub fn cpu_touch_adjust_mm_s(state: &MatchState, side: TeamSide) -> i64 {
+    cpu_side_profile(state, side).map_or(0, |p| p.touch_adj_mm_s)
+}
+
+/// The CPU's shot error at Professional relative to the attribute-based error every kick carries
+/// (FIFA's CPU Shot Error slider analogue). The attribute-based error alone put 80-90% of CPU
+/// shots on target; 9x with the mis-hit share brings Professional to FIFA's ~45-50% (calibrated by
+/// measurement, `docs/cpu-difficulty-levels.md`).
+pub const CPU_SHOT_ERR_BASE_PM: i64 = 9_000;
+/// The CPU's lateral pass error at Professional relative to the attribute-based error (FIFA's CPU
+/// Pass Error slider analogue; calibrated by measurement).
+pub const CPU_PASS_ERR_BASE_PM: i64 = 5_000;
+
 #[derive(Clone, Copy, Debug)]
 pub struct AiMoveIntent {
     pub move_dir: Vec2,
@@ -202,7 +648,7 @@ pub struct GkProfile {
     pub claim_margin_ticks: i64,
     /// Arrival advantage (ticks) over the best attacker required to sweep outside the box.
     pub sweep_margin_ticks: i64,
-    /// Added shot reflex latency (ticks; negative = faster).
+    /// Shot reflex latency added on top of the attribute latency and the human floor (ticks).
     pub react_adjust_ticks: i64,
     /// Max deterministic judgement error (ticks) applied to the keeper's own arrival estimate.
     pub judgement_err_ticks: i64,
@@ -221,16 +667,10 @@ pub const fn goalkeeper_style(a: &crate::snapshot::PlayerAttributes) -> GkStyle 
     }
 }
 
-/// CPU difficulty driving `side`'s keeper (`Normal` for a human-controlled side: the keeper is always AI).
+/// The level `side`'s keeper plays at: the CPU side's level, or [`HUMAN_SIDE_AI_LEVEL`] for the
+/// keeper of a human-controlled side (the keeper is always AI).
 pub fn side_gk_difficulty(state: &MatchState, side: TeamSide) -> CpuDifficulty {
-    let ctrl = match side {
-        TeamSide::Home => state.rules.home_controller,
-        TeamSide::Away => state.rules.away_controller,
-    };
-    match ctrl {
-        crate::config::SideController::Cpu(d) => d,
-        crate::config::SideController::Human => CpuDifficulty::Normal,
-    }
+    side_ai_level(state, side)
 }
 
 /// Builds the decision profile for `side`'s keeper.
@@ -260,11 +700,9 @@ pub fn goalkeeper_profile(state: &MatchState, side: TeamSide) -> GkProfile {
     }
     let command_radius_mm = (ga_mm * cmd_f) / 1_000;
 
-    let (claim_base, sweep_base, react_adjust_ticks, judgement_err_ticks) = match difficulty {
-        CpuDifficulty::Easy => (9, 12, 3, 6),
-        CpuDifficulty::Normal => (6, 9, 0, 2),
-        CpuDifficulty::Hard => (4, 7, -1, 0),
-    };
+    let lp = level_profile(difficulty);
+    let (claim_base, sweep_base, react_adjust_ticks, judgement_err_ticks) =
+        (lp.gk_claim_base, lp.gk_sweep_base, lp.gk_react_extra_ticks, lp.gk_judgement_err_ticks);
     let claim_margin_ticks = (claim_base - (gk - 75) / 10
         - i64::from(style == GkStyle::Commanding))
     .max(2);
@@ -506,10 +944,12 @@ fn gk_shot_save(
     }
 
     let gk_skill = p.attributes.goalkeeping as i64;
-    // Human GK reflex latency (~117ms elite Hard .. ~250ms Easy) + FIFA 23 Line-of-Sight screen penalty (+50ms).
+    // Human GK reflex latency (attribute part, then the level adds 0-2 ticks: `LevelProfile`) + FIFA 23
+    // Line-of-Sight screen penalty (+50ms).
     // Reaction floor 10 ticks (Ibrahim 2019: 211 +- 25 ms, no attribute or posture effect).
-    let base_react = ((13 - gk_skill / 20).clamp(7, 12) + profile.react_adjust_ticks)
-        .max(DIVE_REACTION_FLOOR_TICKS) as u32;
+    // The level adds latency on top; no level beats the human floor.
+    let base_react = ((13 - gk_skill / 20).clamp(7, 12).max(DIVE_REACTION_FLOOR_TICKS)
+        + profile.react_adjust_ticks.max(0)) as u32;
     let mut screened = false;
     if live_shot {
         let ray = p.pos - state.ball.shot_origin;
@@ -1754,6 +2194,170 @@ fn is_shot_corridor_blocked(
     false
 }
 
+/// Chance quality of a shot struck from `from` by `side`'s `shooter_idx`, as an expected-goals
+/// proxy in permille (`0..=650`). The base is `450 x theta^2`, theta the goal mouth angle seen from
+/// the shot (rad), which reproduces open-play xG by distance for central shots (0.19 from the
+/// penalty spot, 0.55 at 6 m, 0.07 at 18 m, 0.04 at 25 m; xGstats 2024/25 top-5 leagues: 0.405
+/// 0-6 m, 0.150 6-12 m, 0.092 12-18 m, 0.040 18-25 m) and falls off at tight angles. It is then
+/// scaled by the factors xG models and FIFA's own shot-chance reading name: pressure from the
+/// nearest outfield opponent (StatsBomb "under pressure"; FIFA 16 product.ini shot-chance pressure
+/// 0.85-0.95), each defender in the shot triangle (StatsBomb odds ratio 0.79), a keeper out of the
+/// triangle (open goal, odds ratio 1.83), the shooter's body shape and a full sprint.
+pub fn shot_quality_pm(state: &MatchState, side: TeamSide, shooter_idx: usize, from: Vec2) -> i64 {
+    let Some(me) = state.players[side.index()].get(shooter_idx) else {
+        return 0;
+    };
+    let attack_sign = side.attack_sign(state.second_half_swapped());
+    let gx = Fp::from_milli(attack_sign * state.format.half_length().to_milli());
+    let hw = state.format.goal_half_width();
+    let post_a = Vec2::new(gx, hw);
+    let post_b = Vec2::new(gx, -hw);
+    let a = post_a - from;
+    let b = post_b - from;
+    let cross = (a.x.mul(b.y) - a.y.mul(b.x)).abs();
+    let denom = a.len().mul(b.len()) + a.dot(b);
+    // tan(theta / 2); theta >= 90 degrees (within ~3.7 m of the goal centre) caps the quality.
+    let q_base = if denom <= Fp::from_milli(1) || cross >= denom {
+        650
+    } else {
+        let t = cross.div(denom);
+        // atan(t) ~= t / (1 + 0.28 t^2) for t <= 1.
+        let theta = t.div(Fp::ONE + t.mul(t).mul(Fp::from_milli(280))).mul(Fp::from_int(2));
+        theta.mul(theta).mul(Fp::from_milli(450)).to_milli().clamp(0, 650)
+    };
+    let mut q = q_base;
+    let opp = &state.players[side.opponent().index()];
+    let mut nearest = Fp::from_int(99);
+    let mut blockers = 0_i64;
+    // Inside the triangle (from, post_a, post_b): same side of all three edges.
+    let side_of = |p: Vec2, s: Vec2, e: Vec2| -> bool {
+        let d = e - s;
+        let r = p - s;
+        (d.x.mul(r.y) - d.y.mul(r.x)) >= Fp::ZERO
+    };
+    let in_triangle = |p: Vec2| -> bool {
+        let s1 = side_of(p, from, post_a);
+        let s2 = side_of(p, post_a, post_b);
+        let s3 = side_of(p, post_b, from);
+        s1 == s2 && s2 == s3
+    };
+    for o in opp.iter().skip(1) {
+        if o.sent_off {
+            continue;
+        }
+        nearest = nearest.min(o.pos.dist(from));
+        if in_triangle(o.pos) {
+            blockers += 1;
+        }
+    }
+    q = q * if nearest < Fp::from_milli(1_000) {
+        550
+    } else if nearest < Fp::from_milli(2_000) {
+        750
+    } else if nearest < Fp::from_milli(3_000) {
+        900
+    } else {
+        1_000
+    } / 1_000;
+    for _ in 0..blockers.min(3) {
+        q = q * 790 / 1_000;
+    }
+    let gk = &opp[0];
+    if !gk.sent_off && !in_triangle(gk.pos) && (gk.pos.x - gx).abs() > Fp::from_milli(1_200) {
+        q = q * 1_500 / 1_000;
+    }
+    let to_goal = (Vec2::new(gx, Fp::ZERO) - from).normalize_or_zero();
+    let body_cos = Vec2::from_bam(me.facing_bam, Fp::ONE).dot(to_goal);
+    if body_cos < Fp::ZERO {
+        q = q * 500 / 1_000;
+    } else if body_cos < Fp::from_milli(350) {
+        q = q * 750 / 1_000;
+    }
+    if me.vel.len() > Fp::from_milli(6_600) {
+        q = q * 850 / 1_000;
+    }
+    q.clamp(0, 650)
+}
+
+/// A teammate clearly better placed to score than the carrier's own chance `own_q`, reachable by a
+/// ground pass through an open lane, onside, with no opponent within 2 m of him (FIFA's CPU "will
+/// constantly look to create better scoring opportunities"; the keeper report's rec 23: prefer
+/// the ball to the better-placed runner). Returns the pass direction.
+fn better_placed_mate(state: &MatchState, side: TeamSide, carrier: usize, own_q: i64) -> Option<Vec2> {
+    let me = &state.players[side.index()][carrier];
+    let attack_sign = side.attack_sign(state.second_half_swapped());
+    let onside_x = compute_onside_limit_x(state, side).to_milli() * attack_sign;
+    let half_len_mm = state.format.half_length().to_milli();
+    let offside_zone_mm = if state.format.players_per_side <= 6 { half_len_mm / 3 } else { 0 };
+    let opps = &state.players[side.opponent().index()];
+    let mut best: Option<(i64, Vec2)> = None;
+    for (i, mate) in state.players[side.index()].iter().enumerate().skip(1) {
+        if i == carrier || mate.sent_off {
+            continue;
+        }
+        let target = mate.pos + mate.vel.scale(Fp::from_milli(200));
+        let lane = target - me.pos;
+        let d = lane.len();
+        if d < Fp::from_milli(3_000) || d > Fp::from_milli(18_000) {
+            continue;
+        }
+        let proj = mate.pos.x.to_milli() * attack_sign;
+        if state.rules.offsides_enabled
+            && proj > offside_zone_mm
+            && proj > me.pos.x.to_milli() * attack_sign + 100
+            && proj > onside_x + 100
+        {
+            continue;
+        }
+        let q_mate = shot_quality_pm(state, side, i, target);
+        if q_mate < own_q * 8 / 5 + 40 {
+            continue;
+        }
+        let dir = lane.normalize_or_zero();
+        let open = opps.iter().skip(1).all(|o| {
+            if o.sent_off {
+                return true;
+            }
+            if o.pos.dist(target) < Fp::from_milli(2_000) {
+                return false;
+            }
+            let rel = o.pos - me.pos;
+            let along = rel.dot(dir);
+            along <= Fp::from_milli(300)
+                || along >= d - Fp::from_milli(300)
+                || (rel - dir.scale(along)).len() > Fp::from_milli(1_300)
+        });
+        if open && best.is_none_or(|(bq, _)| q_mate > bq) {
+            best = Some((q_mate, dir));
+        }
+    }
+    best.map(|(_, d)| d)
+}
+
+/// Deterministic noise in `-max..=max` for `(a, b, c)` (no shared rng draw).
+fn hash_noise(a: u32, b: u32, c: u32, max: i64) -> i64 {
+    if max <= 0 {
+        return 0;
+    }
+    let mut z = ((a as u64) << 32) ^ ((b as u64) << 16) ^ (c as u64) ^ 0xD1B5_4A32_D192_ED03;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^= z >> 31;
+    (z % (2 * max as u64 + 1)) as i64 - max
+}
+
+/// Whether `vision` lets `side`'s carrier at `level` see an inventive option toward `mate` right now
+/// (FIFA 12: "Players with high vision will see opportunities for through balls that other players
+/// won't"). The roll drifts over 0.75 s so an option does not flicker tick to tick.
+fn sees_option(state: &MatchState, side: TeamSide, lp: &LevelProfile, vision: u8, mate: usize, kind: u32) -> bool {
+    let see = (lp.see_options_pm + (i64::from(vision) - 70) * VISION_SEE_PM_PER_POINT).clamp(0, 1_000);
+    if see >= 1_000 {
+        return true;
+    }
+    let roll = (smooth_noise_pm(state.tick, 45, side.index() as u32 * 97 + kind, mate as u32) + 1_000) / 2;
+    roll < see
+}
+
 /// Measures free forward dribbling space (`0m..18m`) along `dir` before encountering an opponent.
 fn measure_free_space_ahead(
     state: &MatchState,
@@ -1791,7 +2395,8 @@ pub fn suggest_cpu_input(state: &MatchState, side: TeamSide, difficulty: CpuDiff
     frame
 }
 
-/// Generates a deterministic `InputFrame` for a CPU-controlled team (`Easy`, `Normal`, `Hard`).
+/// Generates a deterministic `InputFrame` for a CPU-controlled team at `difficulty` (its
+/// [`LevelProfile`]: decisions, reactions, marking and execution per FIFA level).
 /// NOTE: writes the tick's team plan and the controlled player's smoothed shape target into
 /// `state.ai_memory` (interior mutability; part of the hashed state). Call it exactly once per tick
 /// per CPU side from `MatchSimulation::tick`; anything outside the tick must use
@@ -2001,11 +2606,13 @@ pub fn generate_cpu_input(
         return vec_and_buttons_to_input(gk_aim, gk_aim, gk_btn);
     }
 
-    let decision_cadence: u32 = match difficulty {
-        CpuDifficulty::Easy => 16,
-        CpuDifficulty::Normal => 9,
-        CpuDifficulty::Hard => 5,
-    };
+    let lp = level_profile(difficulty);
+    // Reaction speed: the level's decision interval, scaled by the carrier's Reactions (FIFA 12:
+    // Reactions "how responsive a player feels"): 0.85x at 99, 1.15x at 40.
+    let decision_cadence: u32 = ((lp.decision_cadence as i64
+        * (1_000 + (70 - i64::from(me.attributes.reactions())).clamp(-30, 30) * 5))
+        / 1_000)
+        .max(2) as u32;
     let cadence_tick = state.tick.wrapping_add((side_idx as u32) * 7);
 
     let mut nearest_opp_dist = Fp::from_int(999);
@@ -2063,11 +2670,18 @@ pub fn generate_cpu_input(
     {
         let planned = state.cpu_target_charge[side_idx] as u16;
         let point_blank_press = nearest_opp_dist < Fp::from_milli(1_550);
+        // Power-bar timing error: the CPU holds the button like a pad user and misses the planned
+        // power by up to the level's error (FC 26: "the CPU now powers up shots and passes the same
+        // way human players do"; FIFA 11: "too much button and you'll over hit"). Keyed on the
+        // charge's start tick, so one charge has one error.
+        let charge_start = state.tick.wrapping_sub(u32::from(ticks));
+        let charge_err = hash_noise(charge_start, side_idx as u32 + 1, ctrl_idx as u32, lp.charge_err_units);
+        let jitter = |base: u16| -> u16 { (i64::from(base) + charge_err).clamp(2, 22) as u16 };
         let target_charge: u16 = if (button & BTN_SHOOT) != 0 {
-            let base = if planned >= 4 { planned } else { 11 };
+            let base = jitter(if planned >= 4 { planned } else { 11 });
             if point_blank_press { base.min(7) } else { base }
         } else {
-            let base = if planned >= 4 { planned } else { 9 };
+            let base = jitter(if planned >= 4 { planned } else { 9 });
             if point_blank_press { base.min(6) } else { base }
         };
         let hold_aim = if stored_aim.len() > Fp::from_milli(120) {
@@ -2093,10 +2707,11 @@ pub fn generate_cpu_input(
     if state.ball.owner == Some((side, ctrl_idx)) {
         let opp_gk = &state.players[side.opponent().index()][0];
         let opp_gk_y = opp_gk.pos.y;
+        // Aim: the corner away from the keeper, as close to the post as the level dares.
         let primary_corner_y = if opp_gk_y >= Fp::ZERO {
-            -goal_half_w.mul(Fp::from_milli(780))
+            -goal_half_w.mul(Fp::from_milli(lp.shot_aim_pm))
         } else {
-            goal_half_w.mul(Fp::from_milli(780))
+            goal_half_w.mul(Fp::from_milli(lp.shot_aim_pm))
         };
         let alt_corner_y = -primary_corner_y;
         let primary_target = Vec2::new(opp_goal_x, primary_corner_y);
@@ -2105,16 +2720,10 @@ pub fn generate_cpu_input(
         let dist_to_goal = me.pos.dist(goal_center).max(Fp::ONE);
         let dx_goal = (opp_goal_x - me.pos.x).abs();
         let cos_goal_angle = dx_goal.div(dist_to_goal);
-        let box_finish_dist = match difficulty {
-            CpuDifficulty::Easy => Fp::from_milli(if is_5v5 { 12_500 } else { 16_500 }),
-            CpuDifficulty::Normal => Fp::from_milli(if is_5v5 { 14_200 } else { 19_000 }),
-            CpuDifficulty::Hard => Fp::from_milli(if is_5v5 { 15_000 } else { 20_500 }),
-        };
-        let long_shot_ok = me.attributes.shooting >= 80
-            && nearest_opp_dist >= Fp::from_milli(2_500)
-            && dist_to_goal <= Fp::from_milli(if is_5v5 { 18_200 } else { 24_500 });
+        // Never shoot from beyond 30 m (22 m on the 5v5 pitch).
+        let max_shot_dist = Fp::from_milli(if is_5v5 { 22_000 } else { 30_000 });
 
-        let urgent_press = difficulty != CpuDifficulty::Easy
+        let urgent_press = lp.urgent_press
             && nearest_opp_dist < Fp::from_milli(1_850)
             && cadence_tick.is_multiple_of(3);
         let on_decision_beat = cadence_tick.is_multiple_of(decision_cadence) || urgent_press;
@@ -2124,38 +2733,74 @@ pub fn generate_cpu_input(
             dist_to_goal <= Fp::from_milli(5_800) && me.pos.y.abs() <= goal_half_w + Fp::from_milli(700);
         let good_shot_angle = cos_goal_angle >= Fp::from_milli(440)
             || (central_six_yard && cos_goal_angle >= Fp::from_milli(350));
-        let chosen_shot_target = if !is_shot_corridor_blocked(state, side, me.pos, primary_target) {
+        // A low level does not read the blockers and shoots into them.
+        let corridor_open = |t: Vec2| !lp.shot_reads_blockers || !is_shot_corridor_blocked(state, side, me.pos, t);
+        let chosen_shot_target = if corridor_open(primary_target) {
             Some(primary_target)
-        } else if (opp_gk_y - alt_corner_y).abs() >= Fp::from_milli(1_450)
-            && !is_shot_corridor_blocked(state, side, me.pos, alt_target)
-        {
+        } else if (opp_gk_y - alt_corner_y).abs() >= Fp::from_milli(1_450) && corridor_open(alt_target) {
             Some(alt_target)
         } else {
             None
         };
-        if on_decision_beat
-            && (dist_to_goal <= box_finish_dist || long_shot_ok)
-            && good_shot_angle
-            && chosen_shot_target.is_some()
-        {
-            let shot_target = chosen_shot_target.unwrap_or(primary_target);
-            let aim = (shot_target - me.pos).normalize_or_zero();
-            let gk_off_line = (opp_gk.pos.x - opp_goal_x).abs();
-            let shot_btns = if difficulty == CpuDifficulty::Hard
-                && gk_off_line > Fp::from_milli(if is_5v5 { 4_400 } else { 5_800 })
-                && dist_to_goal > Fp::from_milli(7_500)
-                && nearest_opp_dist > Fp::from_milli(1_800)
-            {
-                BTN_SHOOT | BTN_LOB
-            } else if difficulty != CpuDifficulty::Easy
-                && me.pos.y.abs() > Fp::from_milli(2_200)
-                && dist_to_goal >= Fp::from_milli(7_800)
-            {
-                BTN_SHOOT | BTN_FINESSE
-            } else {
-                BTN_SHOOT
-            };
-            return vec_and_buttons_to_input(aim, aim, shot_btns);
+        // Shot selection (report rows 13-14): a chance-quality gate, not a range. A high level waits
+        // for a better chance (FIFA 14 Legendary "refuses to shoot unless the conditions are all met
+        // ... when the CPU does shoot they are highly likely to score"; FIFA 21 World Class and
+        // Legendary shoot "almost only ... from inside the box"), a low level shoots on sight
+        // ("random nice tries ... shots from anywhere" on Professional). Shooters of 80+ take the
+        // longer chances more readily (FIFA's Long Shot Taker trait).
+        let mut declined_shot = false;
+        if on_decision_beat && dist_to_goal <= max_shot_dist && good_shot_angle {
+            if let Some(shot_target) = chosen_shot_target {
+                let q = shot_quality_pm(state, side, ctrl_idx, me.pos);
+                let base_min = lp.shot_min_quality_pm;
+                let min_q = if me.attributes.shooting >= 80 {
+                    base_min * 3 / 4
+                } else {
+                    base_min
+                };
+                // Patience: a chance between the gate and a sure chance is taken only with a
+                // probability rising with its quality; a declined chance is recycled by a pass
+                // (the ball goes back out), never dribbled closer (FIFA's CPU "spam of passes").
+                let q_sure = lp.shot_sure_quality_pm.max(min_q + 1);
+                let will = if q >= q_sure {
+                    1_000
+                } else {
+                    (lp.shot_take_at_gate_pm + (q - min_q) * (1_000 - lp.shot_take_at_gate_pm) / (q_sure - min_q))
+                        .clamp(0, 1_000)
+                };
+                let will_roll = (hash_noise(state.tick, side_idx as u32 + 7, ctrl_idx as u32, 500) + 500).clamp(0, 999);
+                if q >= min_q && will_roll >= will {
+                    declined_shot = true;
+                }
+                let q = if declined_shot { -1 } else { q };
+                let better_mate = if lp.shot_reads_alternatives && q >= min_q {
+                    better_placed_mate(state, side, ctrl_idx, q)
+                } else {
+                    None
+                };
+                if let Some(mate_dir) = better_mate {
+                    return vec_and_buttons_to_input(mate_dir, mate_dir, BTN_PASS);
+                }
+                if q >= min_q {
+                    let aim = (shot_target - me.pos).normalize_or_zero();
+                    let gk_off_line = (opp_gk.pos.x - opp_goal_x).abs();
+                    let shot_btns = if lp.chip_shot
+                        && gk_off_line > Fp::from_milli(if is_5v5 { 4_400 } else { 5_800 })
+                        && dist_to_goal > Fp::from_milli(7_500)
+                        && nearest_opp_dist > Fp::from_milli(1_800)
+                    {
+                        BTN_SHOOT | BTN_LOB
+                    } else if lp.finesse_shot
+                        && me.pos.y.abs() > Fp::from_milli(2_200)
+                        && dist_to_goal >= Fp::from_milli(7_800)
+                    {
+                        BTN_SHOOT | BTN_FINESSE
+                    } else {
+                        BTN_SHOOT
+                    };
+                    return vec_and_buttons_to_input(aim, aim, shot_btns);
+                }
+            }
         }
 
         // 2. Byline Cutback Pass & Wing Crossing Zone:
@@ -2163,7 +2808,7 @@ pub fn generate_cpu_input(
         let prog_x = me.pos.x.mul(Fp::from_int(attack_sign as i32));
         let in_byline_cutback_zone = prog_x > half_len - Fp::from_milli(if is_5v5 { 11_500 } else { 15_500 })
             && me.pos.y.abs() > goal_half_w + Fp::from_milli(700);
-        if on_decision_beat && in_byline_cutback_zone && difficulty != CpuDifficulty::Easy {
+        if on_decision_beat && in_byline_cutback_zone && sees_option(state, side, lp, me.attributes.vision(), 0, 1) {
             let mut best_cutback: Option<(Vec2, Fp)> = None;
             for (m_idx, mate) in state.players[side_idx].iter().enumerate().skip(1) {
                 if m_idx == ctrl_idx || mate.sent_off {
@@ -2194,7 +2839,7 @@ pub fn generate_cpu_input(
                 }
             }
             if let Some((cb_dir, _)) = best_cutback {
-                let cb_btn = if difficulty == CpuDifficulty::Hard {
+                let cb_btn = if lp.driven_and_skills {
                     BTN_PASS | BTN_FINESSE
                 } else {
                     BTN_PASS
@@ -2205,7 +2850,7 @@ pub fn generate_cpu_input(
 
         let in_wing_cross_zone = prog_x > half_len.mul(Fp::from_milli(440))
             && me.pos.y.abs() > state.format.penalty_box_half_width().mul(Fp::from_milli(700));
-        if on_decision_beat && in_wing_cross_zone && difficulty != CpuDifficulty::Easy {
+        if on_decision_beat && in_wing_cross_zone && sees_option(state, side, lp, me.attributes.vision(), 0, 2) {
             let box_spot = Vec2::new(
                 Fp::from_milli(attack_sign * (half_len.to_milli() - if is_5v5 { 6_200 } else { 9_600 })),
                 Fp::ZERO,
@@ -2243,13 +2888,11 @@ pub fn generate_cpu_input(
                 .filter(|ac| ac.team == side && state.tick.saturating_sub(ac.completed_tick) < 95)
                 .map(|ac| ac.passer_id.as_str());
 
-            let tti_safety_ticks: i32 = match difficulty {
-                CpuDifficulty::Easy => -2,
-                CpuDifficulty::Normal => 4,
-                CpuDifficulty::Hard => 5,
-            };
+            let tti_safety_ticks: i32 = lp.pass_safety_ticks;
 
             let mut best_pass: Option<(Vec2, Fp, u16, usize)> = None;
+            // The safest square or backward ground pass (recycling a declined chance).
+            let mut best_back: Option<(Vec2, i32, usize)> = None;
             // Committed runners (round 4): evaluated at their post-release look-ahead, so the pass
             // choice and the run commit together; selecting one releases him.
             let (run_roles, run_ends) = {
@@ -2316,7 +2959,7 @@ pub fn generate_cpu_input(
                     || mate_proj <= my_proj + 100
                     || mate_proj <= onside_limit_proj + 100;
                 let can_try_through = m_idx != 0
-                    && difficulty != CpuDifficulty::Easy
+                    && sees_option(state, side, lp, me.attributes.vision(), m_idx, 3)
                     && through_in_bounds
                     && through_onside
                     && run_dir.x.mul(Fp::from_int(attack_sign as i32)) > Fp::from_milli(350);
@@ -2335,7 +2978,7 @@ pub fn generate_cpu_input(
                     }
                     let lane_dir = lane_vec.normalize_or_zero();
                     let will_drive = !is_through_cand
-                        && difficulty == CpuDifficulty::Hard
+                        && lp.driven_and_skills
                         && d_cand >= Fp::from_milli(11_000)
                         && m_idx != 0;
 
@@ -2375,11 +3018,13 @@ pub fn generate_cpu_input(
                         }
                     }
 
+                    // A low level misreads the interceptors' race (sees passes safer than they are).
+                    let misread = hash_noise(state.tick / 8, side_idx as u32 * 13 + m_idx as u32, u32::from(is_through_cand), lp.pass_read_err_ticks as i64) as i32;
                     let req_safety = if is_through_cand {
                         tti_safety_ticks + 3
                     } else {
                         tti_safety_ticks
-                    };
+                    } - misread.abs();
                     let runner_cand = is_through_cand && m_idx != 0 && committed_end.is_some();
                     let runner_safe = runner_cand && !point_blank_blocked && {
                         let dir = (cand_pt - mate.pos).normalize_or_zero();
@@ -2397,7 +3042,7 @@ pub fn generate_cpu_input(
                         // A committed runner is served on the ground into his run, not by a switch.
                         && committed_end.is_none()
                         && m_idx != 0
-                        && difficulty != CpuDifficulty::Easy
+                        && sees_option(state, side, lp, me.attributes.vision(), m_idx, 4)
                         && d_cand >= Fp::from_milli(if is_5v5 { 21_000 } else { 26_000 })
                         && (cand_pt.y - me.pos.y).abs() >= Fp::from_milli(12_000)
                         && receiver_space >= Fp::from_milli(6_800);
@@ -2410,11 +3055,7 @@ pub fn generate_cpu_input(
                     let mate_goal_dist = cand_pt.dist(goal_center);
                     let x_threat_gain = (dist_to_goal - mate_goal_dist).mul(Fp::from_milli(680));
                     let space_bonus = receiver_space.min(Fp::from_milli(7_500)).mul(Fp::from_milli(620));
-                    let tti_weight: i64 = match difficulty {
-                        CpuDifficulty::Easy => 60,
-                        CpuDifficulty::Normal => 150,
-                        CpuDifficulty::Hard => 230,
-                    };
+                    let tti_weight: i64 = lp.pass_safety_weight;
                     let tti_bonus = Fp::from_milli((worst_margin_ticks.clamp(0, 24) as i64) * tti_weight);
                     let return_pen = if recent_passer_id == Some(mate.footballer_id.as_str())
                         && forward_gain < Fp::from_milli(3_000)
@@ -2457,6 +3098,20 @@ pub fn generate_cpu_input(
                     if best_pass.is_none_or(|(_, bs, _, _)| score > bs) {
                         best_pass = Some((lane_dir, score, btn, m_idx));
                     }
+                    if ground_safe
+                        && !is_through_cand
+                        && !can_loft_switch
+                        && m_idx != 0
+                        && forward_gain <= Fp::from_milli(1_500)
+                        && best_back.is_none_or(|(_, bm, _)| worst_margin_ticks > bm)
+                    {
+                        best_back = Some((lane_dir, worst_margin_ticks, m_idx));
+                    }
+                }
+            }
+            if declined_shot {
+                if let Some((back_dir, _, _)) = best_back {
+                    return vec_and_buttons_to_input(back_dir, back_dir, BTN_PASS);
                 }
             }
 
@@ -2468,7 +3123,7 @@ pub fn generate_cpu_input(
             if let Some((aim_dir, score, btn, target_idx)) = best_pass {
                 let killer_ball = score > Fp::from_milli(if open_carry_lane { 8_200 } else { 4_600 });
                 let pressured_progression = moderate_pressure && score > Fp::from_milli(2_200);
-                let safe_recycle = tight_pressure && score > Fp::from_milli(-1_800);
+                let safe_recycle = (tight_pressure || declined_shot) && score > Fp::from_milli(-1_800);
                 if killer_ball || pressured_progression || safe_recycle {
                     if matches!(run_roles.get(target_idx).copied(), Some(RUN_PENETRATE | RUN_CALLED)) {
                         // The decision that selects a committed runner releases him.
@@ -2499,24 +3154,15 @@ pub fn generate_cpu_input(
         }
 
         // 4. Progressive 360° Ball Carrying (single unchained skill feint when `skill_chain_count == 0`, zero double-roulette spam!)
-        let try_skill = difficulty == CpuDifficulty::Hard
+        let try_skill = lp.driven_and_skills
             && me.skill_chain_count == 0
             && me.attributes.dribbling >= 82
             && nearest_opp_dist >= Fp::from_milli(1_300)
             && nearest_opp_dist <= Fp::from_milli(1_900)
             && nearest_opp_vec.normalize_or_zero().dot(goal_drive) > Fp::from_milli(580)
             && cadence_tick.is_multiple_of(43);
-        let sprint_carry = match difficulty {
-            CpuDifficulty::Hard => {
-                free_space_ahead >= Fp::from_milli(3_600) && nearest_opp_dist > Fp::from_milli(2_000)
-            }
-            CpuDifficulty::Normal => {
-                free_space_ahead >= Fp::from_milli(5_600) && nearest_opp_dist > Fp::from_milli(2_800)
-            }
-            CpuDifficulty::Easy => {
-                free_space_ahead >= Fp::from_milli(8_500) && nearest_opp_dist > Fp::from_milli(3_600)
-            }
-        };
+        let sprint_carry = free_space_ahead >= Fp::from_milli(lp.sprint_carry_space_mm)
+            && nearest_opp_dist > Fp::from_milli(lp.sprint_carry_clear_mm);
         let btns = if try_skill {
             BTN_SKILL
         } else if sprint_carry {
@@ -2561,11 +3207,7 @@ pub fn generate_cpu_input(
     // Tackle timing: difficulty sets the base cadence/reach, the defender's `tackling` sets how
     // often he commits (confident tacklers pick the moment sooner) and how rash he is (a low
     // tackler also lunges at a carrier who is turned away from him).
-    let (base_cadence, base_reach_mm): (i64, i64) = match difficulty {
-        CpuDifficulty::Easy => (30, 1_020),
-        CpuDifficulty::Normal => (20, 1_100),
-        CpuDifficulty::Hard => (12, 1_180),
-    };
+    let (base_cadence, base_reach_mm): (i64, i64) = (lp.tackle_cadence, lp.tackle_reach_mm);
     let tackle_conf = player_style(me).tackle_confidence;
     let tackle_cadence = (base_cadence * (1_400 - tackle_conf) / 540).clamp(6, 48) as u32;
     let tackle_reach_mm = base_reach_mm + (tackle_conf - 860) / 5;
@@ -2576,10 +3218,20 @@ pub fn generate_cpu_input(
             let c_fwd = Vec2::from_bam(carrier.facing_bam, Fp::ONE);
             let def_to_c = (carrier.pos - me.pos).normalize_or_zero();
             let front_or_side = def_to_c.dot(c_fwd) < Fp::from_milli(rash_pm);
-            if front_or_side
-                && my_dist <= Fp::from_milli(tackle_reach_mm)
-                && cadence_tick.is_multiple_of(tackle_cadence)
-            {
+            // Tackle timing (defending intelligence): a reading defender commits when the ball,
+            // a few ticks ahead, will sit at his boot and he faces it ("at the first sign of a bad
+            // touch ... move in for the ball", FIFA 11 manual; teammate contain tackles "only ...
+            // when the opportunity is right", FIFA 12 manual); a low level lunges at the man on a
+            // timer instead.
+            let timed = lp.tackle_window_mm > 0 && {
+                let boot = me.pos + Vec2::from_bam(me.facing_bam, Fp::ONE).scale(Fp::from_milli(550));
+                let ball_soon = predict_ball_xy_at_ticks(state, 4);
+                let faces = Vec2::from_bam(me.facing_bam, Fp::ONE).dot((ball_soon - me.pos).normalize_or_zero())
+                    >= Fp::from_milli(500);
+                faces && boot.dist(ball_soon) <= Fp::from_milli(lp.tackle_window_mm)
+            };
+            let lunge = my_dist <= Fp::from_milli(tackle_reach_mm) && cadence_tick.is_multiple_of(tackle_cadence);
+            if front_or_side && (timed || lunge) {
                 buttons |= BTN_TACKLE;
             }
         }
@@ -2612,11 +3264,7 @@ fn cpu_engage_move(
     }
 
     let goal_side_pt = if state.ball.owner.is_some() {
-        let hold_dist = match difficulty {
-            CpuDifficulty::Easy => Fp::from_milli(1_350),
-            CpuDifficulty::Normal => Fp::from_milli(1_020),
-            CpuDifficulty::Hard => Fp::from_milli(780),
-        };
+        let hold_dist = Fp::from_milli(level_profile(difficulty).contain_mm);
         let to_own_goal = (Vec2::new(own_goal_x, Fp::ZERO) - my_intercept)
             .normalize_or_zero()
             .scale(hold_dist);
@@ -2636,11 +3284,7 @@ fn cpu_engage_move(
         to_pt.normalize_or_zero().scale(d_pt.div(Fp::from_milli(900)))
     };
     let mut buttons = 0_u16;
-    let sprint_close_dist = match difficulty {
-        CpuDifficulty::Easy => Fp::from_milli(3_200),
-        CpuDifficulty::Normal => Fp::from_milli(2_550),
-        CpuDifficulty::Hard => Fp::from_milli(1_950),
-    };
+    let sprint_close_dist = Fp::from_milli(level_profile(difficulty).sprint_close_mm);
     // Sprint/jockey hysteresis: a player already at sprint speed keeps sprinting until well inside.
     let at_sprint_speed = me.vel.len() > Fp::from_milli(6_000);
     if my_dist > sprint_close_dist
@@ -2725,7 +3369,7 @@ fn vec_and_buttons_to_input(mv: Vec2, aim: Vec2, buttons: u16) -> InputFrame {
 // See `docs/team-shape-ai.md` for the shapes, derivations and constants.
 // =================================================================================================
 
-use crate::config::{formation_shape, ShapeSlot, SideController, SlotRole};
+use crate::config::{formation_shape, ShapeSlot, SlotRole};
 use crate::state::{
     TeamAiMemory, AI_NONE, AI_PHASE_ATTACK, AI_PHASE_COUNTER_ATTACK, AI_PHASE_COUNTER_PRESS,
     AI_PHASE_DEFEND, AI_PHASE_RETREAT,
@@ -2791,8 +3435,6 @@ pub fn player_style(p: &PlayerState) -> PlayerStyle {
 /// Medium 50 / High 75 centres) [official FIFA 11 attribute; band edges estimate].
 const DWR_LOW_MAX: i64 = 37;
 const DWR_HIGH_MIN: i64 = 63;
-/// Reaction before the press-or-fall-back decision: Hard 6 / Normal 9 / Easy 12 ticks [estimate].
-const CP_REACT_TICKS: [u16; 3] = [12, 9, 6];
 /// Superiority radius around the ball for the counter-press decision (10 m; 5v5 7 m) [peer-reviewed
 /// Bauer & Anzer 2021; 5v5 scaling estimate].
 const CP_SUPERIORITY_MM: [i64; 2] = [10_000, 7_000];
@@ -2862,10 +3504,10 @@ const FWD_HOLD_MM: [[i64; 3]; 2] = [[8_000, 10_000, 12_000], [2_000, 3_500, 5_00
 const FWD_FLOOR_PM: [i64; 3] = [400, 300, 150];
 /// Presser lateral shift toward the most dangerous lane (cover shadow): 0.75 m [estimate 0.5-1 m].
 const SHADOW_SHIFT_MM: i64 = 750;
-/// Zonal holders block the best lane when within 12 m of the ball, on a 3 m leash from the slot
-/// [official eFootball two-tier rule; distances estimate].
+/// Zonal holders block the best lane when within 12 m of the ball, on a leash from the slot
+/// (3 m at Professional; `LevelProfile::lane_block_leash_mm`) [official eFootball two-tier rule;
+/// distances estimate].
 const LANE_BLOCK_BALL_MM: i64 = 12_000;
-const LANE_BLOCK_LEASH_MM: i64 = 3_000;
 /// Mark arbiter: incumbent bonus 3 m, dwell 24 ticks [official FIFA 14; values estimate 20-28].
 const MARK_INCUMBENT_MM: i64 = 3_000;
 const MARK_DWELL_TICKS: u16 = 24;
@@ -3017,23 +3659,15 @@ struct DiffProfile {
     margin: u32,
 }
 
+/// The level the AI of `side` plays at (the human side's AI teammates: [`HUMAN_SIDE_AI_LEVEL`]).
+#[inline]
 fn side_difficulty(state: &MatchState, side: TeamSide) -> CpuDifficulty {
-    let ctrl = match side {
-        TeamSide::Home => state.rules.home_controller,
-        TeamSide::Away => state.rules.away_controller,
-    };
-    match ctrl {
-        SideController::Cpu(d) => d,
-        SideController::Human => CpuDifficulty::Normal,
-    }
+    side_ai_level(state, side)
 }
 
 const fn diff_profile(d: CpuDifficulty) -> DiffProfile {
-    match d {
-        CpuDifficulty::Easy => DiffProfile { react_pm: 140, err_pm: 1_600, hold: 40, margin: 10 },
-        CpuDifficulty::Normal => DiffProfile { react_pm: 230, err_pm: 1_000, hold: 28, margin: 8 },
-        CpuDifficulty::Hard => DiffProfile { react_pm: 360, err_pm: 550, hold: 20, margin: 6 },
-    }
+    let lp = level_profile(d);
+    DiffProfile { react_pm: lp.shape_react_pm, err_pm: lp.shape_err_pm, hold: lp.mark_hold, margin: lp.mark_margin }
 }
 
 /// Deterministic smooth noise in `[-1000, 1000]` for `(key_a, key_b)`, interpolated across
@@ -3532,11 +4166,7 @@ fn update_team_plan(state: &MatchState, side: TeamSide) {
     };
     let work_pm = (team_work * 1_000 / CP_WORK_REF).clamp(700, 1_200);
     let cp_window = (CP_WINDOW_TICKS * style_pm / 1_000 * work_pm / 1_000).max(CP_WINDOW_FLOOR) as u16;
-    let react = CP_REACT_TICKS[match side_difficulty(state, side) {
-        CpuDifficulty::Easy => 0,
-        CpuDifficulty::Normal => 1,
-        CpuDifficulty::Hard => 2,
-    }];
+    let react = level_profile(side_difficulty(state, side)).cp_react_ticks;
     let ca_window: u16 = match ctx.style {
         TeamStyle::Counter => 150,
         TeamStyle::Press => 100,
@@ -4248,6 +4878,16 @@ fn elect_chaser(
             chosen_pt = best_intercept_from_waypoints(&players[r], &waypoints, is_5v5, false).0;
         } else {
             let human = !cpu_side && controlled > 0 && controlled < n && !players[controlled].sent_off;
+            // Interception read (defending intelligence): on an opponent's pass in flight the level
+            // sets how readily a defender steps in to cut it out (FIFA 12: from Professional "the
+            // computer actually starts to move players to intercept ... whereas leaves them walking
+            // about for Semi"); any other loose ball keeps the fixed contest window.
+            let opp_pass = state.ball.pass_in_flight.as_ref().is_some_and(|pf| pf.team != side);
+            let contest = if opp_pass {
+                level_profile(side_ai_level(state, side)).intercept_contest_ticks
+            } else {
+                CHASE_CONTEST_TICKS
+            };
             // Candidate AI outfielders: (ranking cost, index, raw ticks).
             let mut best: Option<(u32, usize)> = None;
             let mut inc_cost: Option<u32> = None;
@@ -4297,7 +4937,7 @@ fn elect_chaser(
                             prev
                         }
                     }
-                    None if best_c <= CHASE_CONTEST_TICKS || best_c < opp_best + CHASE_CONTEST_TICKS => {
+                    None if best_c <= contest || best_c < opp_best + contest => {
                         eval_now = true;
                         best_i as u8
                     }
@@ -5299,7 +5939,8 @@ fn update_run_arbiter(state: &MatchState, side: TeamSide) {
                 continue;
             }
             let incumbent = Some(j) == incumbent_pen || Some(j) == incumbent_sup;
-            let cadence = work_rate_cadence(p.attributes.work_rates(p.role).0);
+            let cadence = work_rate_cadence(p.attributes.work_rates(p.role).0)
+                * level_profile(side_ai_level(state, side)).run_cadence_mult;
             if !incumbent && !(round.wrapping_add(j as u32)).is_multiple_of(cadence) {
                 continue;
             }
@@ -5914,11 +6555,7 @@ fn outfield_shape_intent(state: &MatchState, side: TeamSide, idx: usize) -> AiMo
             alpha_pm = 500;
         } else if me == presser && phase != AI_PHASE_COUNTER_PRESS {
             // ONE presser contains goal-side; gap set by aggression, stamina decay & difficulty.
-            let diff_adj = match side_difficulty(state, side) {
-                CpuDifficulty::Hard => -100,
-                CpuDifficulty::Normal => 0,
-                CpuDifficulty::Easy => 150,
-            };
+            let diff_adj = level_profile(side_difficulty(state, side)).presser_gap_adj_mm;
             let gap = (1_550 - (style.aggression - 500) * 3 / 5
                 + (1_000 - p.stamina_permille as i64).max(0) / 2
                 + diff_adj)
@@ -6053,16 +6690,21 @@ fn outfield_shape_intent(state: &MatchState, side: TeamSide, idx: usize) -> AiMo
                 } else {
                     (to_goal.scale(Fp::from_milli(650)) + to_ball.scale(Fp::from_milli(350))).normalize_or_zero()
                 };
-                let mark_pt = opp.pos + shadow.scale(Fp::from_milli(1_350));
+                // Marking and space: the level sets how tight the marker stands and how hard he
+                // follows his man away from the zone (FIFA 12 Marking slider: "how tightly the
+                // defenders mark their opponents").
+                let lp = level_profile(side_difficulty(state, side));
+                let mark_pt = opp.pos + shadow.scale(Fp::from_milli(lp.mark_dist_mm));
                 let runner = back_line && line_prog != 0 && ctx.prog(opp.pos.x) < line_prog;
                 let w = if runner {
                     // A runner in behind is tracked regardless of the block anchor.
                     900
                 } else {
-                    match role {
+                    (match role {
                         Some(SlotRole::CentreBack | SlotRole::Fixo | SlotRole::Holding) => 520,
                         _ => 600,
-                    }
+                    } + lp.mark_pull_pm)
+                        .clamp(300, 900)
                 };
                 let mut t = raw.lerp(mark_pt, Fp::from_milli(w));
                 if back_or_screen && !runner {
@@ -6075,7 +6717,7 @@ fn outfield_shape_intent(state: &MatchState, side: TeamSide, idx: usize) -> AiMo
                 raw = t;
             } else if !back_line && !is_rest && zonal_pt.dist(ball_xy) <= Fp::from_milli(LANE_BLOCK_BALL_MM) {
                 // Zonal holder near the ball: stand on the best lane within a 3 m leash of the slot.
-                let leash = Fp::from_milli(LANE_BLOCK_LEASH_MM);
+                let leash = Fp::from_milli(level_profile(side_difficulty(state, side)).lane_block_leash_mm);
                 if let Some(pt) = lanes
                     .iter()
                     .map(|&(_, c, r)| closest_on_segment(c, r, zonal_pt))
@@ -6825,10 +7467,10 @@ pub fn agility(a: &crate::snapshot::PlayerAttributes) -> i64 {
 /// pos_pos = tew + e    pos_vel = te    vel_pos = -w tew    vel_vel = e - tew
 /// ```
 ///
-/// - `T = 0.15 s` (off-ball movers): `w = 13.3333`, `e = 0.800737` ->
-///   `0.978679, 0.013346 s, -2.372555 /s, 0.622796`.
-/// - `T = 0.09 s` (CPU ball carrier): `w = 22.2222`, `e = 0.690479` ->
-///   `0.946211, 0.011508 s, -5.682951 /s, 0.434746`.
+/// - `T = 0.20 s` (off-ball movers since the one-body round): `w = 10`, `e = 0.846482` ->
+///   `0.987562, 0.014108 s, -1.410803 /s, 0.705401`.
+/// - `T = 0.09 s` (CPU ball carrier, receiver, avoidance steering): `w = 22.2222`,
+///   `e = 0.690479` -> `0.946211, 0.011508 s, -5.682951 /s, 0.434746`.
 ///
 /// `dt < 0.5 T` holds for both, the validity bound of the critically damped approximation.
 struct SpringCoefs {
@@ -6838,18 +7480,15 @@ struct SpringCoefs {
     vel_vel: Fp,
 }
 
-const STEER_SPRING_T150: SpringCoefs = SpringCoefs {
-    pos_pos: Fp::from_ratio(978_679, 1_000_000),
-    pos_vel: Fp::from_ratio(13_346, 1_000_000),
-    vel_pos: Fp::from_ratio(-2_372_555, 1_000_000),
-    vel_vel: Fp::from_ratio(622_796, 1_000_000),
-};
 /// The intended receiver of a pass is not filtered at all within this distance of the ball (he
 /// must meet its line exactly); farther out he gets the short smoothing time [estimate].
 pub const RECEIVER_UNFILTERED_MM: i64 = 5_000;
-/// Below this commanded speed (arriving, jockeying, jogging into a slot) the short smoothing time
-/// is used: the long lag would carry a slow mover past his target and back [estimate].
-const STEER_FAST_BELOW_MM_S: i64 = 2_500;
+const STEER_SPRING_T200: SpringCoefs = SpringCoefs {
+    pos_pos: Fp::from_ratio(987_562, 1_000_000),
+    pos_vel: Fp::from_ratio(14_108, 1_000_000),
+    vel_pos: Fp::from_ratio(-1_410_803, 1_000_000),
+    vel_vel: Fp::from_ratio(705_401, 1_000_000),
+};
 const STEER_SPRING_T090: SpringCoefs = SpringCoefs {
     pos_pos: Fp::from_ratio(946_211, 1_000_000),
     pos_vel: Fp::from_ratio(11_508, 1_000_000),
@@ -6861,11 +7500,18 @@ const STEER_SPRING_T090: SpringCoefs = SpringCoefs {
 /// and speed:
 ///
 /// - DIRECTION: a critically damped second-order filter (unit vector `x` with rate `r`,
-///   equilibrium = the desired unit direction `u`), smoothing time `T = 0.15 s`; `0.09 s` for the
-///   CPU ball carrier, the intended receiver of a pass and any command slower than 2.5 m/s
-///   (arriving / jockeying), where the long lag would carry the player past his target [code for
-///   the closed form; T estimate]. It never overshoots its equilibrium, and its rate state absorbs
-///   a one-tick reversal of the desired direction that a first-order low-pass would pass on.
+///   equilibrium = the desired unit direction `u`), smoothing time `T = 0.20 s`; `0.09 s` for the
+///   CPU ball carrier, the intended receiver of a pass and while the avoidance stage is steering
+///   [code for the closed form; T estimate]. It never overshoots its equilibrium, and its rate
+///   state absorbs a one-tick reversal of the desired direction that a first-order low-pass would
+///   pass on. One-body round: `T` was 0.15 s (0.09 s below 2.5 m/s) while the CPU bodies carried
+///   their own heavy low-pass (8.8 m/s^2, a 13 m/s^2 heading cap); on the shared responsive body
+///   the AI's target weave showed through (side flips +5 %, Schmitt-band weaving +19 % in 5v5
+///   World Class). `T = 0.20 s` brings raw side flips under the old CPU values and Schmitt-band
+///   weaving to within about 5 % of them, while a 90-degree re-target still completes in about
+///   0.4 s (0.25 s left forwards late on a turnover, `tests/transition.rs`;
+///   `docs/body-contact-and-jostling.md`, "Steering"). The stick is never filtered. A sustained
+///   reversal (below) snaps instead.
 ///   While the filtered direction vector is shorter than 0.2 (mid-reversal) the speed is scaled
 ///   down with it, so a reversal brakes through zero instead of swinging.
 /// - SPEED: the previous first-order low-pass, `k = 0.25 + 0.002 * agility` per tick (~2-tick time
@@ -6908,12 +7554,20 @@ pub fn filter_velocity_command(
         }
         return u.scale(sp);
     }
+    // Sustained reversal (one-body round): the smoothed direction is still more than 90 deg from
+    // where the AI wants to go and the filter has already been turning toward it since the
+    // previous tick, so this is intent, not one-tick noise. The command then snaps to the wanted
+    // direction and the shared locomotion model brakes through zero and re-accelerates, exactly as
+    // it does for a reversed stick; before, the spring swept the command round a 150-170 deg arc at
+    // nearly full speed (the old AI-only motion step hid that by braking any command more than
+    // 90 deg off). Re-targets up to 90 deg and one-tick reversals are smoothed as before.
+    if moving && mem.cmd_vel[idx].dot(u) < Fp::ZERO && mem.steer_cmd_rate[idx].dot(u) > Fp::ONE {
+        mem.cmd_vel[idx] = u;
+        mem.steer_cmd_rate[idx] = Vec2::ZERO;
+        return u.scale(sp);
+    }
     if moving {
-        let c = if fast || speed < Fp::from_milli(STEER_FAST_BELOW_MM_S) {
-            &STEER_SPRING_T090
-        } else {
-            &STEER_SPRING_T150
-        };
+        let c = if fast { &STEER_SPRING_T090 } else { &STEER_SPRING_T200 };
         let e = mem.cmd_vel[idx] - u;
         let r = mem.steer_cmd_rate[idx];
         mem.cmd_vel[idx] = u + e.scale(c.pos_pos) + r.scale(c.pos_vel);
@@ -6930,26 +7584,21 @@ pub fn filter_velocity_command(
     x.normalize_or_zero().scale(sp.mul(keep))
 }
 
-/// Caps the per-tick heading change of a moving player to a lateral acceleration of
-/// `11 + 0.08 * agility` m/s^2 (x1.6 for human-controlled players), i.e. `max_turn = a_lat / v`.
-/// Applies only above `1.2 m/s` (AI) / `4.5 m/s` (human), so the first tick from rest and
-/// straight-line braking are never limited; a turn beyond the cap bleeds up to 30% speed.
-pub fn limit_turn_rate(
-    old_vel: Vec2,
-    new_vel: Vec2,
-    attrs: &crate::snapshot::PlayerAttributes,
-    human: bool,
-) -> Vec2 {
+/// Turn limit of every outfield body (one locomotion model, `docs/body-contact-and-jostling.md`,
+/// "One body"): caps the per-tick heading change of a moving body to the lateral grip
+/// `avoidance::turn_grip_mm_s2` (`17.6 + 0.128 * agility` m/s^2), i.e. `max_turn = a_lat / v`.
+/// Applies only above `avoidance::TURN_FREE_BELOW_MM_S` (4.5 m/s), so walking and jogging follow the
+/// command immediately (FIFA 10 360-degree movement) and the first tick from rest and straight-line
+/// braking are never limited; a turn beyond the cap bleeds up to 30% speed (dropping out of a
+/// sprint to turn sharply, FIFA 10-13). The same for the human-controlled player and CPU bodies:
+/// the round-5 1.6x grip that only the human had is now everyone's grip.
+pub fn limit_turn_rate(old_vel: Vec2, new_vel: Vec2, attrs: &crate::snapshot::PlayerAttributes) -> Vec2 {
     let old_sp = old_vel.len().to_milli();
     let new_sp = new_vel.len().to_milli();
-    let min_sp = if human { 4_500 } else { 1_200 };
-    if old_sp <= min_sp || new_sp <= 300 {
+    if old_sp <= crate::avoidance::TURN_FREE_BELOW_MM_S || new_sp <= 300 {
         return new_vel;
     }
-    let mut a_lat = 11_000 + agility(attrs) * 80;
-    if human {
-        a_lat = a_lat * 16 / 10;
-    }
+    let a_lat = crate::avoidance::turn_grip_mm_s2(attrs);
     // 1 rad/tick == 60 rad/s; BAM16 per rad = 65536 / (2 pi) ~= 10430.4 -> per (rad/s) = 173.84.
     let max_bam = ((a_lat * 174) / old_sp).clamp(150, 4_000) as i32;
     let oh = old_vel.to_bam();
@@ -6965,7 +7614,8 @@ pub fn limit_turn_rate(
     Vec2::from_bam(h, Fp::from_milli(sp))
 }
 
-/// Realistic velocity step for AI/CPU-driven outfielders off the ball, in polar form so it cannot
+/// LEGACY polar velocity step (not used by the sim since the one-body locomotion model,
+/// `avoidance::locomotion_step`; kept for tools and its unit test), in polar form so it cannot
 /// overshoot: speed changes by at most `6 + 0.03 * acceleration` m/s^2 when speeding up (6-9) and
 /// `9 + 0.03 * acceleration` m/s^2 when braking (9-12); heading turns toward the command by at most
 /// `a_lat / v` with `a_lat = 8 + 0.06 * agility` m/s^2 (the turn-rate limit). Asking for more than
@@ -7003,29 +7653,147 @@ pub fn realistic_velocity_step(
     Vec2::from_bam(h, Fp::from_milli(ns))
 }
 
-/// Body-facing turn rate for AI/CPU-driven outfielders: `20 deg/tick` at rest falling to
-/// `9 deg/tick` at 8.5 m/s, scaled `0.8 + 0.004 * agility`. While (nearly) standing the body pivots
-/// at most 3.5 deg/tick and ignores changes under 4 deg; while moving changes under 1 deg are ignored,
-/// so facing never twitches or dithers.
-pub fn limit_facing_turn(
-    cur: u16,
-    target: u16,
-    vel: Vec2,
-    attrs: &crate::snapshot::PlayerAttributes,
-) -> u16 {
+/// Body-facing turn of every outfield body (one model, whoever controls it, in every format).
+/// Moving (`>= 0.5 m/s`): `21.4 deg/tick` falling linearly to `11.5 deg/tick` at 8.5 m/s, the
+/// controlled player's long-standing 11v11 pivot (1280 deg/s at a jog, about twice a real pivot),
+/// now every body's; the human's faster 5v5-only pivot (29.7 deg/tick) is dropped, since the format
+/// does not change the body. Standing: a deliberate pivot of at most 3.5 deg/tick (210 deg/s; a
+/// stick push from rest passes 0.5 m/s within two ticks, so a moving body never waits on it). A
+/// change under 4 deg while standing or under 1 deg while moving is ignored, so facing never
+/// twitches or dithers in place.
+pub fn limit_facing_turn(cur: u16, target: u16, vel: Vec2) -> u16 {
+    const PIVOT_BAM: i64 = 3_900;
+    const SPRINT_MIN_BAM: i64 = 2_100;
     let spd = vel.len().to_milli().clamp(0, 8_500);
     let diff = (crate::math::angle_diff_bam(cur, target) as i32).abs();
     let dead = if spd < 500 { 728 } else { 182 };
     if diff < dead {
         return cur;
     }
-    let scale = 800 + agility(attrs) * 4;
-    let max_bam = if spd < 500 {
-        // Slow, deliberate pivot while (nearly) standing: <= 3.5 deg/tick.
-        637
-    } else {
-        let deg_x10 = 200 - (110 * spd) / 8_500;
-        ((deg_x10 * 65_536 / 3_600) * scale / 1_000).clamp(600, 5_000) as u16
-    };
+    if spd < 500 {
+        return crate::math::turn_toward_bam(cur, target, 637);
+    }
+    let max_bam = (PIVOT_BAM - (spd * (PIVOT_BAM - SPRINT_MIN_BAM)) / 8_500).clamp(SPRINT_MIN_BAM, PIVOT_BAM) as u16;
     crate::math::turn_toward_bam(cur, target, max_bam)
+}
+
+#[cfg(test)]
+mod difficulty_tests {
+    use super::*;
+    use crate::config::SideController;
+    use crate::snapshot::FixtureSnapshot;
+    use crate::MatchSimulation;
+
+    fn monotone(name: &str, v: [i64; 5], rising: bool) {
+        for w in v.windows(2) {
+            assert!(if rising { w[1] >= w[0] } else { w[1] <= w[0] }, "{name} not monotone: {v:?}");
+        }
+    }
+
+    #[test]
+    fn level_profiles_are_indexed_by_level_and_monotone_on_every_axis() {
+        for d in CpuDifficulty::ALL {
+            assert_eq!(level_profile(d).level, d);
+        }
+        let k = |f: fn(&LevelProfile) -> i64| -> [i64; 5] { core::array::from_fn(|i| f(&LEVEL_PROFILES[i])) };
+        // Reaction speed: faster with level.
+        monotone("decision_cadence", k(|p| i64::from(p.decision_cadence)), false);
+        monotone("cp_react_ticks", k(|p| i64::from(p.cp_react_ticks)), false);
+        monotone("shape_react_pm", k(|p| p.shape_react_pm), true);
+        monotone("gk_react_extra_ticks", k(|p| p.gk_react_extra_ticks), false);
+        // Attacking intelligence: safer reads, more inventive options, better chances only.
+        monotone("pass_safety_ticks", k(|p| i64::from(p.pass_safety_ticks)), true);
+        monotone("pass_read_err_ticks", k(|p| i64::from(p.pass_read_err_ticks)), false);
+        monotone("see_options_pm", k(|p| p.see_options_pm), true);
+        monotone("shot_min_quality_pm", k(|p| p.shot_min_quality_pm), true);
+        monotone("shot_take_at_gate_pm", k(|p| p.shot_take_at_gate_pm), false);
+        monotone("shot_aim_pm", k(|p| p.shot_aim_pm), true);
+        // Defending intelligence: tighter contain, quicker and better-timed tackles, more reads.
+        monotone("contain_mm", k(|p| p.contain_mm), false);
+        monotone("tackle_cadence", k(|p| p.tackle_cadence), false);
+        monotone("tackle_window_mm", k(|p| p.tackle_window_mm), true);
+        monotone("intercept_contest_ticks", k(|p| i64::from(p.intercept_contest_ticks)), true);
+        monotone("shape_err_pm", k(|p| p.shape_err_pm), false);
+        // Marking: tighter, longer-held.
+        monotone("mark_dist_mm", k(|p| p.mark_dist_mm), false);
+        monotone("mark_hold", k(|p| i64::from(p.mark_hold)), false);
+        // Execution error falls with level.
+        monotone("shot_err_pm", k(|p| p.shot_err_pm), false);
+        monotone("shot_sky_pm", k(|p| p.shot_sky_pm), false);
+        monotone("pass_err_pm", k(|p| p.pass_err_pm), false);
+        monotone("charge_err_units", k(|p| p.charge_err_units), false);
+    }
+
+    #[test]
+    fn professional_and_world_class_keep_the_old_normal_and_hard_values() {
+        let pro = level_profile(CpuDifficulty::Professional);
+        let wc = level_profile(CpuDifficulty::WorldClass);
+        assert_eq!((pro.decision_cadence, wc.decision_cadence), (9, 5));
+        assert_eq!((pro.cp_react_ticks, wc.cp_react_ticks), (9, 6));
+        assert_eq!((pro.shape_react_pm, wc.shape_react_pm), (230, 360));
+        assert_eq!((pro.shape_err_pm, wc.shape_err_pm), (1_000, 550));
+        assert_eq!((pro.mark_hold, wc.mark_hold), (28, 20));
+        assert_eq!((pro.contain_mm, wc.contain_mm), (1_020, 780));
+        assert_eq!((pro.presser_gap_adj_mm, wc.presser_gap_adj_mm), (0, -100));
+        assert_eq!((pro.tackle_cadence, pro.tackle_reach_mm), (20, 1_100));
+        assert_eq!((wc.tackle_cadence, wc.tackle_reach_mm), (12, 1_180));
+        assert_eq!((pro.gk_claim_base, pro.gk_sweep_base, pro.gk_judgement_err_ticks), (6, 9, 2));
+        assert_eq!((wc.gk_claim_base, wc.gk_sweep_base, wc.gk_judgement_err_ticks), (4, 7, 0));
+        assert_eq!((pro.pass_safety_ticks, wc.pass_safety_ticks), (4, 5));
+        assert_eq!((pro.pass_safety_weight, wc.pass_safety_weight), (150, 230));
+    }
+
+    #[test]
+    fn human_side_ai_plays_the_fixed_level_and_carries_no_cpu_execution_error() {
+        let mut snap = FixtureSnapshot::sample_five_a_side(5);
+        for d in CpuDifficulty::ALL {
+            snap.rules.home_controller = SideController::Human;
+            snap.rules.away_controller = SideController::Cpu(d);
+            let sim = MatchSimulation::new(&snap).unwrap();
+            let st = sim.state();
+            assert_eq!(side_ai_level(st, TeamSide::Home), HUMAN_SIDE_AI_LEVEL);
+            assert_eq!(side_gk_difficulty(st, TeamSide::Home), HUMAN_SIDE_AI_LEVEL);
+            assert_eq!(side_ai_level(st, TeamSide::Away), d);
+            assert_eq!(cpu_shot_error_pm(st, TeamSide::Home, 11_000), 1_000);
+            assert_eq!(cpu_pass_error_pm(st, TeamSide::Home), 1_000);
+            assert_eq!(cpu_shot_sky_pm(st, TeamSide::Home), 0);
+            assert_eq!(cpu_touch_adjust_mm_s(st, TeamSide::Home), 0);
+            assert!(cpu_shot_error_pm(st, TeamSide::Away, 11_000) > 1_000);
+        }
+    }
+
+    #[test]
+    fn shot_quality_follows_distance_angle_and_pressure() {
+        let mut snap = FixtureSnapshot::sample_eleven_a_side(7);
+        snap.rules.home_controller = SideController::Cpu(CpuDifficulty::Professional);
+        snap.rules.away_controller = SideController::Cpu(CpuDifficulty::Professional);
+        let sim = MatchSimulation::new(&snap).unwrap();
+        let mut st = sim.state().clone();
+        let side = TeamSide::Home;
+        let sign = side.attack_sign(st.second_half_swapped());
+        let gx = st.format.half_length().to_milli() * sign;
+        // Clear the opponents out of the way (deep in their own half, far behind the shooter) and
+        // face the shooter at goal.
+        for (i, o) in st.players[1].iter_mut().enumerate().skip(1) {
+            o.pos = Vec2::from_milli(-gx * 9 / 10, (i as i64 - 5) * 3_000);
+        }
+        // Their keeper set on his line, centred.
+        st.players[1][0].pos = Vec2::from_milli(gx - sign * 500, 0);
+        st.players[0][9].facing_bam = Vec2::new(Fp::from_int(sign as i32), Fp::ZERO).to_bam();
+        st.players[0][9].vel = Vec2::ZERO;
+        let at = |st: &MatchState, d_mm: i64, y_mm: i64| shot_quality_pm(st, side, 9, Vec2::from_milli(gx - sign * d_mm, y_mm));
+        let q6 = at(&st, 6_000, 0);
+        let q11 = at(&st, 11_000, 0);
+        let q18 = at(&st, 18_000, 0);
+        let q25 = at(&st, 25_000, 0);
+        assert!(q6 > q11 && q11 > q18 && q18 > q25, "{q6} {q11} {q18} {q25}");
+        // Penalty-spot open play is about 0.15-0.2 xG, 18 m about 0.07.
+        assert!((150..=230).contains(&q11), "q11 = {q11}");
+        assert!((50..=100).contains(&q18), "q18 = {q18}");
+        // A tight angle is worth less than the same distance central.
+        assert!(at(&st, 6_000, 9_000) < q11);
+        // A defender at the shooter's side lowers the chance.
+        st.players[1][5].pos = Vec2::from_milli(gx - sign * 11_000, 900);
+        assert!(at(&st, 11_000, 0) < q11);
+    }
 }

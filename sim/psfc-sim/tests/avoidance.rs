@@ -162,9 +162,9 @@ fn run_suite(eleven: bool) -> ContactMetrics {
             FixtureSnapshot::sample_five_a_side(seed)
         };
         let d = if eleven {
-            CpuDifficulty::Normal
+            CpuDifficulty::Professional
         } else {
-            CpuDifficulty::Hard
+            CpuDifficulty::WorldClass
         };
         snap.rules.home_controller = SideController::Cpu(d);
         snap.rules.away_controller = SideController::Cpu(d);
@@ -223,9 +223,9 @@ fn open_play_sim(home_human: bool, seed: u64) -> MatchSimulation {
     snap.rules.home_controller = if home_human {
         SideController::Human
     } else {
-        SideController::Cpu(CpuDifficulty::Hard)
+        SideController::Cpu(CpuDifficulty::WorldClass)
     };
-    snap.rules.away_controller = SideController::Cpu(CpuDifficulty::Hard);
+    snap.rules.away_controller = SideController::Cpu(CpuDifficulty::WorldClass);
     let mut sim = MatchSimulation::new(&snap).unwrap();
     let mut n = 0;
     while n < 20_000 {
@@ -345,8 +345,8 @@ fn human_adjustment_is_bounded_lateral_only() {
 fn deterministic_hash_series_rollback_and_old_state() {
     let series = |seed: u64| -> Vec<u64> {
         let mut snap = FixtureSnapshot::sample_eleven_a_side(seed);
-        snap.rules.home_controller = SideController::Cpu(CpuDifficulty::Normal);
-        snap.rules.away_controller = SideController::Cpu(CpuDifficulty::Hard);
+        snap.rules.home_controller = SideController::Cpu(CpuDifficulty::Professional);
+        snap.rules.away_controller = SideController::Cpu(CpuDifficulty::WorldClass);
         let mut sim = MatchSimulation::new(&snap).unwrap();
         (0..3_000)
             .map(|_| {

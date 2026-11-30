@@ -221,7 +221,7 @@ fn at_most_one_penetrate_runner_per_team() {
         } else {
             FixtureSnapshot::sample_five_a_side(7)
         };
-        let d = if eleven { CpuDifficulty::Normal } else { CpuDifficulty::Hard };
+        let d = if eleven { CpuDifficulty::Professional } else { CpuDifficulty::WorldClass };
         snap.rules.home_controller = SideController::Cpu(d);
         snap.rules.away_controller = SideController::Cpu(d);
         snap.rules.half_duration_ticks = 150 * 60;
@@ -290,8 +290,8 @@ fn support_choice_does_not_alternate_sides_for_a_straight_dribble() {
 fn hash_series_identical_over_two_runs() {
     let run = || {
         let mut snap = FixtureSnapshot::sample_eleven_a_side(11);
-        snap.rules.home_controller = SideController::Cpu(CpuDifficulty::Normal);
-        snap.rules.away_controller = SideController::Cpu(CpuDifficulty::Hard);
+        snap.rules.home_controller = SideController::Cpu(CpuDifficulty::Professional);
+        snap.rules.away_controller = SideController::Cpu(CpuDifficulty::WorldClass);
         let mut sim = MatchSimulation::new(&snap).unwrap();
         (0..3_000)
             .map(|_| {
@@ -308,8 +308,8 @@ fn hash_series_identical_over_two_runs() {
 #[test]
 fn old_snapshot_without_support_fields_loads() {
     let mut snap = FixtureSnapshot::sample_five_a_side(3);
-    snap.rules.home_controller = SideController::Cpu(CpuDifficulty::Normal);
-    snap.rules.away_controller = SideController::Cpu(CpuDifficulty::Normal);
+    snap.rules.home_controller = SideController::Cpu(CpuDifficulty::Professional);
+    snap.rules.away_controller = SideController::Cpu(CpuDifficulty::Professional);
     let mut sim = MatchSimulation::new(&snap).unwrap();
     for _ in 0..600 {
         sim.tick(&[InputFrame::IDLE, InputFrame::IDLE]);
@@ -341,7 +341,7 @@ fn old_snapshot_without_support_fields_loads() {
 #[test]
 fn cpu_through_ball_goes_to_the_released_runner_inside_the_cone() {
     let mut snap = FixtureSnapshot::sample_eleven_a_side(4_242);
-    snap.rules.home_controller = SideController::Cpu(CpuDifficulty::Hard);
+    snap.rules.home_controller = SideController::Cpu(CpuDifficulty::WorldClass);
     snap.rules.away_controller = SideController::Human;
     let mut sim = MatchSimulation::new(&snap).unwrap();
     let runner = 9;

@@ -133,17 +133,17 @@ class MatchSessionService:
             home_controller = (
                 {"kind": "Human"}
                 if fx["home_club_id"] in rep
-                else {"kind": "Cpu", "difficulty": "Normal"}
+                else {"kind": "Cpu", "difficulty": "Professional"}
             )
         if away_controller is None:
             if fx["result_source"] == "played_vs_friend":
-                # Default to Human if 2P local or Cpu(Normal) fallback if solo testing; caller can specify
+                # Default to Human if 2P local or Cpu(Professional) fallback if solo testing; caller can specify
                 away_controller = {"kind": "Human"}
             else:
                 away_controller = (
                     {"kind": "Human"}
                     if fx["away_club_id"] in rep and fx["home_club_id"] not in rep
-                    else {"kind": "Cpu", "difficulty": "Normal"}
+                    else {"kind": "Cpu", "difficulty": "Professional"}
                 )
 
         # Resolve saved per-world 5v5 lineups unless caller explicitly supplied per-match overrides.

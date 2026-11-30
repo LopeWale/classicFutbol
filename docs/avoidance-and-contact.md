@@ -105,8 +105,10 @@ non-penetration constraint). Only the closing component is removed; a runner blo
 applied to every class including the carrier and keeper (it is not avoidance steering); it skips
 scripted lunges, slides and dives. It is what removed most residual overlaps.
 
-**Motion limits** (`motion_step`, AI outfielders off the ball; human, carrier and receiver paths are
-unchanged): acceleration `8.8 + 0.012 acc` m/s^2 up to 4.2 m/s, linear down to `4.0 + 0.02 acc`
+**Motion limits** (superseded in the one-body round: every outfield body, human-controlled or CPU,
+now uses `avoidance::locomotion_step` and one turn limit, see `docs/body-contact-and-jostling.md`,
+"One body"; the round-3 AI-only limits were) (`motion_step`, AI outfielders off the ball; human,
+carrier and receiver paths were unchanged): acceleration `8.8 + 0.012 acc` m/s^2 up to 4.2 m/s, linear down to `4.0 + 0.02 acc`
 m/s^2 at 7.0 m/s, flat above; braking `9 + 0.03 acc` m/s^2, but sprint (> 5 m/s) into jockey only
 `6.5 + 0.025 acc`; heading rate `a_lat / v` with `a_lat = 8 + 0.06 agility` m/s^2, clamped to 120-720
 deg/s.

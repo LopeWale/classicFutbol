@@ -139,11 +139,76 @@ impl MatchFormat {
     }
 }
 
+/// FIFA 10-12's five CPU difficulty levels. Difficulty scales the CPU's decisions, reactions,
+/// marking and execution, never player attributes. The three-level names this sim used before
+/// (`Easy`, `Normal`, `Hard`) still load as `Amateur`, `Professional` and `WorldClass`, the levels
+/// the menu already labelled them as.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CpuDifficulty {
-    Easy,
-    Normal,
-    Hard,
+    #[serde(alias = "Easy")]
+    Amateur,
+    SemiPro,
+    #[serde(alias = "Normal")]
+    Professional,
+    #[serde(alias = "Hard")]
+    WorldClass,
+    Legendary,
+}
+
+impl CpuDifficulty {
+    /// Every level, lowest first.
+    pub const ALL: [CpuDifficulty; 5] =
+        [Self::Amateur, Self::SemiPro, Self::Professional, Self::WorldClass, Self::Legendary];
+
+    /// Position on the ladder: `0` Amateur .. `4` Legendary. Per-level tuning should be written as
+    /// a function of this (a table indexed by it, or interpolation between endpoints).
+    #[inline]
+    pub const fn level(self) -> i64 {
+        match self {
+            Self::Amateur => 0,
+            Self::SemiPro => 1,
+            Self::Professional => 2,
+            Self::WorldClass => 3,
+            Self::Legendary => 4,
+        }
+    }
+
+    /// Inverse of [`CpuDifficulty::level`]; out-of-range values clamp to the nearest level.
+    #[inline]
+    pub const fn from_level(level: i64) -> Self {
+        match level {
+            i64::MIN..=0 => Self::Amateur,
+            1 => Self::SemiPro,
+            2 => Self::Professional,
+            3 => Self::WorldClass,
+            _ => Self::Legendary,
+        }
+    }
+
+    /// Lower-case CLI / report label (`amateur`, `semi_pro`, `professional`, `world_class`, `legendary`).
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Amateur => "amateur",
+            Self::SemiPro => "semi_pro",
+            Self::Professional => "professional",
+            Self::WorldClass => "world_class",
+            Self::Legendary => "legendary",
+        }
+    }
+
+    /// Parses a label, accepting the new names (with or without `_`/`-`/spaces) and the old
+    /// `easy`/`normal`/`hard`.
+    pub fn parse(s: &str) -> Option<Self> {
+        let k: String = s.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_lowercase();
+        Some(match k.as_str() {
+            "amateur" | "easy" => Self::Amateur,
+            "semipro" => Self::SemiPro,
+            "professional" | "pro" | "normal" => Self::Professional,
+            "worldclass" | "hard" => Self::WorldClass,
+            "legendary" | "legend" => Self::Legendary,
+            _ => return None,
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -162,7 +227,9 @@ impl SideController {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuleSet {
-    /// Duration of one half in 60 Hz ticks (`7200` = 2 min half / 4 min match).
+    /// Duration of one half in 60 Hz ticks (`7200` = 2 min half / 4 min match). The match clock
+    /// always runs `2 * half_duration_ticks`; a single-period rule book (EA FC Rush) plays it as
+    /// one period with no half-time.
     pub half_duration_ticks: u32,
     /// Enabled by default for both 5v5 Rush (Attacking-Third Offside at `±1/3` pitch length) and 11v11 (halfway line).
     pub offsides_enabled: bool,
@@ -171,6 +238,14 @@ pub struct RuleSet {
     pub extra_time_enabled: bool,
     pub home_controller: SideController,
     pub away_controller: SideController,
+    /// Rule book (`docs/referee-and-laws.md`): `Auto` (default, also for RuleSet JSON written
+    /// before it existed) plays EA FC Rush rules in 5-a-side and the IFAB Laws 2026/27 in 11-a-side.
+    #[serde(default)]
+    pub profile: crate::referee::RulesProfileChoice,
+    /// The match referee's foul and card strictness and advantage tendency (default: Average,
+    /// Average, Normal).
+    #[serde(default)]
+    pub referee: crate::referee::RefereeProfile,
 }
 
 impl RuleSet {
@@ -181,7 +256,9 @@ impl RuleSet {
             fouls_enabled: true,
             extra_time_enabled: false,
             home_controller: SideController::Human,
-            away_controller: SideController::Cpu(CpuDifficulty::Normal),
+            away_controller: SideController::Cpu(CpuDifficulty::Professional),
+            profile: crate::referee::RulesProfileChoice::Auto,
+            referee: crate::referee::RefereeProfile::default(),
         }
     }
 
@@ -192,7 +269,9 @@ impl RuleSet {
             fouls_enabled: true,
             extra_time_enabled: false,
             home_controller: SideController::Human,
-            away_controller: SideController::Cpu(CpuDifficulty::Normal),
+            away_controller: SideController::Cpu(CpuDifficulty::Professional),
+            profile: crate::referee::RulesProfileChoice::Auto,
+            referee: crate::referee::RefereeProfile::default(),
         }
     }
 }

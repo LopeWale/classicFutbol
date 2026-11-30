@@ -4,10 +4,12 @@
 //!
 //! Subcommands:
 //! - `psfc-replay verify --snapshot <snapshot.json> --inputs <inputs.json> [--out <result.json>]`
-//! - `psfc-replay analyze [--format 5v5|11v11] [--seeds N] [--minutes M] ...` (CPU-vs-CPU match analytics, see `analytics.rs`)
+//! - `psfc-replay analyze [--format 5v5|11v11] [--seeds N] [--minutes M] [--preset baseline|levels|ladder|parity] ...` (CPU-vs-CPU match analytics, see `analytics.rs`; round-6 summaries in `summary.rs`)
+//! - `psfc-replay summarize --json <report.json> ... [--out-json <f>] [--md <f>]` (recompute the round-6 summaries of saved reports)
 //! - `psfc-replay simulate-demo [--format 5v5|11v11] [--seed <u64>] [--half-ticks <u32>] [--out-snapshot <f>] [--out-inputs <f>] [--out-result <f>]`
 
 mod analytics;
+mod summary;
 
 use psfc_sim::{
     CpuDifficulty, FixtureSnapshot, InputFrame, MatchEvent, MatchSimulation, PlayerMatchStats,
@@ -282,8 +284,8 @@ fn run_simulate_demo(args: &[String]) -> Result<(), String> {
         FixtureSnapshot::sample_five_a_side(seed)
     };
     snapshot.rules.half_duration_ticks = half_ticks;
-    snapshot.rules.home_controller = SideController::Cpu(CpuDifficulty::Hard);
-    snapshot.rules.away_controller = SideController::Cpu(CpuDifficulty::Normal);
+    snapshot.rules.home_controller = SideController::Cpu(CpuDifficulty::WorldClass);
+    snapshot.rules.away_controller = SideController::Cpu(CpuDifficulty::Professional);
 
     let started = Instant::now();
     let mut sim = MatchSimulation::new(&snapshot).map_err(|e| e.to_string())?;
@@ -362,8 +364,9 @@ fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.is_empty() {
         eprintln!(
-            "Usage:\n  psfc-replay verify --snapshot <snapshot.json> --inputs <inputs.json> [--out <result.json>]\n  psfc-replay simulate-demo [--format 5v5|11v11] [--seed <u64>] [--half-ticks <u32>]\n  {}",
-            analytics::USAGE
+            "Usage:\n  psfc-replay verify --snapshot <snapshot.json> --inputs <inputs.json> [--out <result.json>]\n  psfc-replay simulate-demo [--format 5v5|11v11] [--seed <u64>] [--half-ticks <u32>]\n  {}\n  {}",
+            analytics::USAGE,
+            analytics::SUMMARIZE_USAGE
         );
         process::exit(2);
     }
@@ -410,6 +413,7 @@ fn main() {
         }
         "simulate-demo" => run_simulate_demo(rest),
         "analyze" => analytics::run_analyze(rest),
+        "summarize" => analytics::run_summarize(rest),
         other => Err(format!("unknown subcommand '{other}'")),
     };
 

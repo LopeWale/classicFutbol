@@ -15,6 +15,11 @@ use crate::input::{
 };
 use crate::input::{charge_units_to_ticks, max_charge_ticks_for};
 use crate::math::{angle_diff_bam, atan2_bam, turn_toward_bam, Fp, Vec2, Vec3};
+use crate::referee::{
+    judge_contact, Attrs, Bearing, CardKind, FoulGrade, HeldCard, Offence, PreTick, RefereeCall,
+    RestartAward, RulesProfile, SinBin, TackleFacts, Tactical, ADVANTAGE_BOX_TICKS, HOLD_FROM_BEHIND,
+    HOLD_FROM_SIDE, HOLD_IMPACT_LINE,
+};
 use crate::rng::DeterministicRng;
 use crate::snapshot::{FixtureSnapshot, PlayerRole};
 use crate::state::{
@@ -72,6 +77,27 @@ fn resolve_kick_aim(inp: InputFrame, is_cpu: bool, dual_map: bool, fallback: Vec
     }
 }
 
+/// Active step-in reach (body centre to ball) of a defender holding Jockey/Contain, at a
+/// Standing Tackle of 90 (one value for every controller; the round-4 "manual" value).
+pub const STEP_IN_REACH_MM: i64 = 515;
+/// Passive claim: a ball an unshielding carrier dribbles into a defender's feet.
+pub const PASSIVE_CLAIM_REACH_MM: i64 = 285;
+/// Standing-tackle boot reach (boot point to ball) at a Standing Tackle of 90: the round-4 AI value,
+/// now every body's (the human-only 640 mm was FC 27 Competitive "Manual-First Defending").
+pub const STAND_TACKLE_BOOT_REACH_MM: i64 = 590;
+/// Interception reach of a body that is not the pass's team, at a defensive reading of 90: the
+/// round-4 AI value, now every body's (the human-only 630 mm was FC 27 Competitive).
+pub const INTERCEPT_REACH_MM: i64 = 465;
+
+/// Defensive reach of an action for a body with defending attribute `attr` (Standing Tackle for
+/// tackles, the mean of tackling and positioning for interceptions): `base x (0.82 + 0.002 attr)`,
+/// i.e. the full base at 90, 0.96 at 70, 0.90 at 40, 1.018 at 99. FIFA 22 lets attributes set "how
+/// far players can reach to intercept" and FC 26 gates stand-tackle animations by Standing Tackle
+/// (<71 basic, 71-84 most, 85+ all); the 10 % span is an [estimate].
+pub fn defensive_reach_mm(base_mm: i64, attr: u8) -> i64 {
+    base_mm * (820 + 2 * i64::from(attr.min(99))) / 1_000
+}
+
 #[derive(Debug, Clone)]
 pub struct SimError(pub String);
 
@@ -79,6 +105,16 @@ impl core::fmt::Display for SimError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(f, "{}", self.0)
     }
+}
+
+/// An offence the referee has called, before sanctions (`MatchSimulation::award_foul`).
+#[derive(Clone, Copy, Debug)]
+struct FoulCall {
+    offender: (TeamSide, usize),
+    victim: (TeamSide, usize),
+    offence: Offence,
+    grade: Option<FoulGrade>,
+    pos: Vec2,
 }
 
 #[derive(Clone, Debug)]
@@ -218,6 +254,7 @@ impl MatchSimulation {
                 gk_brain: [crate::state::GoalkeeperBrain::default(); 2],
                 ai_memory: Default::default(),
                 steer_memory: Default::default(),
+                referee: Default::default(),
                 pending_events: Vec::new(),
                 recorded_events: Vec::new(),
             },
@@ -275,19 +312,10 @@ impl MatchSimulation {
         }
     }
 
-    /// IFAB Law 12: when a referee advantage window ends at any stoppage (Throw-In, Corner, Goal Kick,
-    /// Free Kick, Goal, Half-Time, or Full-Time), issue any delayed Yellow Card before clearing state.
+    /// IFAB Law 12: at any stoppage (throw-in, corner, goal kick, free kick, half-time, full-time)
+    /// every card held for the next stoppage is shown before play restarts.
     fn flush_pending_advantage_card(&mut self) {
-        if let Some(adv) = self.state.pending_advantage.take() {
-            if adv.pending_yellow {
-                self.issue_yellow_card(
-                    adv.fouling_side,
-                    adv.fouler_idx,
-                    &adv.fouler_id,
-                    &adv.fouler_name,
-                );
-            }
-        }
+        self.flush_held_cards(None);
     }
 
     #[inline]
@@ -717,7 +745,7 @@ impl MatchSimulation {
                                 aim: live_aim,
                             };
                         } else if wait_ticks >= timeout_ticks {
-                            let is_5v5 = self.state.format.players_per_side <= 6;
+                            let is_5v5 = !RulesProfile::of(&self.state).direct_free_kicks();
                             let is_indirect_fk = self
                                 .state
                                 .restart_touch_state
@@ -937,6 +965,9 @@ impl MatchSimulation {
             }
         }
 
+        // Referee: the bodies' approach velocities before anyone moves this tick.
+        let referee_pre = PreTick::capture(&self.state);
+
         // 2. Step all players (movement, stamina, charging, tackles, GK dives)
         self.step_all_players(&inputs, &avoid_frame);
 
@@ -961,6 +992,9 @@ impl MatchSimulation {
         // 6. Player-player soft body separation so models never stack on identical coordinates
         self.resolve_player_separation(&avoid_frame);
 
+        // 6b. The referee judges this tick's contact (Law 12), the keeper's 8 s and Rush sin bins.
+        self.referee_pass(&referee_pre);
+
         // 7. Check goal scored or out-of-bounds (throw-in, corner, goal kick)
         if matches!(self.state.phase, MatchPhase::OpenPlay) {
             self.check_boundaries_and_goals();
@@ -978,118 +1012,55 @@ impl MatchSimulation {
             inputs[1].aim_vec().len() > Fp::from_milli(RSTICK_FLICK_THRESH_MM);
     }
 
+    /// Law 5 advantage window: called back to the original offence if the offending team wins
+    /// the ball (or, in the penalty area, if no shot comes), over once the non-offending team has
+    /// progressed or shot; any card waits for the next stoppage.
     fn step_pending_advantage(&mut self) {
         let Some(mut adv) = self.state.pending_advantage.take() else {
             return;
         };
+        let owner = self.state.ball.owner;
+        let owner_side = owner.map(|(s, _)| s);
+        // A sending-off offence played on: the offender plays the ball -> stop play, send him off,
+        // indirect free kick (Law 12).
+        if adv.pending_red && owner == Some((adv.fouling_side, adv.fouler_idx)) {
+            let spot = self.state.ball.pos.xy();
+            let victim = adv.victim_side;
+            self.state.pending_advantage = Some(adv);
+            self.flush_held_cards(None);
+            self.restart_for_offence(RestartAward::IndirectFreeKick, victim, 0, spot, false);
+            return;
+        }
+        let restart = RestartAward::from_code(adv.restart_code);
+        if owner_side == Some(adv.fouling_side) {
+            let (vs, vi, pos) = (adv.victim_side, adv.victim_idx as usize, adv.foul_pos);
+            self.state.pending_advantage = Some(adv);
+            self.flush_held_cards(None);
+            self.restart_for_offence(restart, vs, vi, pos, true);
+            return;
+        }
+        let in_box = restart == RestartAward::PenaltyKick;
         let victim_sign = adv.victim_side.attack_sign(self.state.second_half_swapped());
         let prog_gain = (self.state.ball.pos.x.to_milli() - adv.start_ball_x.to_milli()) * victim_sign;
-
-        if self.state.ball.owner.map(|(s, _)| s) == Some(adv.fouling_side) {
-            if adv.pending_yellow {
-                self.issue_yellow_card(adv.fouling_side, adv.fouler_idx, &adv.fouler_id, &adv.fouler_name);
-            }
-            self.emit_event(
-                MatchEventType::FreeKick,
-                adv.victim_side,
-                None,
-                None,
-                "No advantage — pulled back for free kick".to_string(),
-            );
-            self.setup_set_piece(RestartKind::FreeKick, adv.victim_side, adv.foul_pos);
+        let materialized = !in_box && owner_side == Some(adv.victim_side) && prog_gain >= 7_500;
+        if materialized {
+            self.hold_advantage_card(&adv);
             return;
         }
-
-        let materialized = self.state.ball.owner.map(|(s, _)| s) == Some(adv.victim_side)
-            && prog_gain >= 7_500;
-        if materialized || adv.ticks_left <= 1 {
-            if adv.pending_yellow {
-                self.issue_yellow_card(adv.fouling_side, adv.fouler_idx, &adv.fouler_id, &adv.fouler_name);
+        if adv.ticks_left <= 1 {
+            if in_box {
+                // No shot came: the penalty.
+                let (vs, vi, pos) = (adv.victim_side, adv.victim_idx as usize, adv.foul_pos);
+                self.state.pending_advantage = Some(adv);
+                self.flush_held_cards(None);
+                self.restart_for_offence(restart, vs, vi, pos, true);
+            } else {
+                self.hold_advantage_card(&adv);
             }
             return;
         }
-
         adv.ticks_left -= 1;
         self.state.pending_advantage = Some(adv);
-    }
-
-    fn issue_yellow_card(
-        &mut self,
-        fouling_side: TeamSide,
-        fouler_idx: usize,
-        fouler_id: &str,
-        fouler_name: &str,
-    ) {
-        let s_idx = fouling_side.index();
-        let on_pitch_slot = if !fouler_id.is_empty() {
-            self.state.players[s_idx]
-                .iter()
-                .position(|p| p.footballer_id == fouler_id)
-        } else {
-            (fouler_idx < self.state.players[s_idx].len()).then_some(fouler_idx)
-        };
-
-        if let Some(slot) = on_pitch_slot {
-            if self.state.players[s_idx][slot].sent_off {
-                return;
-            }
-            self.state.players[s_idx][slot].yellow_cards += 1;
-            self.state.player_stats[s_idx][slot].yellow_cards += 1;
-            self.emit_event(
-                MatchEventType::YellowCard,
-                fouling_side,
-                Some(fouler_id.to_string()),
-                None,
-                format!("Yellow card for {fouler_name}"),
-            );
-            if self.state.players[s_idx][slot].yellow_cards >= 2 {
-                self.state.players[s_idx][slot].sent_off = true;
-                self.state.players[s_idx][slot].pos =
-                    Vec2::from_milli(0, self.state.format.pitch_width_mm);
-                self.state.player_stats[s_idx][slot].red_cards += 1;
-                self.emit_event(
-                    MatchEventType::RedCard,
-                    fouling_side,
-                    Some(fouler_id.to_string()),
-                    None,
-                    format!("Second yellow — {fouler_name} sent off"),
-                );
-            }
-        } else if !fouler_id.is_empty() {
-            // Fouler was substituted off during the advantage window: book the outgoing footballer in `archived_player_stats`!
-            let mut already_dismissed = false;
-            let mut second_yellow = false;
-            if let Some(st) = self.state.player_stats_mut_by_id(fouling_side, fouler_id) {
-                if st.red_cards >= 1 {
-                    already_dismissed = true;
-                } else {
-                    st.yellow_cards += 1;
-                    if st.yellow_cards >= 2 {
-                        st.red_cards += 1;
-                        second_yellow = true;
-                    }
-                }
-            }
-            if already_dismissed {
-                return;
-            }
-            self.emit_event(
-                MatchEventType::YellowCard,
-                fouling_side,
-                Some(fouler_id.to_string()),
-                None,
-                format!("Yellow card for {fouler_name}"),
-            );
-            if second_yellow {
-                self.emit_event(
-                    MatchEventType::RedCard,
-                    fouling_side,
-                    Some(fouler_id.to_string()),
-                    None,
-                    format!("Second yellow — {fouler_name} sent off"),
-                );
-            }
-        }
     }
 
     /// Restart arrangement (kick-off) followed by the round-5 placement de-overlap.
@@ -1100,7 +1071,13 @@ impl MatchSimulation {
 
     /// Set-piece arrangement followed by the round-5 placement de-overlap.
     fn setup_set_piece(&mut self, kind: RestartKind, team: TeamSide, spot: Vec2) {
-        self.setup_set_piece_raw(kind, team, spot);
+        self.setup_set_piece_with_taker(kind, team, spot, None);
+    }
+
+    /// [`Self::setup_set_piece`] with a named taker (Rush: the fouled player takes the free
+    /// kick or penalty).
+    fn setup_set_piece_with_taker(&mut self, kind: RestartKind, team: TeamSide, spot: Vec2, taker: Option<usize>) {
+        self.setup_set_piece_raw(kind, team, spot, taker);
         self.deoverlap_restart_placement();
     }
 
@@ -1212,7 +1189,10 @@ impl MatchSimulation {
         let circle_clear_r = self.state.format.center_circle_radius() + Fp::from_milli(350);
 
         self.state.restart_touch_state = None;
-        self.state.pending_advantage = None;
+        // Any held card was shown when the goal / half-time stopped play (`flush_held_cards`).
+        self.flush_held_cards(None);
+        self.state.referee.episodes.clear();
+        self.state.referee.gk_control_ticks = 0;
         self.state.cpu_target_charge = [0, 0];
         self.state.input_buffer = [None, None];
         self.state.ball = BallState {
@@ -1308,26 +1288,40 @@ impl MatchSimulation {
         };
     }
 
-    fn setup_set_piece_raw(&mut self, kind: RestartKind, team: TeamSide, spot: Vec2) {
+    fn setup_set_piece_raw(&mut self, kind: RestartKind, team: TeamSide, spot: Vec2, named_taker: Option<usize>) {
         let half_len = self.state.format.half_length();
         let half_wid = self.state.format.half_width();
         let attack_sign = team.attack_sign(self.state.second_half_swapped());
         let is_5v5 = self.state.format.players_per_side <= 6;
+        let profile = RulesProfile::of(&self.state);
         self.state.manual_switch_lock = [0, 0];
         self.state.restart_touch_state = None;
         self.flush_pending_advantage_card();
+        // Everyone is walked to his mark: no contact episode survives the stoppage.
+        self.state.referee.episodes.clear();
+        self.state.referee.gk_control_ticks = 0;
         self.state.cpu_target_charge = [0, 0];
         self.state.input_buffer = [None, None];
 
         // Pick taker
         let count = self.state.players[team.index()].len();
+        let named = named_taker.filter(|&i| {
+            matches!(kind, RestartKind::FreeKick | RestartKind::PenaltyKick)
+                && i > 0
+                && i < count
+                && !self.state.players[team.index()][i].sent_off
+        });
+        // Rush: "the player closest to the ball when it goes out of play will take throw-ins and
+        // corner kicks" (EA FC 25 Rush deep dive).
+        let rush_corner = kind == RestartKind::CornerKick && profile == RulesProfile::Rush;
         let taker_idx = match kind {
+            _ if named.is_some() => named.unwrap_or(1),
             RestartKind::GoalKick => 0,
             RestartKind::PenaltyKick => (1..count)
                 .rev()
                 .find(|&i| !self.state.players[team.index()][i].sent_off)
                 .unwrap_or(0),
-            RestartKind::CornerKick => {
+            RestartKind::CornerKick if !rush_corner => {
                 let mut best = 1.min(count.saturating_sub(1));
                 let mut best_pass = -1_i32;
                 for (idx, p) in self.state.players[team.index()].iter().enumerate().skip(1) {
@@ -1360,8 +1354,8 @@ impl MatchSimulation {
             }
         };
 
-        // EA SPORTS FC 25 *5v5 Rush*: all Free Kicks in 5v5 are Indirect (`kind: None` until delivered)!
-        if kind == RestartKind::FreeKick && is_5v5 {
+        // EA SPORTS FC 25 *5v5 Rush*: all Free Kicks are Indirect (`kind: None` until delivered)!
+        if kind == RestartKind::FreeKick && !profile.direct_free_kicks() {
             self.state.restart_touch_state = Some(RestartTouchState {
                 kind: None,
                 taker_side: team,
@@ -2112,7 +2106,7 @@ impl MatchSimulation {
         finesse: bool,
         aim: Vec2,
     ) {
-        let is_5v5 = self.state.format.players_per_side <= 6;
+        let rush_fk = !RulesProfile::of(&self.state).direct_free_kicks();
         let was_indirect = self
             .state
             .restart_touch_state
@@ -2177,7 +2171,7 @@ impl MatchSimulation {
             }
             _ => {
                 // EA SPORTS FC 25 *5v5 Rush*: all 5v5 Free Kicks are Indirect (shooting on a 5v5 FK converts to a pass)!
-                let eff_btn = if kind == RestartKind::FreeKick && is_5v5 && (chosen_btn & BTN_SHOOT) != 0 {
+                let eff_btn = if kind == RestartKind::FreeKick && rush_fk && (chosen_btn & BTN_SHOOT) != 0 {
                     BTN_PASS
                 } else {
                     chosen_btn
@@ -2193,7 +2187,7 @@ impl MatchSimulation {
             taker_idx,
             indirect: was_indirect
                 || kind == RestartKind::ThrowIn
-                || (kind == RestartKind::FreeKick && is_5v5),
+                || (kind == RestartKind::FreeKick && rush_fk),
         });
     }
 
@@ -4269,22 +4263,23 @@ impl MatchSimulation {
                         p.stamina_permille = (p.stamina_permille + 1).min(1_000);
                     }
 
-                    // EA FC 26 *Competitive* Preset: user-controlled active players suffer ZERO Sprint Speed / Acceleration
-                    // penalty from stamina!
-                    // Steering authority: a human holding protect (carrier) or jockey with an
-                    // opponent's body in contact (start-of-tick frame, within the 0.82 m contact
-                    // distance) gets the shield brake and, with the ball, the facing lock.
-                    let human_shield_contact = is_controlled
-                        && !side_is_cpu
-                        && !is_gk
+                    // One body (docs/body-contact-and-jostling.md): a body protecting the ball
+                    // (carrier on protect) or jockeying with an opponent's body in contact
+                    // (start-of-tick frame, within the 0.82 m contact distance) gets the FIFA 14
+                    // shield brake and, with the ball, the FIFA 13 facing lock, whoever presses
+                    // the button (the user's pad or the CPU's virtual user) or decides to jockey.
+                    let shield_contact = !is_gk
                         && ((has_ball && pace_control) || (jockey && !has_ball))
                         && crate::avoidance::opponent_in_contact(avoid_frame, avoid_frame.id(s_idx, idx));
+                    // Top speed: `5.45 + 0.026 * pace` m/s (x 1.22 / 1.205 at full sprint, 7.9-9.8
+                    // m/s; real professionals peak at 8.4-9.7 m/s, Haugen et al. 2013). Fatigue
+                    // costs every body the same `0.76 + 0.24 * stamina` (EA FIFA 12: Stamina sets
+                    // "fatigue during a game", no exception for the controlled player): about 2.6 %
+                    // at an 11v11 10-minute stamina of 0.89 (Mohr et al. 2010: -2.6 % repeated
+                    // sprint after a match), 10 % at the 5v5 floor of 0.58 (-10 % after a peak
+                    // period, Vigh-Larsen 2025; -11 % in extra time, Mohr 2022).
                     let pace_mm_s = 5_450 + (p.attributes.pace as i64) * 26;
-                    let stamina_scale = if is_controlled && !side_is_cpu {
-                        Fp::ONE
-                    } else {
-                        Fp::from_milli(760 + (p.stamina_permille as i64) * 240 / 1_000)
-                    };
+                    let stamina_scale = Fp::from_milli(760 + (p.stamina_permille as i64) * 240 / 1_000);
                     let mut top_speed = Fp::from_milli(pace_mm_s).mul(stamina_scale);
                     let max_sprint_bonus = if is_5v5 { 205_i64 } else { 220_i64 };
                     if jockey && !has_ball {
@@ -4292,9 +4287,9 @@ impl MatchSimulation {
                         let def_aware_base =
                             755 + (p.attributes.tackling as i64 + p.attributes.positioning as i64) / 4;
                         let rj_mult = def_aware_base + (190 * eff_sprint_throttle) / 1_000;
-                        // Steering authority (FIFA 14 shield brake): a human jockeying in body
-                        // contact with an opponent is braked to SHIELD_CONTACT_BRAKE_MILLI.
-                        let rj_mult = if human_shield_contact {
+                        // FIFA 14 shield brake: any body jockeying in body contact with an
+                        // opponent is braked to SHIELD_CONTACT_BRAKE_MILLI.
+                        let rj_mult = if shield_contact {
                             rj_mult.min(crate::avoidance::SHIELD_CONTACT_BRAKE_MILLI)
                         } else {
                             rj_mult.min(1_010)
@@ -4303,7 +4298,7 @@ impl MatchSimulation {
                     } else if pace_control && has_ball {
                         let pc_mult = 740 + (120 * eff_sprint_throttle) / 1_000;
                         // FIFA 14: holding protect in contact is a brake, not a stop.
-                        let pc_mult = if human_shield_contact {
+                        let pc_mult = if shield_contact {
                             pc_mult.min(crate::avoidance::SHIELD_CONTACT_BRAKE_MILLI)
                         } else {
                             pc_mult
@@ -4323,7 +4318,7 @@ impl MatchSimulation {
                             top_speed = top_speed.mul(Fp::from_milli(840));
                         }
                     }
-                    // Human contact stumble: slowed, still steering.
+                    // Contact stumble (every body): slowed, still steering.
                     if p.contact_stumble_ticks > 0 && p.contact_stumble_speed_milli > 0 {
                         top_speed = top_speed.mul(Fp::from_milli(p.contact_stumble_speed_milli as i64));
                     }
@@ -4385,7 +4380,12 @@ impl MatchSimulation {
                         PlayerActionState::Stumbled { .. } => p.vel.scale(Fp::from_milli(820)),
                         _ => move_dir.scale(top_speed),
                     };
-                    let human_driven = is_controlled && !side_is_cpu;
+                    // INTENT layer (not physics): where the desired velocity comes from. The user's
+                    // stick is the controlled player's intent (bounded avoidance assist, no AI
+                    // filter, input latency unchanged); every other body's intent is the AI's
+                    // (full avoidance selection and the AI command filter). Everything below the
+                    // intent (locomotion, fatigue, contact, reach) is one body for all 22.
+                    let stick_driven = is_controlled && !side_is_cpu;
                     let dbg_desired = desired_vel;
                     // Predictive local avoidance on the DESIRED velocity, before any motion limit:
                     // AI outfielders get the full sampled reciprocal selection, human-controlled
@@ -4395,7 +4395,7 @@ impl MatchSimulation {
                         && matches!(p.action, PlayerActionState::Normal | PlayerActionState::Cooldown { .. })
                     {
                         let a_id = avoid_frame.id(s_idx, idx);
-                        if human_driven {
+                        if stick_driven {
                             crate::avoidance::human_adjust(avoid_frame, a_id, desired_vel, top_speed)
                         } else {
                             crate::avoidance::select_velocity_mem(
@@ -4421,7 +4421,7 @@ impl MatchSimulation {
                     let receiver_close = my_pass_target.is_some()
                         && p.pos.dist(ball_xy_now) < Fp::from_milli(crate::ai::RECEIVER_UNFILTERED_MM);
                     let desired_vel = if !is_gk
-                        && !human_driven
+                        && !stick_driven
                         && !receiver_close
                         && matches!(p.action, PlayerActionState::Normal)
                     {
@@ -4450,65 +4450,70 @@ impl MatchSimulation {
                     };
                     let vel_before = p.vel;
 
-                    let base_accel = if is_5v5 {
-                        17_800 + (p.attributes.acceleration as i64) * 105
-                    } else {
-                        14_400 + (p.attributes.acceleration as i64) * 95
-                    };
-                    let cur_speed = p.vel.len();
-                    let dv = desired_vel - p.vel;
-                    let cutting_or_braking = cur_speed > Fp::from_milli(900) && dv.dot(p.vel) < Fp::ZERO;
-                    let explosive_start = moving && !cutting_or_braking && cur_speed < Fp::from_milli(3_200);
-                    let mut accel_rate_mm_s2 = if cutting_or_braking {
-                        (base_accel * 124) / 100
-                    } else if explosive_start {
-                        (base_accel * 125) / 100
-                    } else {
-                        base_accel
-                    };
-                    if !cutting_or_braking
-                        && cur_speed > Fp::from_milli(1_400)
-                        && moving
-                        && !((jockey || contain_held) && !has_ball)
-                        && heading_vec.dot(move_dir.normalize_or_zero()) < Fp::from_milli(200)
-                    {
-                        accel_rate_mm_s2 = (accel_rate_mm_s2 * 82) / 100;
-                    }
-                    let max_dv = Fp::from_milli(accel_rate_mm_s2).mul(dt);
-                    // AI/CPU-driven outfielders off the ball use the realistic acceleration model
-                    // (separate accelerate / brake / lateral caps); human-driven players, ball
-                    // carriers and the intended receiver of a pass keep the original response.
-                    let realistic_accel = !is_gk
-                        && !human_driven
-                        && !has_ball
-                        && my_pass_target.is_none()
-                        && matches!(p.action, PlayerActionState::Normal);
-                    p.vel = if realistic_accel {
-                        crate::avoidance::motion_step(
+                    // One locomotion model for every outfield body in free movement, whoever
+                    // controls it (avoidance::locomotion_step, docs/body-contact-and-jostling.md
+                    // "One body"); the keeper and scripted states (lunges, slides, dives, skill
+                    // bursts, falls) keep the plain capped response toward their scripted velocity.
+                    let free_move = !is_gk
+                        && matches!(
+                            p.action,
+                            PlayerActionState::Normal
+                                | PlayerActionState::Cooldown { .. }
+                                | PlayerActionState::Charging { .. }
+                        );
+                    p.vel = if free_move {
+                        let away_from_facing = !((jockey || contain_held) && !has_ball)
+                            && heading_vec.dot(move_dir.normalize_or_zero()) < Fp::from_milli(200);
+                        crate::avoidance::locomotion_step(
                             vel_before,
                             desired_vel,
                             &p.attributes,
-                            (jockey || contain_held) && !has_ball,
+                            is_5v5,
+                            moving,
+                            away_from_facing,
                         )
-                    } else if dv.len() <= max_dv {
-                        desired_vel
                     } else {
-                        p.vel + dv.normalize_or_zero().scale(max_dv)
+                        let base_accel = crate::avoidance::loco_base_mm_s2(p.attributes.acceleration, is_5v5);
+                        let dv = desired_vel - p.vel;
+                        let cutting_or_braking = p.vel.len() > Fp::from_milli(900) && dv.dot(p.vel) < Fp::ZERO;
+                        let mut accel_rate_mm_s2 = if cutting_or_braking {
+                            (base_accel * 124) / 100
+                        } else if moving && p.vel.len() < Fp::from_milli(3_200) {
+                            (base_accel * 125) / 100
+                        } else {
+                            base_accel
+                        };
+                        if !cutting_or_braking
+                            && p.vel.len() > Fp::from_milli(1_400)
+                            && moving
+                            && !((jockey || contain_held) && !has_ball)
+                            && heading_vec.dot(move_dir.normalize_or_zero()) < Fp::from_milli(200)
+                        {
+                            accel_rate_mm_s2 = (accel_rate_mm_s2 * 82) / 100;
+                        }
+                        let max_dv = Fp::from_milli(accel_rate_mm_s2).mul(dt);
+                        if dv.len() <= max_dv {
+                            desired_vel
+                        } else {
+                            p.vel + dv.normalize_or_zero().scale(max_dv)
+                        }
                     };
-                    // Agility turn-rate limit at speed (lateral-acceleration cap): direction changes
-                    // blend over several ticks; braking and the first tick from rest are unaffected.
-                    if !is_gk && !realistic_accel && matches!(p.action, PlayerActionState::Normal) {
-                        p.vel = crate::ai::limit_turn_rate(vel_before, p.vel, &p.attributes, human_driven);
+                    // Turn limit at speed (lateral grip): direction changes blend over several
+                    // ticks; braking, walking, jogging and the first tick from rest are unaffected.
+                    if !is_gk && matches!(p.action, PlayerActionState::Normal) {
+                        p.vel = crate::ai::limit_turn_rate(vel_before, p.vel, &p.attributes);
                     }
                     p.steer_debug.pre_contact = p.vel;
-                    if human_driven {
-                        p.contact_cmd = crate::state::ContactCmd {
-                            tick: current_tick,
-                            vel: p.vel,
-                        };
-                    }
+                    // The body's own command this tick, the reference the steering-authority
+                    // projection bounds contact against (every body: stick or AI intent).
+                    p.contact_cmd = crate::state::ContactCmd {
+                        tick: current_tick,
+                        vel: p.vel,
+                    };
                     // Non-penetration contact constraint (bodies already touching cannot be driven
-                    // into; tangential sliding stays free). Scripted lunges, slides and dives skip it.
+                    // into; tangential sliding stays free) and the steering-authority projection
+                    // (contact may slow the body, never turn or reverse it). Scripted lunges,
+                    // slides and dives skip it.
                     if matches!(
                         p.action,
                         PlayerActionState::Normal
@@ -4517,10 +4522,7 @@ impl MatchSimulation {
                     ) {
                         let cmd = p.vel;
                         p.vel = crate::avoidance::contact_constrain(avoid_frame, avoid_frame.id(s_idx, idx), p.vel);
-                        if human_driven {
-                            // Steering authority: contact may slow the human, never turn him.
-                            p.vel = crate::avoidance::human_contact_project(cmd, p.vel, p.contact_stumble_ticks > 0);
-                        }
+                        p.vel = crate::avoidance::contact_project(cmd, p.vel);
                     }
                     // Grounded get-up: the body lies still (no braking slide, no steering).
                     if matches!(p.action, PlayerActionState::GettingUp { .. }) {
@@ -4531,14 +4533,8 @@ impl MatchSimulation {
                     p.pos.x = p.pos.x.clamp(-half_len, half_len);
                     p.pos.y = p.pos.y.clamp(-half_wid, half_wid);
 
-                    // Keep GK inside own half
-                    if is_gk {
-                        if side_attack_sign > 0 {
-                            p.pos.x = p.pos.x.min(-Fp::from_milli(2_000));
-                        } else {
-                            p.pos.x = p.pos.x.max(Fp::from_milli(2_000));
-                        }
-                    }
+                    // No own-half clamp on the keeper: neither the Laws nor EA's Rush rules confine
+                    // him (`docs/referee-and-laws.md`); his AI keeps him near his goal.
                     if is_gk && p.action.is_dive_lifecycle() {
                         // eFootball v6 fix: a keeper carrying the ball has his slide truncated
                         // before the goal line (never carried over it).
@@ -4567,7 +4563,7 @@ impl MatchSimulation {
 
                     let shield_away_bam = if has_ball
                         && pace_control
-                        && (move_dir.len() <= Fp::from_milli(420) || human_shield_contact)
+                        && (move_dir.len() <= Fp::from_milli(420) || shield_contact)
                     {
                         nearest_opp_to_carrier.and_then(|opp_p| {
                             let away = p.pos - opp_p;
@@ -4608,9 +4604,9 @@ impl MatchSimulation {
                     let sprint_min_bam: i64 = if is_5v5 { 2_850 } else { 2_100 };
                     let dyn_turn = (pivot_bam - (spd_mm * (pivot_bam - sprint_min_bam)) / 8_500)
                         .clamp(sprint_min_bam, pivot_bam) as u16;
-                    p.facing_bam = if realistic_accel {
-                        // Body-facing turn-rate limit with an idle deadband (no twitching in place).
-                        crate::ai::limit_facing_turn(p.facing_bam, face_target, p.vel, &p.attributes)
+                    p.facing_bam = if free_move {
+                        // One facing model for every outfield body (idle deadband, no twitching).
+                        crate::ai::limit_facing_turn(p.facing_bam, face_target, p.vel)
                     } else {
                         turn_toward_bam(p.facing_bam, face_target, dyn_turn)
                     };
@@ -4655,8 +4651,16 @@ impl MatchSimulation {
                 if let Some((victim_idx, from_dead_behind)) = push_pull_victim {
                     self.state.push_pull_slow_ticks[opp_s_idx] =
                         self.state.push_pull_slow_ticks[opp_s_idx].max(11);
-                    if from_dead_behind && self.state.rules.fouls_enabled && self.state.rng.chance_percent(14) {
-                        self.handle_foul(side, idx, side.opponent(), victim_idx, false, true);
+                    // The referee judges the hold (Law 12 "holds an opponent").
+                    if self.state.rules.fouls_enabled && self.judge_holding(side, idx, victim_idx, from_dead_behind) {
+                        let pos = self.state.players[opp_s_idx][victim_idx].pos;
+                        self.award_foul(FoulCall {
+                            offender: (side, idx),
+                            victim: (side.opponent(), victim_idx),
+                            offence: Offence::Holding,
+                            grade: None,
+                            pos,
+                        });
                         return;
                     }
                 }
@@ -4825,7 +4829,8 @@ impl MatchSimulation {
             self.state.ball.shot_launched_tick = self.state.tick;
             self.state.ball.shot_origin = kicker_pos;
             self.state.player_stats[s_idx][kicker_idx].shots += 1;
-            // Getting an unblocked shot away materializes any pending referee advantage for `side`!
+            // Getting a shot away is the advantage ensuing (also inside the penalty area): play on,
+            // and any card waits for the next stoppage (Law 12).
             if self
                 .state
                 .pending_advantage
@@ -4833,9 +4838,7 @@ impl MatchSimulation {
                 .is_some_and(|adv| adv.victim_side == side)
             {
                 if let Some(adv) = self.state.pending_advantage.take() {
-                    if adv.pending_yellow {
-                        self.issue_yellow_card(adv.fouling_side, adv.fouler_idx, &adv.fouler_id, &adv.fouler_name);
-                    }
+                    self.hold_advantage_card(&adv);
                 }
             }
 
@@ -4948,7 +4951,15 @@ impl MatchSimulation {
                     11
                 };
             let err_mult = Fp::ONE + turn_penalty + sprint_penalty + wide_angle_penalty + overcharge_err;
-            let max_err_mm = Fp::from_milli(base_err_mm).mul(err_mult).to_milli().max(30);
+            // CPU difficulty scales the CPU's own finishing error (1000 for a human kick).
+            let max_err_mm = (Fp::from_milli(base_err_mm).mul(err_mult).to_milli()
+                * crate::ai::cpu_shot_error_pm(
+                    &self.state,
+                    side,
+                    kicker_pos.dist(Vec2::new(opp_goal_x, Fp::ZERO)).to_milli(),
+                )
+                / 1_000)
+                .max(30);
             let err_y = self.state.rng.range_milli(-max_err_mm, max_err_mm);
 
             let (dir_xy, target_y) = match shot_assist {
@@ -5085,6 +5096,18 @@ impl MatchSimulation {
                 }
             };
 
+            // CPU difficulty: the CPU's share of mis-hit shots climbs about 2.6 m over the normal
+            // flight by the goal line (a pad user's over-the-bar misses come from his power bar).
+            let sky_pm = crate::ai::cpu_shot_sky_pm(&self.state, side) * err_mult.to_milli() / 1_000;
+            let vz = if sky_pm > 0
+                && !is_chip_shot
+                && !is_aerial_finish
+                && i64::from(self.state.rng.range_i32(0, 999)) < sky_pm
+            {
+                vz + Fp::from_milli(2_600).div(dx_goal.div(speed.max(Fp::from_int(8))).max(Fp::from_milli(150)))
+            } else {
+                vz
+            };
             let flight_t = dx_goal.div(speed.max(Fp::from_int(8)));
             let est_goal_z = launch_z
                 + vz.mul(flight_t)
@@ -5418,7 +5441,10 @@ impl MatchSimulation {
         } else {
             ((102_i64 - kicker_attrs.passing as i64).max(3)) * if is_driven { 5 } else { 3 }
         };
-        let eff_pass_err = Fp::from_milli(base_pass_err).mul(blind_turn_mult).to_milli();
+        // CPU difficulty scales the CPU's own pass error (1000 for a human kick).
+        let eff_pass_err = Fp::from_milli(base_pass_err).mul(blind_turn_mult).to_milli()
+            * crate::ai::cpu_pass_error_pm(&self.state, side)
+            / 1_000;
         let lateral_err = self.state.rng.range_milli(-eff_pass_err, eff_pass_err);
         let dir = (delta + Vec2::new(-delta.y, delta.x).normalize_or_zero().scale(lateral_err))
             .normalize_or_zero();
@@ -5427,6 +5453,14 @@ impl MatchSimulation {
             dist
         } else {
             pref_dist
+        };
+        // CPU difficulty: the CPU's pass pace error (a human's comes from his own power bar).
+        let pace_pm = crate::ai::cpu_pass_pace_error_pm(&self.state, side);
+        let solver_dist = if pace_pm > 0 {
+            let e = i64::from(self.state.rng.range_i32(-(pace_pm as i32), pace_pm as i32));
+            solver_dist.mul(Fp::from_milli(1_000 + e))
+        } else {
+            solver_dist
         };
         let launch_z = self.state.ball.pos.z.max(Fp::ZERO);
         let mut pass_spin_side = lane_avoid_spin;
@@ -5601,10 +5635,6 @@ impl MatchSimulation {
         let c_s_idx = carrier_side.index();
         let def_side = carrier_side.opponent();
         let d_s_idx = def_side.index();
-        let def_is_cpu = match def_side {
-            TeamSide::Home => self.state.rules.home_controller.is_cpu(),
-            TeamSide::Away => self.state.rules.away_controller.is_cpu(),
-        };
         let def_ctrl_idx = self.state.controlled_idx[d_s_idx];
         let half_len = self.state.format.half_length();
         let half_wid = self.state.format.half_width();
@@ -5624,18 +5654,23 @@ impl MatchSimulation {
 
         let def_count = self.state.players[d_s_idx].len();
 
-        // Layer 1 (EA FC 27 Manual-First Defending):
-        // - Human-controlled defender actively holding Jockey/Contain gets responsive manual step-in (`515mm`).
-        // - AI-controlled teammates NEVER auto-initiate standing tackles against dribblers; they only claim the ball
-        //   when `possession_grace_ticks == 0` and an unshielding carrier dribbles straight into their chest/feet (`<= 285mm`).
-        let human_jockey_held =
-            !def_is_cpu && (self.state.prev_buttons[d_s_idx] & (BTN_JOCKEY | BTN_CONTAIN)) != 0;
+        // Layer 1, step-in. Reach belongs to the body and the action, never to the controller
+        // (FIFA 10-12 has no user reach bonus; FC 27's manual-vs-AI reach split applies only to
+        // its Competitive mode): docs/body-contact-and-jostling.md, "One body".
+        // - Active step-in: the side's controlled player holding Jockey/Contain (the user's pad or
+        //   the CPU's virtual user, which presses the same buttons) reaches
+        //   `STEP_IN_REACH_MM` scaled by Standing Tackle ([`defensive_reach_mm`]).
+        // - Passive claim: every other body only claims a ball an unshielding carrier dribbles
+        //   into its feet (`PASSIVE_CLAIM_REACH_MM`) once `possession_grace_ticks == 0`. AI
+        //   teammates never start a step-in tackle themselves: that is an AI decision (FIFA 12
+        //   Teammate Contain tackles "only when the opportunity is right"), not reach.
+        let side_jockey_held = (self.state.prev_buttons[d_s_idx] & (BTN_JOCKEY | BTN_CONTAIN)) != 0;
         for d_idx in 0..def_count {
-            let is_manual_jockey = d_idx == def_ctrl_idx && human_jockey_held;
-            if grace_active && !is_manual_jockey {
+            let is_active_step_in = d_idx == def_ctrl_idx && side_jockey_held;
+            if grace_active && !is_active_step_in {
                 continue;
             }
-            if !is_manual_jockey && carrier_shielding {
+            if !is_active_step_in && carrier_shielding {
                 continue;
             }
             let def_p = &self.state.players[d_s_idx][d_idx];
@@ -5646,7 +5681,11 @@ impl MatchSimulation {
                 continue;
             }
             let dist_ball = def_p.pos.dist(ball_xy);
-            let intercept_r = Fp::from_milli(if is_manual_jockey { 515 } else { 285 });
+            let intercept_r = Fp::from_milli(if is_active_step_in {
+                defensive_reach_mm(STEP_IN_REACH_MM, def_p.attributes.tackling)
+            } else {
+                PASSIVE_CLAIM_REACH_MM
+            });
             if dist_ball > intercept_r {
                 continue;
             }
@@ -5738,8 +5777,11 @@ impl MatchSimulation {
             let def_vel = self.state.players[d_s_idx][d_idx].vel;
             let def_facing = self.state.players[d_s_idx][d_idx].facing_bam;
             let def_fwd = Vec2::from_bam(def_facing, Fp::ONE);
-            let is_manual_def = !def_is_cpu && d_idx == def_ctrl_idx;
-            let stand_boot_r = Fp::from_milli(if is_manual_def { 640 } else { 590 });
+            // One standing-tackle boot reach for every body, scaled by Standing Tackle.
+            let stand_boot_r = Fp::from_milli(defensive_reach_mm(
+                STAND_TACKLE_BOOT_REACH_MM,
+                self.state.players[d_s_idx][d_idx].attributes.tackling,
+            ));
 
             let (is_slide, contact_dist_ball, hit_man_before_ball, clipped_man) = match def_action {
                 PlayerActionState::Tackling { ticks_left } if ticks_left >= 4 => {
@@ -5822,25 +5864,28 @@ impl MatchSimulation {
             let def_to_carrier = (carrier_pos - def_pos).normalize_or_zero();
             let from_behind = def_to_carrier.dot(carrier_forward) > Fp::from_milli(480);
 
-            let foul_chance = if hit_man_before_ball {
-                if is_slide {
-                    if from_behind {
-                        82_u32.saturating_sub(tackle_skill / 5)
-                    } else {
-                        62_u32.saturating_sub(tackle_skill / 5)
-                    }
-                } else if from_behind {
-                    44_u32.saturating_sub(tackle_skill / 5)
-                } else {
-                    18_u32.saturating_sub(tackle_skill / 6)
+            // The referee judges the tackle contact (Law 12: careless / reckless / excessive force).
+            // A follow-through on the man after the ball counts only if the tackle reached the ball.
+            let judged_contact = hit_man_before_ball || (clipped_man && contact_dist_ball <= stand_boot_r);
+            if judged_contact {
+                if let Some(grade) = self.judge_tackle_contact(
+                    def_side,
+                    d_idx,
+                    carrier_side,
+                    carrier_idx,
+                    is_slide,
+                    hit_man_before_ball,
+                    clipped_man,
+                ) {
+                    self.award_foul(FoulCall {
+                        offender: (def_side, d_idx),
+                        victim: (carrier_side, carrier_idx),
+                        offence: if is_slide { Offence::SlideTackle } else { Offence::Tackle },
+                        grade: Some(grade),
+                        pos: carrier_pos,
+                    });
+                    return;
                 }
-            } else {
-                0
-            };
-
-            if self.state.rules.fouls_enabled && self.state.rng.chance_percent(foul_chance) {
-                self.handle_foul(def_side, d_idx, carrier_side, carrier_idx, is_slide, from_behind);
-                return;
             }
 
             if !is_slide && hit_man_before_ball && (carrier_shielding || from_behind) {
@@ -6054,6 +6099,13 @@ impl MatchSimulation {
         }
     }
 
+    // =================================================================================
+    // Referee (Law 5, Law 12; `referee.rs`, `docs/referee-and-laws.md`)
+    // =================================================================================
+
+    /// Test helper kept from the old two-roll referee: a careless (or, for a slide from behind,
+    /// reckless) tackle by `fouler_idx` on `victim_idx`.
+    #[cfg(test)]
     fn handle_foul(
         &mut self,
         fouling_side: TeamSide,
@@ -6063,144 +6115,811 @@ impl MatchSimulation {
         is_slide: bool,
         from_behind: bool,
     ) {
-        // Codex PR #20 Fix: flush any delayed booking from an active Advantage before starting a new foul stoppage!
-        self.flush_pending_advantage_card();
-        let foul_pos = self.state.players[victim_side.index()][victim_idx].pos;
-        let fouler_id = self.state.players[fouling_side.index()][fouler_idx]
-            .footballer_id
-            .clone();
-        let fouler_name = self.state.players[fouling_side.index()][fouler_idx]
-            .name
-            .clone();
+        let pos = self.state.players[victim_side.index()][victim_idx].pos;
+        self.award_foul(FoulCall {
+            offender: (fouling_side, fouler_idx),
+            victim: (victim_side, victim_idx),
+            offence: if is_slide { Offence::SlideTackle } else { Offence::Tackle },
+            grade: Some(if is_slide && from_behind { FoulGrade::Reckless } else { FoulGrade::Careless }),
+            pos,
+        });
+    }
 
-        self.state.player_stats[fouling_side.index()][fouler_idx].fouls_committed += 1;
-        self.emit_event(
-            MatchEventType::Foul,
-            fouling_side,
-            Some(fouler_id.clone()),
-            None,
-            format!("Foul by {fouler_name}"),
-        );
+    /// Applies a referee call as if the referee had judged it this tick: the same sanctions,
+    /// restart, DOGSO / SPA test and advantage as a call from contact (scripted scenarios and
+    /// tests; the match itself only calls fouls through the referee pass and the tackle resolver).
+    #[doc(hidden)]
+    pub fn referee_whistle(
+        &mut self,
+        offender: (TeamSide, usize),
+        victim: (TeamSide, usize),
+        offence: Offence,
+        grade: Option<FoulGrade>,
+        pos: Vec2,
+    ) {
+        self.award_foul(FoulCall { offender, victim, offence, grade, pos });
+    }
 
-        let victim_attack_sign = victim_side.attack_sign(self.state.second_half_swapped());
+    /// `pos` lies inside the penalty area `side` defends.
+    fn in_own_penalty_area(&self, side: TeamSide, pos: Vec2) -> bool {
         let half_len = self.state.format.half_length();
-        let opp_goal_x = Fp::from_milli(victim_attack_sign * half_len.to_milli());
-        let in_box = (foul_pos.x - opp_goal_x).abs() <= self.state.format.penalty_box_depth()
-            && foul_pos.y.abs() <= self.state.format.penalty_box_half_width();
+        let goal_x = Fp::from_milli(-side.attack_sign(self.state.second_half_swapped()) * half_len.to_milli());
+        (pos.x - goal_x).abs() <= self.state.format.penalty_box_depth()
+            && pos.y.abs() <= self.state.format.penalty_box_half_width()
+    }
 
-        // IFAB Law 12 DOGSO Check: last outfield defender brings down breakaway attacker in central goal corridor!
-        let foul_prog = foul_pos.x.to_milli() * victim_attack_sign;
-        let is_dogso = fouler_idx != 0
-            && !in_box
-            && (is_slide || from_behind)
-            && foul_prog > (half_len.to_milli() * 38) / 100
-            && foul_pos.y.abs() <= self.state.format.penalty_box_half_width()
-            && !self.state.players[fouling_side.index()]
-                .iter()
-                .enumerate()
-                .skip(1)
-                .any(|(i, p)| {
-                    i != fouler_idx && !p.sent_off && p.pos.x.to_milli() * victim_attack_sign > foul_prog + 400
-                });
-
-        let mut want_yellow = false;
-        if is_dogso {
-            self.state.players[fouling_side.index()][fouler_idx].sent_off = true;
-            self.state.players[fouling_side.index()][fouler_idx].pos =
-                Vec2::from_milli(0, self.state.format.pitch_width_mm);
-            self.state.player_stats[fouling_side.index()][fouler_idx].red_cards += 1;
-            self.emit_event(
-                MatchEventType::RedCard,
-                fouling_side,
-                Some(fouler_id.clone()),
-                None,
-                format!("Straight red card (DOGSO) — {fouler_name} sent off!"),
-            );
-        } else if fouler_idx != 0 && (is_slide || from_behind) {
-            let card_pct = if is_slide && from_behind { 55 } else { 25 };
-            want_yellow = self.state.rng.chance_percent(card_pct);
+    /// One referee pass per open-play tick, after the contact resolver: Rush sin bins, the
+    /// keeper's 8-second count, then every contact and near-miss episode (`referee::scan_contacts`).
+    fn referee_pass(&mut self, pre: &PreTick) {
+        if !matches!(self.state.phase, MatchPhase::OpenPlay) {
+            self.state.referee.episodes.clear();
+            return;
         }
-
-        if in_box {
-            if want_yellow {
-                self.issue_yellow_card(fouling_side, fouler_idx, &fouler_id, &fouler_name);
+        self.step_sin_bins();
+        // A tackle is judged once: forget the flag once the player is no longer tackling.
+        for s in 0..2 {
+            let mut mask = self.state.referee.tackle_judged[s];
+            if mask != 0 {
+                for (i, p) in self.state.players[s].iter().enumerate().take(16) {
+                    if !matches!(p.action, PlayerActionState::Tackling { .. } | PlayerActionState::Sliding { .. }) {
+                        mask &= !(1_u16 << i);
+                    }
+                }
+                self.state.referee.tackle_judged[s] = mask;
             }
-            let pen_dist = (self.state.format.penalty_box_depth_mm * 2) / 3;
-            let pen_spot = Vec2::new(
-                opp_goal_x - Fp::from_milli(victim_attack_sign * pen_dist),
-                Fp::ZERO,
-            );
-            self.emit_event(
-                MatchEventType::PenaltyKick,
-                victim_side,
-                None,
-                None,
-                "Penalty kick awarded!".to_string(),
-            );
-            self.setup_set_piece(RestartKind::PenaltyKick, victim_side, pen_spot);
-        } else {
-            // Non-Teleporting IFAB Law 12 Advantage: play on naturally when victim side keeps or wins
-            // the live ball in an attacking zone (unless a red/second-yellow dismissal requires immediate stoppage!),
-            // calling play back to `foul_pos` only if `fouling_side` wins possession inside `150` ticks!
-            let would_be_second_yellow =
-                want_yellow && self.state.players[fouling_side.index()][fouler_idx].yellow_cards >= 1;
-            let fouler_sent_off =
-                self.state.players[fouling_side.index()][fouler_idx].sent_off || would_be_second_yellow;
-            let in_promising_zone = foul_prog > -(half_len.to_milli() / 4);
-            let can_play_advantage = !fouler_sent_off && in_promising_zone && {
-                let victim_owns = self.state.ball.owner.map(|(s, _)| s) == Some(victim_side);
-                if victim_owns {
-                    true
-                } else {
-                    let v_t = self.state.fastest_outfield_intercept_ticks(victim_side);
-                    let f_t = self.state.fastest_outfield_intercept_ticks(fouling_side);
-                    v_t <= f_t + 2 && v_t <= 36
+        }
+        if self.check_keeper_handling_time() {
+            return;
+        }
+        if !self.state.rules.fouls_enabled {
+            self.state.referee.episodes.clear();
+            return;
+        }
+        let mut diag = self.state.referee.diag;
+        let prev = core::mem::take(&mut self.state.referee.episodes);
+        let scan = crate::referee::scan_contacts(&self.state, pre, &prev, &mut diag);
+        self.state.referee.diag = diag;
+        self.state.referee.episodes = scan.episodes;
+        let referee = self.state.rules.referee;
+        for c in scan.candidates {
+            let op = &self.state.players[c.offender.0.index()][c.offender.1];
+            let vp = &self.state.players[c.victim.0.index()][c.victim.1];
+            let attrs = Attrs {
+                aggression: op.attributes.aggression(),
+                tackling: op.attributes.tackling,
+                victim_balance: vp.attributes.balance(),
+            };
+            let (foul, grade) = match c.offence {
+                // Second-list offence: no manner test, an indirect free kick.
+                Offence::Impeding => (true, None),
+                // A keeper holding the ball cannot be challenged at all; the manner sets the card.
+                Offence::ChallengeOnKeeper => (
+                    true,
+                    Some(judge_contact(&c, attrs, &referee, &mut self.state.rng).unwrap_or(FoulGrade::Careless)),
+                ),
+                _ => {
+                    let g = judge_contact(&c, attrs, &referee, &mut self.state.rng);
+                    (g.is_some(), g)
                 }
             };
-
-            if can_play_advantage {
-                let victim_name = self.state.players[victim_side.index()][victim_idx]
-                    .name
-                    .clone();
-                let victim_id = self.state.players[victim_side.index()][victim_idx]
-                    .footballer_id
-                    .clone();
-                self.state.players[fouling_side.index()][fouler_idx].action =
-                    PlayerActionState::Cooldown { ticks_left: 24 };
-                // Victim stays upright in brief off-balance stride (`Cooldown`, zero ball teleport!)
-                self.state.players[victim_side.index()][victim_idx].action =
-                    PlayerActionState::Cooldown { ticks_left: 6 };
-                self.state.pending_advantage = Some(PendingAdvantage {
-                    victim_side,
-                    fouling_side,
-                    fouler_idx,
-                    fouler_id,
-                    fouler_name,
-                    foul_pos,
-                    start_ball_x: self.state.ball.pos.x,
-                    ticks_left: 150,
-                    pending_yellow: want_yellow,
+            if foul {
+                self.award_foul(FoulCall {
+                    offender: c.offender,
+                    victim: c.victim,
+                    offence: c.offence,
+                    grade,
+                    pos: c.contact_pos,
                 });
-                self.emit_event(
-                    MatchEventType::Advantage,
-                    victim_side,
-                    Some(victim_id),
-                    None,
-                    format!("Referee waves play on — advantage for {victim_name}!"),
-                );
-            } else {
-                if want_yellow {
-                    self.issue_yellow_card(fouling_side, fouler_idx, &fouler_id, &fouler_name);
-                }
-                self.emit_event(
-                    MatchEventType::FreeKick,
-                    victim_side,
-                    None,
-                    None,
-                    "Free kick awarded".to_string(),
-                );
-                self.setup_set_piece(RestartKind::FreeKick, victim_side, foul_pos);
+                self.state.referee.episodes.clear();
+                return;
             }
+        }
+    }
+
+    /// Judges a tackle contact from `resolve_tackles` once per tackle. `Some(grade)` = foul.
+    #[allow(clippy::too_many_arguments)]
+    fn judge_tackle_contact(
+        &mut self,
+        def_side: TeamSide,
+        d_idx: usize,
+        carrier_side: TeamSide,
+        carrier_idx: usize,
+        is_slide: bool,
+        man_first: bool,
+        clipped_man: bool,
+    ) -> Option<FoulGrade> {
+        if !self.state.rules.fouls_enabled || (!man_first && !clipped_man) || d_idx >= 16 {
+            return None;
+        }
+        let d_s = def_side.index();
+        if self.state.referee.tackle_judged[d_s] & (1_u16 << d_idx) != 0 {
+            return None;
+        }
+        self.state.referee.tackle_judged[d_s] |= 1_u16 << d_idx;
+        let dp = &self.state.players[d_s][d_idx];
+        let cp = &self.state.players[carrier_side.index()][carrier_idx];
+        let to_def = (dp.pos - cp.pos).normalize_or_zero();
+        let facts = TackleFacts {
+            slide: is_slide,
+            man_first,
+            clipped_man,
+            late: cp.pos.dist(self.state.ball.pos.xy()) > Fp::from_milli(crate::referee::PLAYING_DISTANCE_MM),
+            bearing: Bearing::of(to_def, Vec2::from_bam(cp.facing_bam, Fp::ONE)),
+            closing_mm_s: (dp.vel - cp.vel).dot(Vec2::ZERO - to_def).to_milli().max(0),
+            attrs: Attrs {
+                aggression: dp.attributes.aggression(),
+                tackling: dp.attributes.tackling,
+                victim_balance: cp.attributes.balance(),
+            },
+        };
+        let referee = self.state.rules.referee;
+        let mut diag = self.state.referee.diag;
+        let grade = crate::referee::judge_tackle(&facts, &referee, &mut self.state.rng, &mut diag);
+        self.state.referee.diag = diag;
+        grade
+    }
+
+    /// Push-and-pull on the carrier (the sim's holding action): an offence when it materially
+    /// impedes him (PGMOL: "sustained and impactful holding", "clear impact on the opponent's
+    /// movement"); mutual side-by-side jostling plays on.
+    fn judge_holding(&mut self, side: TeamSide, idx: usize, victim_idx: usize, from_dead_behind: bool) -> bool {
+        self.state.referee.diag.holds += 1;
+        let h = self.state.players[side.index()][idx].attributes;
+        let v = self.state.players[side.opponent().index()][victim_idx].attributes;
+        let impact = 50 + (h.strength as i64 - v.strength as i64) / 2 + (h.aggression() as i64 - 50) / 2
+            - (v.balance() as i64 - 50) / 2
+            + if from_dead_behind { HOLD_FROM_BEHIND } else { -HOLD_FROM_SIDE };
+        let line = HOLD_IMPACT_LINE * self.state.rules.referee.foul_strictness.threshold_milli() / 1_000;
+        let judged = if (impact - line).abs() <= 15 {
+            impact + i64::from(self.state.rng.range_i32(-15, 15))
+        } else {
+            impact
+        };
+        judged >= line
+    }
+
+    /// IFAB considerations for the tactical effect of an offence against `victim`: distance to
+    /// goal, general direction of play, likelihood of keeping or gaining control of the ball,
+    /// location and number of defenders (Law 12, 2026/27).
+    fn tactical_impact(&self, offender: (TeamSide, usize), victim: (TeamSide, usize)) -> Tactical {
+        let st = &self.state;
+        let (vs, vi) = victim;
+        let (fs, fi) = offender;
+        let half_len = st.format.half_length().to_milli();
+        let sign = vs.attack_sign(st.second_half_swapped());
+        let goal = Vec2::from_milli(sign * half_len, 0);
+        let vp = &st.players[vs.index()][vi];
+        let ball_xy = st.ball.pos.xy();
+        // Likelihood of keeping or gaining control of the ball.
+        let has_ball = st.ball.owner == Some((vs, vi));
+        let receiving = st
+            .ball
+            .pass_in_flight
+            .as_ref()
+            .is_some_and(|pf| pf.team == vs && pf.intended_receiver_idx == vi);
+        let near_loose = st.ball.owner.is_none()
+            && vp.pos.dist(ball_xy) <= Fp::from_milli(2_500)
+            && st.ball.last_touch_team == Some(vs);
+        if !(has_ball || receiving || near_loose) {
+            return Tactical::None;
+        }
+        // General direction of play: the victim's movement is toward the offender's goal.
+        let to_goal = (goal - vp.pos).normalize_or_zero();
+        let dir = if vp.vel.len() >= Fp::from_milli(1_500) {
+            vp.vel.normalize_or_zero()
+        } else {
+            Vec2::from_bam(vp.facing_bam, Fp::ONE)
+        };
+        if dir.dot(to_goal) < Fp::from_milli(500) {
+            return Tactical::None;
+        }
+        // Location and number of defenders: outfield defenders (not the offender) goal-side of
+        // the victim, inside a cone toward goal. The keeper alone does not prevent a DOGSO.
+        let v_dist = vp.pos.dist(goal);
+        let goal_side = st.players[fs.index()]
+            .iter()
+            .enumerate()
+            .skip(1)
+            .filter(|&(i, p)| {
+                if i == fi || p.sent_off {
+                    return false;
+                }
+                let rel = p.pos - vp.pos;
+                p.pos.dist(goal) + Fp::from_milli(1_000) < v_dist
+                    && rel.dot(to_goal) >= rel.len().mul(Fp::from_milli(600))
+            })
+            .count();
+        let progress = vp.pos.x.to_milli() * sign;
+        let box_depth = st.format.penalty_box_depth();
+        if goal_side == 0 && v_dist <= box_depth.mul(Fp::from_int(2)) {
+            return Tactical::DeniedGoalScoringOpportunity;
+        }
+        let spa_defenders = if st.format.players_per_side <= 6 { 0 } else { 1 };
+        if progress > 0 && goal_side <= spa_defenders {
+            return Tactical::StoppedPromisingAttack;
+        }
+        Tactical::None
+    }
+
+    /// Law 5 advantage: the non-offending team keeps or wins the ball in a promising position;
+    /// not for a sending-off offence or a second caution unless there is a clear chance to score;
+    /// inside the penalty area only when the attacker can still shoot.
+    fn advantage_possible(&self, fc: &FoulCall, card: Option<CardKind>, in_box: bool) -> bool {
+        let st = &self.state;
+        if fc.offence == Offence::KeeperHandlingTime {
+            return false;
+        }
+        let referee = st.rules.referee;
+        let (vs, _) = fc.victim;
+        let (fs, fi) = fc.offender;
+        let half_len = st.format.half_length().to_milli();
+        let sign = vs.attack_sign(st.second_half_swapped());
+        let goal = Vec2::from_milli(sign * half_len, 0);
+        let owner = st.ball.owner;
+        let victim_has_ball = owner.is_some_and(|(s, _)| s == vs);
+        let shoot_range = st.format.penalty_box_depth() + Fp::from_milli(4_000);
+        let clear_chance = victim_has_ball
+            && owner.is_some_and(|(s, i)| i != 0 && st.players[s.index()][i].pos.dist(goal) <= shoot_range);
+        let would_dismiss = card == Some(CardKind::Red)
+            || (card == Some(CardKind::Yellow) && st.players[fs.index()][fi].yellow_cards >= 1);
+        if would_dismiss && !clear_chance {
+            return false;
+        }
+        if in_box {
+            return clear_chance;
+        }
+        let progress_pm = fc.pos.x.to_milli() * sign * 1_000 / half_len.max(1);
+        if progress_pm < referee.advantage.min_progress_permille() {
+            return false;
+        }
+        if victim_has_ball {
+            return true;
+        }
+        if owner.is_none() {
+            let v_t = st.fastest_outfield_intercept_ticks(vs);
+            let f_t = st.fastest_outfield_intercept_ticks(fs);
+            return v_t <= f_t + 2 && v_t <= 36;
+        }
+        false
+    }
+
+    /// Sanctions and restart for a called offence (Law 12, Law 13, Law 14, Law 5 advantage).
+    fn award_foul(&mut self, fc: FoulCall) {
+        // An earlier advantage window or held card ends at this stoppage: show its card now.
+        self.flush_held_cards(None);
+        let profile = RulesProfile::of(&self.state);
+        let (fs, fi) = fc.offender;
+        let (vs, vi) = fc.victim;
+        let f_s = fs.index();
+        let fouler_id = self.state.players[f_s][fi].footballer_id.clone();
+        let fouler_name = self.state.players[f_s][fi].name.clone();
+        let victim_id = self.state.players[vs.index()][vi].footballer_id.clone();
+        let victim_name = self.state.players[vs.index()][vi].name.clone();
+        if fc.offence != Offence::KeeperHandlingTime {
+            self.state.player_stats[f_s][fi].fouls_committed += 1;
+        }
+        crate::referee::note_call(&mut self.state.referee.diag, fc.offence, fc.grade);
+
+        let in_box = self.in_own_penalty_area(fs, fc.pos);
+        let restart = if fc.offence == Offence::KeeperHandlingTime {
+            RestartAward::CornerKick
+        } else if !fc.offence.involves_contact() {
+            RestartAward::IndirectFreeKick
+        } else if in_box {
+            RestartAward::PenaltyKick
+        } else if profile.direct_free_kicks() {
+            RestartAward::DirectFreeKick
+        } else {
+            RestartAward::IndirectFreeKick
+        };
+        let tactical = if fc.offence == Offence::KeeperHandlingTime {
+            Tactical::None
+        } else {
+            self.tactical_impact(fc.offender, fc.victim)
+        };
+        // The card is the more serious of the physical tier and the tactical tier; in the own
+        // penalty area an attempt to play the ball is discounted one step (Law 12, 2016/17 on).
+        let physical = match fc.grade {
+            Some(FoulGrade::Reckless) => Some(CardKind::Yellow),
+            Some(FoulGrade::ExcessiveForce) => Some(CardKind::Red),
+            _ => None,
+        };
+        let discount = restart == RestartAward::PenaltyKick && fc.offence.attempt_to_play_ball();
+        let tact_card = match tactical {
+            Tactical::None => None,
+            Tactical::StoppedPromisingAttack => (!discount).then_some(CardKind::Yellow),
+            Tactical::DeniedGoalScoringOpportunity => {
+                Some(if discount { CardKind::Yellow } else { CardKind::Red })
+            }
+        };
+        let mut card = physical.max(tact_card);
+        if fi == 0 && !profile.keeper_cardable() {
+            card = None;
+        }
+        let advantage = self.advantage_possible(&fc, card, in_box);
+        // Cards for an offence played on: SPA earns none, DOGSO only a caution (Law 12).
+        let held = if advantage {
+            let dogso_y = (tactical == Tactical::DeniedGoalScoringOpportunity).then_some(CardKind::Yellow);
+            let h = physical.max(dogso_y);
+            if fi == 0 && !profile.keeper_cardable() { None } else { h }
+        } else {
+            None
+        };
+        let shown = if advantage { held } else { card };
+        let call = RefereeCall {
+            offence: fc.offence,
+            grade: fc.grade,
+            restart,
+            tactical,
+            advantage,
+            card: shown.map(|c| if profile.sin_bin() && c == CardKind::Red { CardKind::Blue } else { c }),
+            victim_id: Some(victim_id.clone()),
+        };
+        let manner = fc.grade.map(|g| format!(" ({})", g.label())).unwrap_or_default();
+        let detail = if fc.offence == Offence::KeeperHandlingTime {
+            format!("{fouler_name} holds the ball over 8 seconds — corner kick")
+        } else {
+            format!("Foul by {fouler_name} on {victim_name}: {}{manner}", fc.offence.label())
+        };
+        let ev_type = if fc.offence == Offence::KeeperHandlingTime {
+            MatchEventType::KeeperEightSeconds
+        } else {
+            MatchEventType::Foul
+        };
+        self.emit_call_event(ev_type, fs, Some(fouler_id.clone()), detail, call);
+
+        if advantage {
+            self.state.players[f_s][fi].action = PlayerActionState::Cooldown { ticks_left: 24 };
+            // Victim stays upright in a brief off-balance stride (`Cooldown`, no ball teleport).
+            self.state.players[vs.index()][vi].action = PlayerActionState::Cooldown { ticks_left: 6 };
+            let window = if in_box { ADVANTAGE_BOX_TICKS } else { self.state.rules.referee.advantage.window_ticks() };
+            self.state.pending_advantage = Some(PendingAdvantage {
+                victim_side: vs,
+                fouling_side: fs,
+                fouler_idx: fi,
+                fouler_id,
+                fouler_name,
+                foul_pos: fc.pos,
+                start_ball_x: self.state.ball.pos.x,
+                ticks_left: window,
+                pending_yellow: held == Some(CardKind::Yellow),
+                restart_code: restart.code(),
+                pending_red: held == Some(CardKind::Red),
+                dogso: physical.is_none() && tactical == Tactical::DeniedGoalScoringOpportunity,
+                victim_idx: vi as u8,
+            });
+            self.emit_event(
+                MatchEventType::Advantage,
+                vs,
+                Some(victim_id),
+                None,
+                format!("Referee waves play on — advantage for {victim_name}!"),
+            );
+            return;
+        }
+        if let Some(c) = card {
+            self.issue_card(fs, fi, &fouler_id, &fouler_name, c);
+        }
+        if restart == RestartAward::CornerKick {
+            self.award_keeper_time_corner(vs, fc.pos);
+        } else {
+            self.restart_for_offence(restart, vs, vi, fc.pos, false);
+        }
+    }
+
+    /// Restart for an offence: penalty kick, or a direct / indirect free kick where it occurred.
+    fn restart_for_offence(&mut self, restart: RestartAward, victim_side: TeamSide, victim_idx: usize, pos: Vec2, called_back: bool) {
+        let profile = RulesProfile::of(&self.state);
+        // Rush: "free kicks and penalty kicks will be taken by the player who suffered the foul".
+        let taker = (profile == RulesProfile::Rush
+            && victim_idx != 0
+            && !self.state.players[victim_side.index()][victim_idx].sent_off)
+            .then_some(victim_idx);
+        match restart {
+            RestartAward::PenaltyKick => {
+                let half_len = self.state.format.half_length();
+                let sign = victim_side.attack_sign(self.state.second_half_swapped());
+                let goal_x = Fp::from_milli(sign * half_len.to_milli());
+                let pen_dist = (self.state.format.penalty_box_depth_mm * 2) / 3;
+                let pen_spot = Vec2::new(goal_x - Fp::from_milli(sign * pen_dist), Fp::ZERO);
+                self.emit_event(
+                    MatchEventType::PenaltyKick,
+                    victim_side,
+                    None,
+                    None,
+                    if called_back { "No advantage — penalty kick".to_string() } else { "Penalty kick awarded!".to_string() },
+                );
+                self.setup_set_piece_with_taker(RestartKind::PenaltyKick, victim_side, pen_spot, taker);
+            }
+            RestartAward::CornerKick => self.award_keeper_time_corner(victim_side, pos),
+            RestartAward::DirectFreeKick | RestartAward::IndirectFreeKick => {
+                let indirect = restart == RestartAward::IndirectFreeKick;
+                let text = match (called_back, indirect) {
+                    (true, false) => "No advantage — pulled back for free kick",
+                    (true, true) => "No advantage — pulled back for indirect free kick",
+                    (false, false) => "Free kick awarded",
+                    (false, true) => "Indirect free kick awarded",
+                };
+                self.emit_event(MatchEventType::FreeKick, victim_side, None, None, text.to_string());
+                self.setup_set_piece_with_taker(RestartKind::FreeKick, victim_side, pos, taker);
+                if indirect {
+                    let t = self.state.controlled_idx[victim_side.index()];
+                    self.state.restart_touch_state = Some(RestartTouchState {
+                        kind: None,
+                        taker_side: victim_side,
+                        taker_idx: t,
+                        indirect: true,
+                    });
+                }
+            }
+        }
+    }
+
+    /// Law 12 (2025/26 on): corner kick to the opponents "on the side of the field closest to the
+    /// goalkeeper's position when penalised".
+    fn award_keeper_time_corner(&mut self, team: TeamSide, keeper_pos: Vec2) {
+        let half_len = self.state.format.half_length().to_milli();
+        let half_wid = self.state.format.half_width().to_milli();
+        let goal_sign = team.attack_sign(self.state.second_half_swapped());
+        let y_sign = if keeper_pos.y >= Fp::ZERO { 1 } else { -1 };
+        let spot = Vec2::from_milli(goal_sign * (half_len - 500), y_sign * (half_wid - 500));
+        self.emit_event(MatchEventType::CornerKick, team, None, None, "Corner kick".to_string());
+        self.setup_set_piece(RestartKind::CornerKick, team, spot);
+    }
+
+    /// The keeper's 8-second count (Law 12, 2025/26 on): from the moment he controls the ball
+    /// with his hands, standing or not; a keeper already releasing (winding up his kick) is not
+    /// penalised (PGMOL practice). Returns `true` if play was stopped.
+    fn check_keeper_handling_time(&mut self) -> bool {
+        let holder = [TeamSide::Home, TeamSide::Away]
+            .into_iter()
+            .find(|&s| crate::referee::keeper_holds(&self.state, s));
+        let Some(side) = holder else {
+            self.state.referee.gk_control_ticks = 0;
+            return false;
+        };
+        self.state.referee.gk_control_ticks = self.state.referee.gk_control_ticks.saturating_add(1);
+        let gk = &self.state.players[side.index()][0];
+        if self.state.referee.gk_control_ticks <= crate::referee::KEEPER_HAND_LIMIT_TICKS
+            || matches!(gk.action, PlayerActionState::Charging { .. })
+        {
+            return false;
+        }
+        let pos = gk.pos;
+        let s = side.index();
+        self.state.referee.gk_control_ticks = 0;
+        self.state.referee.gk_time_offences[s] = self.state.referee.gk_time_offences[s].saturating_add(1);
+        let repeated = self.state.referee.gk_time_offences[s] >= 3;
+        self.award_foul(FoulCall {
+            offender: (side, 0),
+            victim: (side.opponent(), self.state.controlled_idx[side.opponent().index()]),
+            offence: Offence::KeeperHandlingTime,
+            grade: None,
+            pos,
+        });
+        // "No disciplinary action unless the goalkeeper repeatedly commits the offence"
+        // (PGMOL: corner, corner + warning, corner + caution).
+        if repeated && RulesProfile::of(&self.state).keeper_cardable() {
+            let fid = self.state.players[s][0].footballer_id.clone();
+            let name = self.state.players[s][0].name.clone();
+            self.issue_card(side, 0, &fid, &name, CardKind::Yellow);
+        }
+        true
+    }
+
+    /// Rush sin bins: one minute of running clock, then the player returns at his own half of the
+    /// halfway line on the far touchline from the ball.
+    fn step_sin_bins(&mut self) {
+        if self.state.referee.sin_bin.is_empty() {
+            return;
+        }
+        let mut returning = Vec::new();
+        for sb in &mut self.state.referee.sin_bin {
+            sb.ticks_left = sb.ticks_left.saturating_sub(1);
+            if sb.ticks_left == 0 {
+                returning.push(*sb);
+            }
+        }
+        self.state.referee.sin_bin.retain(|sb| sb.ticks_left > 0);
+        let half_wid = self.state.format.half_width();
+        for sb in returning {
+            let s = sb.side.index();
+            let i = sb.idx as usize;
+            let sign = sb.side.attack_sign(self.state.second_half_swapped());
+            let y = if self.state.ball.pos.y >= Fp::ZERO {
+                -(half_wid - Fp::from_milli(400))
+            } else {
+                half_wid - Fp::from_milli(400)
+            };
+            let name = self.state.players[s][i].name.clone();
+            let fid = self.state.players[s][i].footballer_id.clone();
+            let p = &mut self.state.players[s][i];
+            p.sent_off = false;
+            p.pos = Vec2::new(Fp::from_milli(-sign * 1_500), y);
+            p.vel = Vec2::ZERO;
+            p.action = PlayerActionState::Normal;
+            if sb.reset_yellows {
+                p.yellow_cards = 0;
+            }
+            self.emit_event(
+                MatchEventType::SinBinEnd,
+                sb.side,
+                Some(fid),
+                None,
+                format!("{name} returns from the sin bin"),
+            );
+        }
+    }
+
+    /// Cards held for the next stoppage (an advantage window still open, or one that ensued) are
+    /// shown now. `goal_for`: the stoppage is a goal for that side (a DOGSO played as advantage
+    /// that ends in a goal earns no card, Law 12 2026/27).
+    fn flush_held_cards(&mut self, goal_for: Option<TeamSide>) {
+        if let Some(adv) = self.state.pending_advantage.take() {
+            self.hold_advantage_card(&adv);
+        }
+        if self.state.referee.held_cards.is_empty() {
+            return;
+        }
+        let cards = core::mem::take(&mut self.state.referee.held_cards);
+        for c in cards {
+            if c.dogso && goal_for == Some(c.victim_side) {
+                continue;
+            }
+            self.issue_card(c.side, c.idx as usize, &c.footballer_id, &c.name, c.card);
+        }
+    }
+
+    /// The ball went out of play while an advantage window was still open: the advantage did
+    /// not ensue "at that time or within a few seconds", so the referee penalises the original
+    /// offence (Law 5) instead of giving the throw-in, corner or goal kick.
+    fn advantage_did_not_ensue(&mut self) -> bool {
+        let Some(adv) = self.state.pending_advantage.as_ref() else {
+            return false;
+        };
+        let restart = RestartAward::from_code(adv.restart_code);
+        let (vs, vi, pos) = (adv.victim_side, adv.victim_idx as usize, adv.foul_pos);
+        self.rollback_pending_shot_on_target();
+        self.flush_held_cards(None);
+        self.restart_for_offence(restart, vs, vi, pos, true);
+        true
+    }
+
+    /// The advantage ensued (or play stopped): its card waits for the next stoppage.
+    fn hold_advantage_card(&mut self, adv: &PendingAdvantage) {
+        let card = if adv.pending_red {
+            Some(CardKind::Red)
+        } else if adv.pending_yellow {
+            Some(CardKind::Yellow)
+        } else {
+            None
+        };
+        if let Some(card) = card {
+            self.state.referee.held_cards.push(HeldCard {
+                side: adv.fouling_side,
+                idx: adv.fouler_idx.min(255) as u8,
+                footballer_id: adv.fouler_id.clone(),
+                name: adv.fouler_name.clone(),
+                card,
+                dogso: adv.dogso,
+                victim_side: adv.victim_side,
+            });
+        }
+    }
+
+    /// Shows a card (Law 12; Rush blue cards): a second yellow is a sending-off (Laws) or a blue
+    /// card (Rush); a red-card offence is a blue card in Rush; Rush keepers are exempt.
+    fn issue_card(&mut self, side: TeamSide, idx_hint: usize, fid: &str, name: &str, card: CardKind) {
+        let profile = RulesProfile::of(&self.state);
+        let s = side.index();
+        let slot = if !fid.is_empty() {
+            self.state.players[s].iter().position(|p| p.footballer_id == fid)
+        } else {
+            (idx_hint < self.state.players[s].len()).then_some(idx_hint)
+        };
+        let Some(slot) = slot else {
+            // Booked after being substituted off during the advantage window: archived stats only.
+            if fid.is_empty() {
+                return;
+            }
+            let mut dismissed = false;
+            let mut second = false;
+            if let Some(st) = self.state.player_stats_mut_by_id(side, fid) {
+                if st.red_cards >= 1 {
+                    return;
+                }
+                match card {
+                    CardKind::Yellow => {
+                        st.yellow_cards += 1;
+                        second = st.yellow_cards >= 2;
+                        if second && !profile.sin_bin() {
+                            st.red_cards += 1;
+                        }
+                    }
+                    CardKind::Red if !profile.sin_bin() => {
+                        st.red_cards += 1;
+                        dismissed = true;
+                    }
+                    _ => st.blue_cards += 1,
+                }
+            }
+            if card == CardKind::Yellow {
+                self.emit_event(MatchEventType::YellowCard, side, Some(fid.to_string()), None, format!("Yellow card for {name}"));
+            }
+            if (second && !profile.sin_bin()) || dismissed {
+                self.emit_event(MatchEventType::RedCard, side, Some(fid.to_string()), None, format!("{name} sent off"));
+            }
+            return;
+        };
+        if self.state.players[s][slot].sent_off {
+            return;
+        }
+        if slot == 0 && !profile.keeper_cardable() {
+            return;
+        }
+        match card {
+            CardKind::Yellow => {
+                self.state.players[s][slot].yellow_cards += 1;
+                self.state.player_stats[s][slot].yellow_cards += 1;
+                self.emit_event(MatchEventType::YellowCard, side, Some(fid.to_string()), None, format!("Yellow card for {name}"));
+                if self.state.players[s][slot].yellow_cards >= 2 {
+                    if profile.sin_bin() {
+                        self.sin_bin_player(side, slot, true, &format!("Second yellow — blue card for {name}, one minute in the sin bin"));
+                    } else {
+                        self.dismiss_player(side, slot, &format!("Second yellow — {name} sent off"));
+                    }
+                }
+            }
+            CardKind::Red | CardKind::Blue => {
+                if profile.sin_bin() {
+                    self.sin_bin_player(side, slot, false, &format!("Blue card for {name}, one minute in the sin bin"));
+                } else {
+                    self.dismiss_player(side, slot, &format!("Straight red card — {name} sent off!"));
+                }
+            }
+        }
+    }
+
+    fn dismiss_player(&mut self, side: TeamSide, slot: usize, detail: &str) {
+        let s = side.index();
+        let fid = self.state.players[s][slot].footballer_id.clone();
+        self.state.players[s][slot].sent_off = true;
+        self.state.players[s][slot].pos = Vec2::from_milli(0, self.state.format.pitch_width_mm);
+        self.state.players[s][slot].vel = Vec2::ZERO;
+        self.state.player_stats[s][slot].red_cards += 1;
+        self.emit_event(MatchEventType::RedCard, side, Some(fid), None, detail.to_string());
+        if slot == 0 {
+            self.replace_dismissed_keeper(side);
+        }
+    }
+
+    fn sin_bin_player(&mut self, side: TeamSide, slot: usize, reset_yellows: bool, detail: &str) {
+        let s = side.index();
+        let fid = self.state.players[s][slot].footballer_id.clone();
+        let p = &mut self.state.players[s][slot];
+        p.sent_off = true;
+        p.pos = Vec2::from_milli(0, self.state.format.pitch_width_mm);
+        p.vel = Vec2::ZERO;
+        p.action = PlayerActionState::Normal;
+        self.state.player_stats[s][slot].blue_cards += 1;
+        self.state.referee.sin_bin.push(SinBin {
+            side,
+            idx: slot.min(255) as u8,
+            ticks_left: crate::referee::SIN_BIN_TICKS,
+            reset_yellows,
+        });
+        self.emit_event(MatchEventType::BlueCard, side, Some(fid), None, detail.to_string());
+    }
+
+    /// The keeper (slot 0) has been sent off. With a reserve keeper on the bench and a
+    /// substitution left, the most advanced outfielder makes way for him (the team plays one
+    /// short); otherwise the outfielder with the best goalkeeping goes in goal.
+    fn replace_dismissed_keeper(&mut self, side: TeamSide) {
+        let s = side.index();
+        let outfield: Vec<usize> = (1..self.state.players[s].len())
+            .filter(|&i| !self.state.players[s][i].sent_off)
+            .collect();
+        if outfield.is_empty() {
+            return;
+        }
+        let bench_gk = (self.state.subs_used[s] < 5)
+            .then(|| {
+                self.state.teams[s].substitutes.iter().position(|p| {
+                    p.role == PlayerRole::Goalkeeper
+                        && !self.state.archived_player_stats[s]
+                            .iter()
+                            .any(|st| st.footballer_id == p.footballer_id && st.red_cards > 0)
+                })
+            })
+            .flatten();
+        let half_len = self.state.format.half_length();
+        let own_goal_x = Fp::from_milli(-side.attack_sign(self.state.second_half_swapped()) * half_len.to_milli());
+        if let Some(b) = bench_gk {
+            let off = outfield
+                .iter()
+                .rev()
+                .copied()
+                .find(|&i| self.state.players[s][i].role == PlayerRole::Forward)
+                .unwrap_or(*outfield.last().unwrap_or(&1));
+            let incoming = self.state.teams[s].substitutes[b].clone();
+            let outgoing_keeper = self.state.teams[s].starters[0].clone();
+            let off_name = self.state.players[s][off].name.clone();
+            let ks = core::mem::replace(
+                &mut self.state.player_stats[s][0],
+                PlayerMatchStats {
+                    footballer_id: incoming.footballer_id.clone(),
+                    name: incoming.name.clone(),
+                    team: Some(side),
+                    ..PlayerMatchStats::default()
+                },
+            );
+            self.state.archived_player_stats[s].push(ks);
+            self.state.teams[s].starters[0] = incoming.clone();
+            self.state.teams[s].substitutes[b] = outgoing_keeper;
+            let p = &mut self.state.players[s][0];
+            p.footballer_id = incoming.footballer_id.clone();
+            p.name = incoming.name.clone();
+            p.shirt_number = incoming.shirt_number;
+            p.role = incoming.role;
+            p.attributes = incoming.attributes;
+            p.sent_off = false;
+            p.yellow_cards = 0;
+            p.stamina_permille = 1_000;
+            p.pos = Vec2::new(own_goal_x, Fp::ZERO);
+            p.vel = Vec2::ZERO;
+            p.action = PlayerActionState::Normal;
+            let q = &mut self.state.players[s][off];
+            q.sent_off = true;
+            q.pos = Vec2::from_milli(0, self.state.format.pitch_width_mm);
+            q.vel = Vec2::ZERO;
+            self.state.subs_used[s] += 1;
+            self.emit_event(
+                MatchEventType::Substitution,
+                side,
+                Some(incoming.footballer_id),
+                None,
+                format!("SUB: {} ON for {off_name} (keeper sent off)", incoming.name),
+            );
+        } else {
+            let k = outfield
+                .iter()
+                .copied()
+                .max_by_key(|&i| (self.state.players[s][i].attributes.goalkeeping, core::cmp::Reverse(i)))
+                .unwrap_or(outfield[0]);
+            self.state.players[s].swap(0, k);
+            self.state.player_stats[s].swap(0, k);
+            self.state.teams[s].starters.swap(0, k);
+            self.state.players[s][0].index = 0;
+            self.state.players[s][k].index = k;
+            self.state.players[s][0].role = PlayerRole::Goalkeeper;
+            self.state.players[s][0].pos = Vec2::new(own_goal_x, Fp::ZERO);
+            self.state.players[s][0].vel = Vec2::ZERO;
+            self.state.players[s][0].action = PlayerActionState::Normal;
+            let name = self.state.players[s][0].name.clone();
+            let fid = self.state.players[s][0].footballer_id.clone();
+            self.emit_event(
+                MatchEventType::Substitution,
+                side,
+                Some(fid),
+                None,
+                format!("{name} goes in goal (keeper sent off)"),
+            );
+        }
+        let ctrl = self.state.controlled_idx[s];
+        if ctrl == 0 || self.state.players[s].get(ctrl).is_none_or(|p| p.sent_off) {
+            if let Some(i) = (1..self.state.players[s].len()).rev().find(|&i| !self.state.players[s][i].sent_off) {
+                self.state.controlled_idx[s] = i;
+            }
+        }
+    }
+
+    fn emit_call_event(&mut self, event_type: MatchEventType, team: TeamSide, footballer_id: Option<String>, detail: String, call: RefereeCall) {
+        self.emit_event(event_type, team, footballer_id, None, detail);
+        if let Some(ev) = self.state.recorded_events.last_mut() {
+            ev.call = Some(call.clone());
+        }
+        if let Some(ev) = self.state.pending_events.last_mut() {
+            ev.call = Some(call);
         }
     }
 
@@ -6518,11 +7237,6 @@ impl MatchSimulation {
         // Collect eligible candidates sorted deterministically by 3D distance on aerials (so higher jumpers win headers!)
         let mut candidates: Vec<(i64, TeamSide, usize)> = Vec::new();
         for side in [TeamSide::Home, TeamSide::Away] {
-            let side_is_cpu = match side {
-                TeamSide::Home => self.state.rules.home_controller.is_cpu(),
-                TeamSide::Away => self.state.rules.away_controller.is_cpu(),
-            };
-            let side_ctrl_idx = self.state.controlled_idx[side.index()];
             for (idx, p) in self.state.players[side.index()].iter().enumerate() {
                 if !p.can_control_ball() {
                     continue;
@@ -6613,15 +7327,18 @@ impl MatchSimulation {
                     if is_own_team_shot && idx != 0 && d_xy > Fp::from_milli(310) {
                         continue;
                     }
-                    // EA FC 27 Manual vs AI Interception Reach: manual user defender gets wider reach (`630mm`) than AI (`465mm`)!
+                    // Reach by role in the play, never by controller: the intended receiver and his
+                    // teammates of a pass in flight, then one interception reach for every other
+                    // body, scaled by its defensive reading (FIFA 22: "Attributes determining how far
+                    // players can reach to intercept"; FC 27 TU 1.3 trims it for low defensive
+                    // attributes). FC 27's manual-vs-AI split is Competitive-only, not FIFA 10-12.
                     let reach_mm = if is_intended_recv {
                         680
                     } else if is_team_pass {
                         600
-                    } else if !side_is_cpu && idx == side_ctrl_idx {
-                        630
                     } else {
-                        465
+                        let reading = (p.attributes.tackling as i64 + p.attributes.positioning as i64) / 2;
+                        defensive_reach_mm(INTERCEPT_REACH_MM, reading.clamp(0, 99) as u8)
                     };
                     // On aerial balls (`> 1.25m`), rank candidates by 3D forehead distance `(dx, dy, (p.z + 1.65m) - ball_z)`!
                     let metric = if ball_z > Fp::from_milli(1_250) {
@@ -7267,7 +7984,8 @@ impl MatchSimulation {
         } else {
             Fp::ZERO
         };
-        let soft_trap_limit = Fp::from_milli(11_200 + drib_attr * 52)
+        // CPU difficulty: a low-level CPU side's receivers take heavier first touches.
+        let soft_trap_limit = Fp::from_milli(11_200 + drib_attr * 52 + crate::ai::cpu_touch_adjust_mm_s(&self.state, side))
             + face_align.mul(Fp::from_milli(2_200))
             + team_pass_bonus
             - sprint_trap_pen;
@@ -7398,15 +8116,10 @@ impl MatchSimulation {
         let mut bodies: Vec<crate::avoidance::Body> = Vec::with_capacity(stride * 2);
         let mut slots: Vec<Option<(usize, usize)>> = Vec::with_capacity(stride * 2);
         for s in 0..2 {
-            // Steering authority (docs/body-contact-and-jostling.md): the human-controlled player
-            // is displaced, slowed and stumbled by contact like any body (FIFA 12-17), but never
-            // jostle-locked and never turned: his velocity response is projected onto his stick.
-            let side_cpu = if s == 0 {
-                self.state.rules.home_controller.is_cpu()
-            } else {
-                self.state.rules.away_controller.is_cpu()
-            };
-            let human_idx = if side_cpu { usize::MAX } else { self.state.controlled_idx[s] };
+            // One body for all 22 players (docs/body-contact-and-jostling.md, "One body"): every
+            // body is displaced, slowed, stumbled or floored by the same contact model (FIFA 12
+            // Player Impact Engine), never jostle-locked, and its velocity response is projected
+            // onto its own command (stick or AI intent).
             for i in 0..stride {
                 let Some(p) = self.state.players[s].get(i) else {
                     slots.push(None);
@@ -7437,7 +8150,7 @@ impl MatchSimulation {
                     active: !p.sent_off,
                     stuck_ticks: p.overlap_ticks,
                     strength: p.attributes.strength.min(99),
-                    balance: crate::ai::agility(&p.attributes).clamp(0, 99) as u8,
+                    balance: p.attributes.balance(),
                     team: s as u8,
                     carrier: owns,
                     // A keeper on the turf (diving or getting up) is never displaced by contact.
@@ -7450,9 +8163,6 @@ impl MatchSimulation {
                         && !p.sent_off
                         && matches!(p.action, PlayerActionState::Normal),
                     stamina_permille: p.stamina_permille,
-                    jostle_with: frame.jostle.get(s * stride + i).copied().flatten(),
-                    jostle_ticks: p.jostle_ticks,
-                    human: i == human_idx,
                 });
             }
         }
@@ -7487,16 +8197,11 @@ impl MatchSimulation {
                         | PlayerActionState::Stumbled { .. }
                 )
             {
-                if b.human {
-                    // Steering authority: the hard-core response may slow the human along his
-                    // command but not turn him (the closing removal and the friction are bounded
-                    // to >= 90 % forward, <= 30 % lateral of the stick command).
-                    let cmd = if p.contact_cmd.tick == self.state.tick { p.contact_cmd.vel } else { p.vel };
-                    let stumbling = p.contact_stumble_ticks > 0;
-                    p.vel = crate::avoidance::human_contact_project(cmd, p.vel + res.dvel[k], stumbling);
-                } else {
-                    p.vel += res.dvel[k];
-                }
+                // Steering authority (every body): the hard-core response (mass-shared closing
+                // removal, friction) may slow the body along its own command but not turn it by
+                // more than 30 % of the command, reverse it or push it past it.
+                let cmd = if p.contact_cmd.tick == self.state.tick { p.contact_cmd.vel } else { p.vel };
+                p.vel = crate::avoidance::contact_project(cmd, p.vel + res.dvel[k]);
             }
         }
         // 2. Contact geometry per body: partner, closing speed (the larger of the start-of-tick
@@ -7522,65 +8227,13 @@ impl MatchSimulation {
             let glancing = (vel0(o) - vel0(k)).dot(t).abs() > closing;
             contact[k] = Some((o, closing, glancing));
         }
-        // 3. Jostle state (side-by-side opponents running together), mutual partners only.
-        let jostle_gate = |a: usize, b: usize| -> bool {
-            let (va, vb) = (bodies[a].vel, bodies[b].vel);
-            let min_sp = Fp::from_milli(crate::avoidance::JOSTLE_MIN_SPEED_MM_S);
-            if va.len() <= min_sp || vb.len() <= min_sp {
-                return false;
+        // 3. No jostle lock (FIFA 12 removed FIFA 11's paired lock for every player): the legacy
+        //    partner fields stay clear, so a state loaded from an older snapshot drops its lock.
+        for side in &mut self.state.players {
+            for p in side {
+                p.jostle_partner = 0;
+                p.jostle_ticks = 0;
             }
-            let (ua, ub) = (va.normalize_or_zero(), vb.normalize_or_zero());
-            let travel = (ua + ub).normalize_or_zero();
-            let nrm = (bodies[b].pos - bodies[a].pos).normalize_or_zero();
-            ua.dot(ub) >= Fp::from_milli(crate::avoidance::JOSTLE_PARALLEL_COS_MILLI)
-                && nrm.dot(travel).abs() <= Fp::from_milli(crate::avoidance::JOSTLE_SQUARE_SIN_MILLI)
-        };
-        let old_partner: Vec<u8> = slots
-            .iter()
-            .map(|sl| sl.map(|(s, i)| self.state.players[s][i].jostle_partner).unwrap_or(0))
-            .collect();
-        for k in 0..n {
-            let Some((s, i)) = slots[k] else {
-                continue;
-            };
-            let ticks = self.state.players[s][i].jostle_ticks;
-            let partner = old_partner[k];
-            let touching = |o: usize| contact[k].is_some_and(|(c, _, _)| c == o);
-            let (np, nt) = if partner > 0 {
-                let o = partner as usize - 1;
-                let t = ticks.saturating_add(1);
-                if t >= crate::avoidance::JOSTLE_MAX_TICKS + crate::avoidance::JOSTLE_COOLDOWN_TICKS
-                    || (t < crate::avoidance::JOSTLE_MAX_TICKS && !touching(o))
-                    || !open_play
-                    // Control switched onto a body mid-jostle: the human is never held in one.
-                    || bodies[k].human
-                    || bodies[o].human
-                {
-                    (0, 0)
-                } else {
-                    (partner, t)
-                }
-            } else if let Some((o, _, _)) = contact[k] {
-                let mutual = contact[o].is_some_and(|(c, _, _)| c == k);
-                let opp = bodies[o].team != bodies[k].team;
-                if open_play
-                    && opp
-                    && mutual
-                    && old_partner[o] == 0
-                    && !bodies[k].human
-                    && !bodies[o].human
-                    && jostle_gate(k.min(o), k.max(o))
-                {
-                    ((o + 1) as u8, 0)
-                } else {
-                    (0, 0)
-                }
-            } else {
-                (0, 0)
-            };
-            let p = &mut self.state.players[s][i];
-            p.jostle_partner = np;
-            p.jostle_ticks = nt;
         }
         // 4. Contact word, Balance budget and the outcome ladder (evaluated at contact onset).
         let mut outcomes: Vec<(usize, u8, i64)> = Vec::new();
@@ -7653,17 +8306,22 @@ impl MatchSimulation {
             p.contact = info;
             p.balance_budget = budget as u16;
         }
-        // 5. Apply outcomes: speed loss 20-40 %; stumble duration scales inversely with Agility;
-        //    a stumbling carrier keeps the ball (push/pull slow-down), only a fall releases it.
+        // 5. Apply outcomes, the same ladder for every body (FIFA 12: "the player can keep moving
+        //    with the ball when he is not charged too hard"; "both or just one of you may end up in
+        //    a heap"): a STUMBLE slows the body for 18-60 ticks (Agility) with its own steering
+        //    live and, for a carrier, forces a touch off his line while he keeps the ball; a FALL
+        //    floors the body (`Stumbled`, 12-36 ticks by Agility) and a carrier releases the ball.
         for (k, tier, loss) in outcomes {
             let Some((s, i)) = slots[k] else {
                 continue;
             };
             let carrier = bodies[k].carrier;
-            // Off-line direction of a forced touch: perpendicular to the body's travel, on the
+            // Off-line direction of a forced touch: perpendicular to the body's travel into the
+            // contact (start-of-tick velocity: the contact itself may have stopped him), on the
             // side away from the opponent it lost to.
             let touch_dir = {
-                let travel = bodies[k].vel.normalize_or_zero();
+                let v_in = if vel0(k) != Vec2::ZERO { vel0(k) } else { bodies[k].vel };
+                let travel = v_in.normalize_or_zero();
                 let away = contact[k]
                     .map(|(o, _, _)| (bodies[k].pos - bodies[o].pos).normalize_or_zero())
                     .unwrap_or(Vec2::ZERO);
@@ -7676,45 +8334,33 @@ impl MatchSimulation {
                     t
                 }
             };
-            if bodies[k].human {
-                // Human ladder (steering authority): a stumble slows him for 18-60 ticks with the
-                // stick still honoured; contact alone never floors him (falls come only from
-                // tackles and fouls), so the fall band is a heavy stumble and he keeps the ball.
-                let sev = ((loss - crate::avoidance::STUMBLE_LOSS_MIN_MILLI) * 1_000
-                    / (crate::avoidance::STUMBLE_LOSS_MAX_MILLI - crate::avoidance::STUMBLE_LOSS_MIN_MILLI))
-                    .clamp(0, 1_000);
-                let sev = if tier >= 2 { 1_000 } else { sev };
-                let p = &mut self.state.players[s][i];
-                let (ticks, speed) = crate::avoidance::human_stumble(sev, crate::ai::agility(&p.attributes));
-                p.vel = p.vel.scale(Fp::from_milli(speed as i64));
-                p.contact_stumble_ticks = p.contact_stumble_ticks.max(ticks);
-                p.contact_stumble_speed_milli = if p.contact_stumble_speed_milli == 0 {
-                    speed
-                } else {
-                    p.contact_stumble_speed_milli.min(speed)
-                };
-                if carrier {
-                    self.forced_touch(touch_dir, sev);
-                }
-                continue;
-            }
             let p = &mut self.state.players[s][i];
             p.vel = p.vel.scale(Fp::from_milli(1_000 - loss));
-            let agi = crate::ai::agility(&p.attributes).clamp(0, 99);
-            let base: i64 = if tier >= 2 { 24 } else { 14 };
-            let ticks = (base * (150 - agi) / 100).clamp(base / 2, base * 3 / 2) as u8;
-            if carrier && tier < 2 {
-                self.state.push_pull_slow_ticks[s] = self.state.push_pull_slow_ticks[s].max(ticks);
-                // FIFA 13 "stumbling dribble touches": the ball is knocked off the carrier's line.
-                let sev = ((loss - crate::avoidance::STUMBLE_LOSS_MIN_MILLI) * 1_000
-                    / (crate::avoidance::STUMBLE_LOSS_MAX_MILLI - crate::avoidance::STUMBLE_LOSS_MIN_MILLI))
-                    .clamp(0, 1_000);
-                self.forced_touch(touch_dir, sev);
-            } else {
-                p.action = PlayerActionState::Stumbled { ticks_left: ticks };
+            let agi = crate::ai::agility(&p.attributes);
+            if tier >= 2 {
+                p.action = PlayerActionState::Stumbled {
+                    ticks_left: crate::avoidance::fall_ticks(agi),
+                };
+                p.contact_stumble_ticks = 0;
+                p.contact_stumble_speed_milli = 0;
                 if carrier {
                     self.state.ball.owner = None;
                 }
+                continue;
+            }
+            let sev = ((loss - crate::avoidance::STUMBLE_LOSS_MIN_MILLI) * 1_000
+                / (crate::avoidance::STUMBLE_LOSS_MAX_MILLI - crate::avoidance::STUMBLE_LOSS_MIN_MILLI))
+                .clamp(0, 1_000);
+            let (ticks, speed) = crate::avoidance::contact_stumble(sev, agi);
+            p.contact_stumble_ticks = p.contact_stumble_ticks.max(ticks);
+            p.contact_stumble_speed_milli = if p.contact_stumble_speed_milli == 0 {
+                speed
+            } else {
+                p.contact_stumble_speed_milli.min(speed)
+            };
+            if carrier {
+                // FIFA 13 "stumbling dribble touches": the ball is knocked off the carrier's line.
+                self.forced_touch(touch_dir, sev);
             }
         }
     }
@@ -7741,12 +8387,10 @@ impl MatchSimulation {
     /// - shoulder challenge on the carrier only side-by-side (bearing within 50 deg of square) and at
     ///   speed (both > 3 m/s): the clearly stronger defender (Strength + shielding, >= 8) costs the
     ///   carrier speed (off-balance, keeps the ball);
-    /// - contact from behind (defender behind the carrier, >= 1.5 m/s faster, closing > 2.5 m/s) on
-    ///   its first tick routes to the existing foul path.
+    /// - fouls from body contact are judged by the referee pass (`referee_pass`, Law 12), not here.
     fn resolve_body_contacts(&mut self, bodies: &[crate::avoidance::Body], slots: &[Option<(usize, usize)>]) -> bool {
         let contact_r = Fp::from_milli(2 * crate::avoidance::BODY_RADIUS_MM);
         let n = bodies.len();
-        let mut foul: Option<(usize, usize, usize, usize)> = None;
         for a in 0..n {
             for b in (a + 1)..n {
                 let (Some((sa, ia)), Some((sb, ib))) = (slots[a], slots[b]) else {
@@ -7799,29 +8443,9 @@ impl MatchSimulation {
                     if slow >= 2 {
                         self.state.push_pull_slow_ticks[c.0] = self.state.push_pull_slow_ticks[c.0].max(slow);
                     }
-                } else if bearing > Fp::from_milli(480)
-                    && d_speed > c_speed + Fp::from_milli(1_500)
-                    && closing > Fp::from_milli(2_500)
-                    && bodies[di].stuck_ticks == 0
-                    // An open side-by-side jostle is legal contact (round 5 never adds fouls).
-                    && bodies[di].jostle_with != Some(ci)
-                    && foul.is_none()
-                    && d.1 != 0
-                    && matches!(self.state.phase, MatchPhase::OpenPlay)
-                    && self.state.ball.possession_grace_ticks == 0
-                {
-                    let chance = 30_u32.saturating_sub(def.attributes.tackling as u32 / 5);
-                    if self.state.rules.fouls_enabled && self.state.rng.chance_percent(chance) {
-                        foul = Some((d.0, d.1, c.0, c.1));
-                    }
                 }
+                // Fouls from this contact are judged by the referee pass (`referee_pass`).
             }
-        }
-        if let Some((ds, di, cs, ci)) = foul {
-            let fs = if ds == 0 { TeamSide::Home } else { TeamSide::Away };
-            let vs = if cs == 0 { TeamSide::Home } else { TeamSide::Away };
-            self.handle_foul(fs, di, vs, ci, false, true);
-            return true;
         }
         false
     }
@@ -7907,6 +8531,9 @@ impl MatchSimulation {
             }
 
             // Out over goal line without scoring -> roll back tentative on-target shot & award Corner / Goal Kick
+            if self.advantage_did_not_ensue() {
+                return;
+            }
             self.rollback_pending_shot_on_target();
             self.state.ball.owner = None;
             if self.state.ball.last_touch_team == Some(defending_team) {
@@ -7939,6 +8566,9 @@ impl MatchSimulation {
 
         // 2. Touchline (`y > +half_wid` or `y < -half_wid`)
         if by.abs() > half_wid + ball_margin {
+            if self.advantage_did_not_ensue() {
+                return;
+            }
             self.rollback_pending_shot_on_target();
             self.state.ball.owner = None;
             let throw_team = self
@@ -7970,7 +8600,13 @@ impl MatchSimulation {
         self.state.score[s_idx] += 1;
         self.state.ball.owner = None;
         self.state.ball.shot_launched_tick = 0;
-        self.flush_pending_advantage_card();
+        self.flush_held_cards(Some(scoring_team));
+        // Rush: a sin-binned player's timer drops 15 s for every goal his team concedes.
+        for sb in &mut self.state.referee.sin_bin {
+            if sb.side == defending_team {
+                sb.ticks_left = sb.ticks_left.saturating_sub(crate::referee::SIN_BIN_GOAL_CREDIT_TICKS).max(1);
+            }
+        }
         self.state.restart_touch_state = None;
         let pending_sot = self.state.ball.pending_shot_on_target.take();
         // Preserve 82% entry momentum so the ball flies into the back of the 3D goal net before hitting the mesh!
@@ -8172,7 +8808,9 @@ impl MatchSimulation {
                 _ => false,
             };
 
-        if self.state.half == 1 && self.state.clock_ticks >= half_limit {
+        // EA FC Rush: one continuous period, no half-time (the clock still runs 2 x half).
+        let single_period = RulesProfile::of(&self.state).single_period();
+        if self.state.half == 1 && !single_period && self.state.clock_ticks >= half_limit {
             if active_box_attack && self.state.clock_ticks < half_limit + 150 {
                 return;
             }
@@ -8192,13 +8830,17 @@ impl MatchSimulation {
                 ),
             );
             self.state.phase = MatchPhase::HalfTime { wait_ticks: 60 };
-        } else if self.state.half == 2 && self.state.clock_ticks >= full_limit {
+        } else if (self.state.half == 2 || (single_period && self.state.half == 1))
+            && self.state.clock_ticks >= full_limit
+        {
             if active_box_attack && self.state.clock_ticks < full_limit + 150 {
                 return;
             }
             self.rollback_pending_shot_on_target();
             self.flush_pending_advantage_card();
             if self.state.rules.extra_time_enabled && self.state.score[0] == self.state.score[1] {
+                // Single period: extra time follows as if after a second half.
+                self.state.half = 2;
                 self.emit_event(
                     MatchEventType::HalfTime,
                     TeamSide::Home,
@@ -8407,6 +9049,7 @@ impl MatchSimulation {
                 self.state.ball.pos.y.to_milli(),
             ),
             detail,
+            call: None,
         };
         self.state.pending_events.push(ev.clone());
         self.state.recorded_events.push(ev);
@@ -9366,8 +10009,8 @@ mod tests {
     #[test]
     fn identical_inputs_and_seed_produce_bit_identical_hash_series() {
         let mut snap = FixtureSnapshot::sample_five_a_side(2026_11_18);
-        snap.rules.home_controller = SideController::Cpu(CpuDifficulty::Normal);
-        snap.rules.away_controller = SideController::Cpu(CpuDifficulty::Hard);
+        snap.rules.home_controller = SideController::Cpu(CpuDifficulty::Professional);
+        snap.rules.away_controller = SideController::Cpu(CpuDifficulty::WorldClass);
         snap.rules.half_duration_ticks = 900; // 15s halves
 
         let mut sim_a = MatchSimulation::new(&snap).unwrap();
@@ -9387,8 +10030,8 @@ mod tests {
     #[test]
     fn rollback_save_and_load_restores_exact_future_trajectory() {
         let mut snap = FixtureSnapshot::sample_five_a_side(777);
-        snap.rules.home_controller = SideController::Cpu(CpuDifficulty::Hard);
-        snap.rules.away_controller = SideController::Cpu(CpuDifficulty::Hard);
+        snap.rules.home_controller = SideController::Cpu(CpuDifficulty::WorldClass);
+        snap.rules.away_controller = SideController::Cpu(CpuDifficulty::WorldClass);
 
         let mut sim = MatchSimulation::new(&snap).unwrap();
         for _ in 0..240 {
@@ -9420,8 +10063,8 @@ mod tests {
         let mut snap = FixtureSnapshot::sample_eleven_a_side(99);
         assert_eq!(snap.format, MatchFormat::eleven_a_side());
         assert!(snap.rules.offsides_enabled);
-        snap.rules.home_controller = SideController::Cpu(CpuDifficulty::Normal);
-        snap.rules.away_controller = SideController::Cpu(CpuDifficulty::Normal);
+        snap.rules.home_controller = SideController::Cpu(CpuDifficulty::Professional);
+        snap.rules.away_controller = SideController::Cpu(CpuDifficulty::Professional);
         snap.rules.half_duration_ticks = 300;
 
         let mut sim = MatchSimulation::new(&snap).unwrap();
@@ -12036,8 +12679,8 @@ mod tests {
     fn world_class_cpu_vs_cpu_never_locks_in_midfield_duel_loop() {
         let mut snap = FixtureSnapshot::sample_five_a_side(2);
         snap.rules.half_duration_ticks = 3_600;
-        snap.rules.home_controller = SideController::Cpu(crate::CpuDifficulty::Hard);
-        snap.rules.away_controller = SideController::Cpu(crate::CpuDifficulty::Hard);
+        snap.rules.home_controller = SideController::Cpu(crate::CpuDifficulty::WorldClass);
+        snap.rules.away_controller = SideController::Cpu(crate::CpuDifficulty::WorldClass);
 
         let mut sim = MatchSimulation::new(&snap).unwrap();
         // Verify spectator Manual/MoveAssist ControlSettings on external_inputs NEVER overwrite CPU sides
@@ -12523,6 +13166,10 @@ mod tests {
             start_ball_x: Fp::from_milli(6_200),
             ticks_left: 140,
             pending_yellow: true,
+            restart_code: 0,
+            pending_red: false,
+            dogso: false,
+            victim_idx: 0,
         });
         adv.tick(&[InputFrame::IDLE, InputFrame::IDLE]);
         assert!(
@@ -12684,6 +13331,10 @@ mod tests {
             start_ball_x: Fp::from_milli(2_000),
             ticks_left: 120,
             pending_yellow: true,
+            restart_code: 0,
+            pending_red: false,
+            dogso: false,
+            victim_idx: 0,
         });
         // Ball rolls out over touchline before advantage timer expires
         adv_sim.state.ball.owner = None;
@@ -12691,16 +13342,19 @@ mod tests {
         adv_sim.state.ball.vel = Vec3::from_milli(0, 4_000, 0);
         adv_sim.state.ball.last_touch_team = Some(TeamSide::Home);
         adv_sim.tick(&[InputFrame::IDLE, InputFrame::IDLE]);
+        // Law 5: the advantage did not ensue within the window, so the original offence is
+        // penalised (free kick to the fouled side) instead of the throw-in.
         assert!(matches!(
             adv_sim.state().phase,
             MatchPhase::SetPiece {
-                kind: RestartKind::ThrowIn,
+                kind: RestartKind::FreeKick,
+                team: TeamSide::Home,
                 ..
             }
         ));
         assert_eq!(
             adv_sim.state().players[1][2].yellow_cards, 1,
-            "delayed yellow card must be issued when advantage ends at a Throw-In stoppage"
+            "delayed yellow card must be issued when the advantage window ends at a stoppage"
         );
 
         // Also verify delayed yellow card is issued if play stops for a subsequent foul (`handle_foul`)!
@@ -12716,6 +13370,10 @@ mod tests {
             start_ball_x: Fp::ZERO,
             ticks_left: 100,
             pending_yellow: true,
+            restart_code: 0,
+            pending_red: false,
+            dogso: false,
+            victim_idx: 0,
         });
         foul_adv_sim.state.players[0][4].pos = Vec2::from_milli(-12_000, 0);
         foul_adv_sim.handle_foul(TeamSide::Away, 3, TeamSide::Home, 4, false, false);
@@ -12740,6 +13398,10 @@ mod tests {
             start_ball_x: Fp::ZERO,
             ticks_left: 100,
             pending_yellow: true,
+            restart_code: 0,
+            pending_red: false,
+            dogso: false,
+            victim_idx: 0,
         });
         assert!(sub_adv_sim.apply_substitution(TeamSide::Away, 2, 2));
         sub_adv_sim.flush_pending_advantage_card();
