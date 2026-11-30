@@ -218,6 +218,186 @@ const PARRY_REST_SPEED_MPS: f64 = 1.0;
 /// A followed parry is resolved at the latest this many ticks after the save.
 const PARRY_FOLLOW_TICKS: u32 = 240;
 
+// ---------------------------------------------------------------------------------------------
+// Round 6 (measurement round): defending, pressing, pass mix, shots and xG, punishing errors,
+// referee events, contact episodes and keeper hand-holds. See `metric_definitions` for each key.
+// ---------------------------------------------------------------------------------------------
+
+/// A defender this close (m) to the opponent's carrier is pressing him (`press.*`).
+const PRESS_RADIUS_M: f64 = 2.0;
+/// Opponent pair closer than this (m) is in body contact (`contact.*`): the sim's 0.81 m contact
+/// shell plus its 1 cm slop, the same threshold as `human.contact.*`.
+const CONTACT_M: f64 = HUMAN_CONTACT_M;
+/// Window (ticks) after a turnover won in the opponent's half for `punish.*`.
+const PUNISH_WINDOW_TICKS: u32 = 10 * TICKS_PER_SECOND;
+/// A pass whose intended target is at least this share of the pitch width across from the passer
+/// is a switch (StatsBomb Open Data spec: "ball transitioned at least 50% of the pitch").
+const SWITCH_WIDTH_FRAC: f64 = 0.5;
+/// A pass whose direction is within this many degrees of the attacking direction is forward
+/// (sideways is 75-105 degrees in the Opta-based augmented possession framework, LJMU).
+const FORWARD_MAX_DEG: f64 = 75.0;
+/// xG of a penalty kick (Soccermatics lesson 2 convention).
+const PENALTY_XG: f64 = 0.8;
+/// The xG model's fitted region: shots farther than this (m) from the goal line are evaluated at it.
+const XG_MAX_X_M: f64 = 40.0;
+/// Keeper hand-hold thresholds (s): the Laws' former six-second rule and the 2025/26 eight seconds.
+const GK_HOLD_SIX_S: f64 = 6.0;
+const GK_HOLD_EIGHT_S: f64 = 8.0;
+/// Pass kinds of `pass.*` by the passer's `recent_kick_kind` on the launch tick (1 / 2 / 3).
+const PASS_KINDS: [&str; 3] = ["ground", "through", "lofted"];
+/// Foul kinds of `ref.fouls.<kind>_per_10min`, always emitted (0 when absent); see [`foul_kind`].
+const FOUL_KINDS: [&str; 3] = ["challenge", "double_touch", "other"];
+
+/// Foul kind for `ref.fouls.<kind>_per_10min`. The `Foul` event carries no kind field yet, so this
+/// reads the detail text the sim writes; when `MatchEventType` or the event gains foul kinds, map
+/// them here and add the name to [`FOUL_KINDS`] (and its definition).
+fn foul_kind(ev: &psfc_sim::MatchEvent) -> &'static str {
+    let d = ev.detail.to_ascii_lowercase();
+    if d.contains("double-touch") || d.contains("double touch") {
+        "double_touch"
+    } else if d.starts_with("foul by") {
+        "challenge"
+    } else {
+        "other"
+    }
+}
+
+/// Open-play expected goals of a shot `x_m` metres from the attacked goal line and `c_m` metres
+/// from the pitch's long axis, for a goal `goal_w_m` wide: the Soccermatics lesson-2 logistic model
+/// (D. Sumpter, "Fitting the xG model", soccermatics.readthedocs.io) fitted on the 8,451 non-penalty
+/// shots of Wyscout's public Premier League 2017/18 event data (Pappalardo et al. 2019, Scientific
+/// Data 6:236):
+/// `logit = 0.5103 + 0.6338 a - 0.2798 d + 0.1243 x - 0.0300 c + 0.0014 x^2 + 0.0041 c^2 - 0.1251 a x`,
+/// with d = sqrt(x^2 + c^2) and a the angle (rad) the goal mouth subtends. `x` is clamped to the
+/// fitted region (<= 40 m), beyond which the quadratic terms rise.
+pub fn xg_open_play(x_m: f64, c_m: f64, goal_w_m: f64) -> f64 {
+    let x = x_m.clamp(0.1, XG_MAX_X_M);
+    let c = c_m.abs();
+    let d = (x * x + c * c).sqrt();
+    let mut a = (goal_w_m * x / (x * x + c * c - (goal_w_m / 2.0).powi(2))).atan();
+    if a < 0.0 {
+        a += std::f64::consts::PI;
+    }
+    let logit = 0.5103 + 0.6338 * a - 0.2798 * d + 0.1243 * x - 0.0300 * c + 0.0014 * x * x
+        + 0.0041 * c * c
+        - 0.1251 * a * x;
+    1.0 / (1.0 + (-logit).exp())
+}
+
+/// One tracked open-play pass of a side (round 6), from its launch to its next owner / kicker.
+#[derive(Clone, Copy)]
+struct PassTrack {
+    passer: usize,
+    /// Index into [`PASS_KINDS`].
+    kind: usize,
+    switch: bool,
+}
+
+/// How a tracked pass ended.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PassEnd {
+    Completed,
+    Intercepted,
+    Incomplete,
+}
+
+/// Round-6 per-side accumulators.
+#[derive(Default, Clone)]
+struct R6Side {
+    // Defending.
+    tackle_attempts: u64,
+    tackles_won: u64,
+    interceptions: u64,
+    interception_events: u64,
+    // Pressing (this side defending): open closing-down episode (reception tick, carrier slot).
+    close_ep: Option<(u32, usize)>,
+    close_times: Vec<f32>,
+    close_unpressed: u64,
+    receptions: u64,
+    opp_carrier_ticks: u64,
+    pressured_ticks: u64,
+    // Passing (this side's open-play passes).
+    ptrack: Option<PassTrack>,
+    pass_att: [u64; 3],
+    pass_cmp: [u64; 3],
+    switch_att: u64,
+    switch_cmp: u64,
+    forward: u64,
+    pass_len: Mean,
+    pass_intercepted: u64,
+    clearances: u64,
+    restart_passes: u64,
+    // Shooting.
+    shots: u64,
+    shot_dist: Mean,
+    xg: f64,
+    outside_box: u64,
+    penalties_taken: u64,
+    // Punishing errors: turnovers this side won in the opponent's half and the open window
+    // (t0, shot seen, goal seen).
+    high_to: u64,
+    high_win: Option<(u32, bool, bool)>,
+    high_to_shot: u64,
+    high_to_goal: u64,
+    shots_after_high: u64,
+    goals_after_high: u64,
+    // Referee events.
+    fouls: u64,
+    foul_kinds: BTreeMap<&'static str, u64>,
+    yellows: u64,
+    reds: u64,
+    pens_awarded: u64,
+    pens_conceded: u64,
+    advantages: u64,
+    // Contact episodes this side takes part in.
+    contact_carrier: u64,
+    contact_initiated: u64,
+    contact_controlled: u64,
+    // Keeper ball-in-hands holds (current run in ticks, finished holds in seconds).
+    hold_run: u32,
+    holds: Vec<f32>,
+}
+
+impl R6Side {
+    fn end_pass(&mut self, end: PassEnd) -> bool {
+        let Some(t) = self.ptrack.take() else {
+            return false;
+        };
+        match end {
+            PassEnd::Completed => {
+                self.pass_cmp[t.kind] += 1;
+                self.switch_cmp += u64::from(t.switch);
+            }
+            PassEnd::Intercepted => self.pass_intercepted += 1,
+            PassEnd::Incomplete => {}
+        }
+        end == PassEnd::Intercepted
+    }
+
+    /// Closes the punishing-error window (if any).
+    fn close_high_window(&mut self) {
+        if let Some((_, shot, goal)) = self.high_win.take() {
+            self.high_to_shot += u64::from(shot);
+            self.high_to_goal += u64::from(goal);
+        }
+    }
+
+    fn close_hold(&mut self) {
+        if self.hold_run > 0 {
+            self.holds
+                .push((f64::from(self.hold_run) / f64::from(TICKS_PER_SECOND)) as f32);
+            self.hold_run = 0;
+        }
+    }
+}
+
+/// Ends side `s`'s tracked pass; an interception is credited to the opponent.
+fn r6_end_pass(r6: &mut [R6Side; 2], s: usize, end: PassEnd) {
+    if r6[s].end_pass(end) {
+        r6[1 - s].interceptions += 1;
+    }
+}
+
 /// Round 5: one goalkeeper dive being followed from its first Diving tick.
 #[derive(Clone, Copy)]
 struct DiveTrack {
@@ -457,6 +637,15 @@ pub struct AnalysisReport {
     pub tool: String,
     pub reports: Vec<ConfigReport>,
     pub definitions: BTreeMap<String, String>,
+    /// Round 6: preset name(s) of the run (absent in older reports).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
+    /// Round 6: level distinctness, ladder, parity and reference-band summaries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<crate::summary::Summaries>,
+    /// Round 6: wall-clock seconds of the run (machine-dependent; not part of determinism).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wall_time_s: Option<f64>,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -972,6 +1161,24 @@ pub fn analyze_seed(cfg: &AnalyzeConfig, seed: u64) -> Result<SeedReport, String
         .saturating_add(6_000);
     // Round 4: last open-play ball owner (side, tick), for turnover detection.
     let mut last_owner: Option<(TeamSide, u32)> = None;
+    // Round 6: per-side accumulators, per-slot tackle state of the previous tick, per opponent
+    // pair contact state, last open-play owner (side index, slot) for receptions, and the phase
+    // of the previous tick (restart passes, penalty shots).
+    let mut r6 = [R6Side::default(), R6Side::default()];
+    let mut tackling_prev: [Vec<bool>; 2] = [Vec::new(), Vec::new()];
+    let mut contact_run: Vec<bool> = vec![false; n_flat * n_flat];
+    let (mut contact_eps, mut contact_offball) = (0_u64, 0_u64);
+    let mut last_owner_slot: Option<(usize, usize)> = None;
+    let mut prev_open = false;
+    let mut prev_pen: Option<TeamSide> = None;
+    let pitch_w = sim.state().format.pitch_width_mm as f64 / 1_000.0;
+    let goal_w = sim.state().format.goal_width_mm as f64 / 1_000.0;
+    let is_tackling = |p: &PlayerState| {
+        matches!(
+            p.action,
+            PlayerActionState::Tackling { .. } | PlayerActionState::Sliding { .. }
+        )
+    };
     while !sim.is_finished() && sim.state().tick < safety_cap {
         // Auto-piloted human sides get the side-effect-free CPU suggestion for the current state
         // (computed outside `tick`, as `suggest_cpu_input` requires); CPU sides ignore the frame.
@@ -991,6 +1198,20 @@ pub fn analyze_seed(cfg: &AnalyzeConfig, seed: u64) -> Result<SeedReport, String
         let st = sim.state();
         let open = matches!(st.phase, MatchPhase::OpenPlay);
         let swapped = st.second_half_swapped();
+        // Round 6: phase of the previous tick (a set piece or kick-off is taken on the tick the
+        // phase turns OpenPlay, so a pass launched with `!was_open` is a restart delivery).
+        let was_open = std::mem::replace(&mut prev_open, open);
+        let pen_taker = std::mem::replace(
+            &mut prev_pen,
+            match st.phase {
+                MatchPhase::SetPiece {
+                    kind: psfc_sim::RestartKind::PenaltyKick,
+                    team,
+                    ..
+                } => Some(team),
+                _ => None,
+            },
+        );
 
         // GK line distance (all ticks, so shots during any phase can be looked up).
         let mut gk_row = [0.0_f32; 2];
@@ -1102,11 +1323,163 @@ pub fn analyze_seed(cfg: &AnalyzeConfig, seed: u64) -> Result<SeedReport, String
             }
         }
 
+        // ---------------- Round 6: event-driven metrics (every phase) ----------------
+        for ev in &events {
+            let s = ev.team.index();
+            let o = 1 - s;
+            let slot = ev
+                .footballer_id
+                .as_ref()
+                .and_then(|id| st.players[s].iter().position(|p| &p.footballer_id == id));
+            if matches!(ev.event_type, MatchEventType::Pass | MatchEventType::Shot) {
+                // The kicker played the ball: that ends the opponent's tracked pass (lost to this
+                // side) and this side's own (completed first time, unless he is its passer).
+                r6_end_pass(&mut r6, o, PassEnd::Intercepted);
+                let own = if r6[s].ptrack.is_some_and(|t| Some(t.passer) != slot) {
+                    PassEnd::Completed
+                } else {
+                    PassEnd::Incomplete
+                };
+                r6_end_pass(&mut r6, s, own);
+            }
+            match ev.event_type {
+                MatchEventType::Pass => {
+                    let pf = st.ball.pass_in_flight.as_ref().filter(|pf| {
+                        pf.team == ev.team && pf.launched_tick == ev.tick && Some(pf.passer_idx) == slot
+                    });
+                    match (pf, slot) {
+                        // Only clearances launch without a pass in flight.
+                        _ if st.ball.pass_in_flight.is_none() => r6[s].clearances += 1,
+                        (Some(_), _) if !was_open => r6[s].restart_passes += 1,
+                        (Some(pf), Some(k)) => {
+                            let sign = ev.team.attack_sign(swapped) as f64;
+                            let from = v2(st.players[s][k].pos);
+                            let to = v2(pf.target_pos);
+                            let (dx, dy) = ((to.0 - from.0) * sign, to.1 - from.1);
+                            let kind = match st.players[s][k].recent_kick_kind {
+                                2 => 1,
+                                3 => 2,
+                                _ => 0,
+                            };
+                            let switch = dy.abs() >= SWITCH_WIDTH_FRAC * pitch_w;
+                            let forward =
+                                dx > 0.0 && dy.abs().atan2(dx).to_degrees() < FORWARD_MAX_DEG;
+                            let a = &mut r6[s];
+                            a.pass_att[kind] += 1;
+                            a.switch_att += u64::from(switch);
+                            a.forward += u64::from(forward);
+                            a.pass_len.add(dx.hypot(dy));
+                            a.ptrack = Some(PassTrack {
+                                passer: k,
+                                kind,
+                                switch,
+                            });
+                        }
+                        _ => {}
+                    }
+                }
+                MatchEventType::Shot => {
+                    let origin = if st.ball.shot_launched_tick == ev.tick {
+                        v2(st.ball.shot_origin)
+                    } else if let Some(k) = slot {
+                        v2(st.players[s][k].pos)
+                    } else {
+                        (ev.pos_mm.0 as f64 / 1_000.0, ev.pos_mm.1 as f64 / 1_000.0)
+                    };
+                    // Depth from the attacked goal line = the defending side's own goal line.
+                    let (_, inbox, depth) = box_flags(st, ev.team.opponent(), origin);
+                    let a = &mut r6[s];
+                    a.shots += 1;
+                    a.shot_dist.add(depth.hypot(origin.1));
+                    a.outside_box += u64::from(!inbox);
+                    a.xg += if pen_taker == Some(ev.team) {
+                        a.penalties_taken += 1;
+                        PENALTY_XG
+                    } else {
+                        xg_open_play(depth, origin.1, goal_w)
+                    };
+                    if let Some(w) = &mut a.high_win {
+                        if ev.tick.saturating_sub(w.0) <= PUNISH_WINDOW_TICKS {
+                            w.1 = true;
+                            a.shots_after_high += 1;
+                        }
+                    }
+                }
+                MatchEventType::Tackle => {
+                    r6[s].tackles_won += 1;
+                    // A won tackle without a tackle action (the AI's step-in claim) is an attempt too.
+                    let in_action = slot.is_some_and(|k| {
+                        is_tackling(&st.players[s][k])
+                            || tackling_prev[s].get(k).copied().unwrap_or(false)
+                    });
+                    r6[s].tackle_attempts += u64::from(!in_action);
+                }
+                MatchEventType::Interception => r6[s].interception_events += 1,
+                MatchEventType::Foul => {
+                    r6[s].fouls += 1;
+                    *r6[s].foul_kinds.entry(foul_kind(ev)).or_insert(0) += 1;
+                }
+                MatchEventType::YellowCard => r6[s].yellows += 1,
+                MatchEventType::RedCard => r6[s].reds += 1,
+                MatchEventType::PenaltyKick => {
+                    r6[s].pens_awarded += 1;
+                    r6[o].pens_conceded += 1;
+                }
+                MatchEventType::Advantage => r6[s].advantages += 1,
+                _ => {}
+            }
+        }
+        for s in 0..2 {
+            // Tackle attempts: onsets of a tackle or slide action in open play.
+            let ps = &st.players[s];
+            if tackling_prev[s].len() != ps.len() {
+                tackling_prev[s] = vec![false; ps.len()];
+            }
+            for (i, p) in ps.iter().enumerate() {
+                let t = is_tackling(p);
+                r6[s].tackle_attempts += u64::from(open && t && !tackling_prev[s][i]);
+                tackling_prev[s][i] = t;
+            }
+            // Keeper ball-in-hands holds (any phase).
+            let side = if s == 0 { TeamSide::Home } else { TeamSide::Away };
+            if st.ball.owner == Some((side, 0)) && st.ball.gk_hold_ticks > 0 {
+                r6[s].hold_run += 1;
+            } else {
+                r6[s].close_hold();
+            }
+        }
+        // Tracked passes end at a stoppage (incomplete) or at the next owner.
+        if !open {
+            for s in 0..2 {
+                r6_end_pass(&mut r6, s, PassEnd::Incomplete);
+            }
+        } else if let Some((os, oi)) = st.ball.owner {
+            for s in 0..2 {
+                if let Some(t) = r6[s].ptrack {
+                    let end = if os.index() != s {
+                        PassEnd::Intercepted
+                    } else if oi != t.passer {
+                        PassEnd::Completed
+                    } else {
+                        PassEnd::Incomplete
+                    };
+                    r6_end_pass(&mut r6, s, end);
+                }
+            }
+        }
+
         // Goals conceded with GK position at the shot.
         for side in [TeamSide::Home, TeamSide::Away] {
             let s = side.index();
             let scored = st.score[s].saturating_sub(prev_score[s]);
             for _ in 0..scored {
+                let a = &mut r6[s];
+                if let Some(w) = &mut a.high_win {
+                    if st.tick.saturating_sub(w.0) <= PUNISH_WINDOW_TICKS {
+                        w.2 = true;
+                        a.goals_after_high += 1;
+                    }
+                }
                 let conceding = side.opponent().index();
                 acc[conceding].goals_conceded += 1;
                 if last_parry_tick[conceding]
@@ -1177,7 +1550,24 @@ pub fn analyze_seed(cfg: &AnalyzeConfig, seed: u64) -> Result<SeedReport, String
             }
         }
 
+        // Round 6: a punishing-error window closes after 10 s or at a stoppage (the goal tick
+        // itself was counted above).
+        for a in &mut r6 {
+            if a
+                .high_win
+                .is_some_and(|w| !open || st.tick.saturating_sub(w.0) > PUNISH_WINDOW_TICKS)
+            {
+                a.close_high_window();
+            }
+        }
+
         if !open {
+            // Round 6: a stoppage drops open closing-down episodes and contact episodes.
+            for a in &mut r6 {
+                a.close_ep = None;
+            }
+            last_owner_slot = None;
+            contact_run.iter_mut().for_each(|c| *c = false);
             for side in [TeamSide::Home, TeamSide::Away] {
                 let a = &mut acc[side.index()];
                 a.gk_prev_in6 = None;
@@ -1234,6 +1624,14 @@ pub fn analyze_seed(cfg: &AnalyzeConfig, seed: u64) -> Result<SeedReport, String
                         shape_done: false,
                         static_done: false,
                     });
+                    // Round 6: a turnover won in the opponent's half opens a punishing window.
+                    let sign_o = os.attack_sign(swapped) as f64;
+                    if f(st.players[os.index()][oi].pos.x) * sign_o > 0.0 {
+                        let w = &mut r6[os.index()];
+                        w.close_high_window();
+                        w.high_to += 1;
+                        w.high_win = Some((st.tick, false, false));
+                    }
                 }
             }
             last_owner = Some((os, st.tick));
@@ -1353,6 +1751,44 @@ pub fn analyze_seed(cfg: &AnalyzeConfig, seed: u64) -> Result<SeedReport, String
                 a.trans_ep = None;
             } else {
                 a.trans_ep = Some(ep);
+            }
+        }
+
+        // ---------------- Round 6: closing down and pressure on the carrier ----------------
+        if let Some((os, oi)) = carrier {
+            let o = os.index();
+            let d = 1 - o;
+            // Possession moved on from an open episode's carrier before anyone closed him down.
+            for (dd, a) in r6.iter_mut().enumerate() {
+                if a.close_ep.is_some_and(|(_, ci)| 1 - dd != o || ci != oi) {
+                    a.close_unpressed += 1;
+                    a.close_ep = None;
+                }
+            }
+            let new_reception = last_owner_slot != Some((o, oi));
+            last_owner_slot = Some((o, oi));
+            if oi != 0 {
+                let cpos = v2(st.players[o][oi].pos);
+                // Any on-pitch player of the defending side, the keeper included.
+                let pressed = st.players[d]
+                    .iter()
+                    .any(|p| !p.sent_off && dist(v2(p.pos), cpos) <= PRESS_RADIUS_M);
+                let a = &mut r6[d];
+                a.opp_carrier_ticks += 1;
+                a.pressured_ticks += u64::from(pressed);
+                if new_reception {
+                    a.receptions += 1;
+                    a.close_ep = Some((st.tick, oi));
+                }
+                if let Some((t0, _)) = a.close_ep {
+                    if pressed {
+                        a.close_times.push(
+                            (f64::from(st.tick.saturating_sub(t0)) / f64::from(TICKS_PER_SECOND))
+                                as f32,
+                        );
+                        a.close_ep = None;
+                    }
+                }
             }
         }
 
@@ -1557,6 +1993,37 @@ pub fn analyze_seed(cfg: &AnalyzeConfig, seed: u64) -> Result<SeedReport, String
                     let d = pair.map_or(f64::INFINITY, |(x, y)| {
                         ((x.0 - y.0).powi(2) + (x.1 - y.1).powi(2)).sqrt()
                     });
+                    // Round 6: opponent-pair contact episodes, counted on their first tick.
+                    if cls == COLL_OPP {
+                        let touching = d < CONTACT_M;
+                        if touching && !contact_run[idx] {
+                            contact_eps += 1;
+                            let (sa, sb) = (a / per_side, b / per_side);
+                            match carrier_flat {
+                                Some(c) if c == a => r6[sa].contact_carrier += 1,
+                                Some(c) if c == b => r6[sb].contact_carrier += 1,
+                                _ => contact_offball += 1,
+                            }
+                            // Initiator: the body closing faster along the centre line (the
+                            // previous tick's velocities when that tick was open play).
+                            let (x, y) = pair.unwrap_or_default();
+                            let (ux, uy) = if d > 1e-9 {
+                                ((y.0 - x.0) / d, (y.1 - x.1) / d)
+                            } else {
+                                (0.0, 0.0)
+                            };
+                            let va = prev_flat_vel[a].unwrap_or_else(|| vel_of(a));
+                            let vb = prev_flat_vel[b].unwrap_or_else(|| vel_of(b));
+                            let (ca, cb) = (va.0 * ux + va.1 * uy, -(vb.0 * ux + vb.1 * uy));
+                            r6[if ca >= cb { sa } else { sb }].contact_initiated += 1;
+                            for (k, sk) in [(a, sa), (b, sb)] {
+                                if st.controlled_idx[sk] == k % per_side {
+                                    r6[sk].contact_controlled += 1;
+                                }
+                            }
+                        }
+                        contact_run[idx] = touching;
+                    }
                     let jostle = match (jostle_of(a), jostle_of(b)) {
                         (Some((pa_, ta)), Some((pb_, tb))) if pa_ == b && pb_ == a => {
                             Some(ta.max(tb))
@@ -2106,6 +2573,10 @@ pub fn analyze_seed(cfg: &AnalyzeConfig, seed: u64) -> Result<SeedReport, String
     let st = sim.state();
     for a in &mut acc {
         dive_finish(a, st.tick);
+    }
+    for a in &mut r6 {
+        a.close_high_window();
+        a.close_hold();
     }
     let final_hash_hex = format!("{:016x}", sim.state_hash());
     let total_poss = (st.possession_ticks[0] + st.possession_ticks[1]).max(1) as f64;
@@ -2698,6 +3169,117 @@ pub fn analyze_seed(cfg: &AnalyzeConfig, seed: u64) -> Result<SeedReport, String
                 per_pmin(a.flips_cause[c], a.player_ticks),
             );
         }
+
+        // ---------------- Round 6 ----------------
+        let r = &r6[s];
+        let ins = |m: &mut Metrics, k: &str, v: f64| {
+            m.insert(k.to_string(), v);
+        };
+        // Defending.
+        ins(m, "def.tackle_attempts_per_10min", per10(r.tackle_attempts));
+        ins(m, "def.tackles_won_per_10min", per10(r.tackles_won));
+        if r.tackle_attempts > 0 {
+            ins(m, "def.tackle_success_pct", pct(r.tackles_won, r.tackle_attempts));
+        }
+        ins(m, "def.interceptions_per_10min", per10(r.interceptions));
+        ins(m, "def.interception_events_per_10min", per10(r.interception_events));
+        // Pressing.
+        let mut ct = r.close_times.clone();
+        if !ct.is_empty() {
+            let mean = ct.iter().map(|&v| f64::from(v)).sum::<f64>() / ct.len() as f64;
+            ins(m, "press.closing_down_mean_s", mean);
+            ins(m, "press.closing_down_median_s", percentile(&mut ct, 0.5));
+        }
+        let resolved = ct.len() as u64 + r.close_unpressed;
+        if resolved > 0 {
+            ins(m, "press.closing_down_unpressed_pct", pct(r.close_unpressed, resolved));
+        }
+        ins(m, "press.receptions_per_10min", per10(r.receptions));
+        if r.opp_carrier_ticks > 0 {
+            ins(m, "press.pressure_share_pct", pct(r.pressured_ticks, r.opp_carrier_ticks));
+        }
+        // Passing.
+        let att: u64 = r.pass_att.iter().sum();
+        let cmp: u64 = r.pass_cmp.iter().sum();
+        ins(m, "pass.attempts_per_10min", per10(att));
+        if att > 0 {
+            for (k, name) in PASS_KINDS.iter().enumerate() {
+                ins(m, &format!("pass.{name}_share_pct"), pct(r.pass_att[k], att));
+            }
+            ins(m, "pass.switch_share_pct", pct(r.switch_att, att));
+            ins(m, "pass.forward_share_pct", pct(r.forward, att));
+            ins(m, "pass.mean_length_m", r.pass_len.get());
+            ins(m, "pass.completion_pct", pct(cmp, att));
+            ins(m, "pass.intercepted_pct", pct(r.pass_intercepted, att));
+        }
+        for (k, name) in PASS_KINDS.iter().enumerate() {
+            if r.pass_att[k] > 0 {
+                ins(m, &format!("pass.completion.{name}_pct"), pct(r.pass_cmp[k], r.pass_att[k]));
+            }
+        }
+        if r.switch_att > 0 {
+            ins(m, "pass.completion.switch_pct", pct(r.switch_cmp, r.switch_att));
+        }
+        ins(m, "pass.clearances_per_10min", per10(r.clearances));
+        ins(m, "pass.restart_passes_per_10min", per10(r.restart_passes));
+        // Shooting.
+        ins(m, "shot.count", r.shots as f64);
+        ins(m, "shot.per_10min", per10(r.shots));
+        ins(m, "shot.xg", r.xg);
+        ins(m, "shot.xg_per_10min", if open_min > 0.0 { r.xg * 10.0 / open_min } else { 0.0 });
+        ins(m, "shot.penalties", r.penalties_taken as f64);
+        let (stat_shots, stat_sot) = (m["match.shots"], m["match.shots_on_target"]);
+        if stat_shots > 0.0 {
+            ins(m, "shot.sot_pct", 100.0 * stat_sot / stat_shots);
+            ins(m, "shot.goals_per_shot", f64::from(st.score[s]) / stat_shots);
+        }
+        if r.shots > 0 {
+            ins(m, "shot.mean_distance_m", r.shot_dist.get());
+            ins(m, "shot.xg_per_shot", r.xg / r.shots as f64);
+            ins(m, "shot.outside_box_pct", pct(r.outside_box, r.shots));
+        }
+        // Punishing errors.
+        ins(m, "punish.high_turnovers_won_per_10min", per10(r.high_to));
+        ins(m, "punish.shots_within_10s_per_10min", per10(r.shots_after_high));
+        ins(m, "punish.goals_within_10s_per_10min", per10(r.goals_after_high));
+        if r.high_to > 0 {
+            ins(m, "punish.shot_pct_of_high_turnovers", pct(r.high_to_shot, r.high_to));
+            ins(m, "punish.goal_pct_of_high_turnovers", pct(r.high_to_goal, r.high_to));
+        }
+        // Referee events.
+        ins(m, "ref.fouls", r.fouls as f64);
+        ins(m, "ref.fouls_per_10min", per10(r.fouls));
+        for k in FOUL_KINDS {
+            let c = r.foul_kinds.get(k).copied().unwrap_or(0);
+            ins(m, &format!("ref.fouls.{k}_per_10min"), per10(c));
+        }
+        ins(m, "ref.yellow_cards", r.yellows as f64);
+        ins(m, "ref.red_cards", r.reds as f64);
+        ins(m, "ref.yellow_cards_per_10min", per10(r.yellows));
+        ins(m, "ref.red_cards_per_10min", per10(r.reds));
+        if r.yellows > 0 {
+            ins(m, "ref.fouls_per_yellow", r.fouls as f64 / r.yellows as f64);
+        }
+        ins(m, "ref.penalties_awarded", r.pens_awarded as f64);
+        ins(m, "ref.penalties_conceded", r.pens_conceded as f64);
+        ins(m, "ref.advantages_played", r.advantages as f64);
+        // Contact (episodes_per_10min / off_ball_* are match-level, identical in both maps).
+        ins(m, "contact.episodes_per_10min", per10(contact_eps));
+        ins(m, "contact.off_ball_episodes_per_10min", per10(contact_offball));
+        ins(m, "contact.carrier_episodes_per_10min", per10(r.contact_carrier));
+        ins(m, "contact.initiated_per_10min", per10(r.contact_initiated));
+        ins(m, "contact.controlled_player_episodes_per_10min", per10(r.contact_controlled));
+        // Keeper ball-in-hands holds.
+        ins(m, "gk.hands.holds", r.holds.len() as f64);
+        let hold_max = r.holds.iter().fold(0.0_f64, |x, &v| x.max(f64::from(v)));
+        if !r.holds.is_empty() {
+            let mean = r.holds.iter().map(|&v| f64::from(v)).sum::<f64>() / r.holds.len() as f64;
+            ins(m, "gk.hands.hold_mean_s", mean);
+        }
+        ins(m, "gk.hands.hold_max_s", hold_max);
+        let over = |t: f64| r.holds.iter().filter(|&&v| f64::from(v) > t).count() as f64;
+        ins(m, "gk.hands.gt6s_count", over(GK_HOLD_SIX_S));
+        ins(m, "gk.hands.gt8s_count", over(GK_HOLD_EIGHT_S));
     }
 
     let mut match_metrics = Metrics::new();
@@ -2754,29 +3336,12 @@ fn mean_maps<'a>(maps: impl Iterator<Item = &'a Metrics>) -> Metrics {
         .collect()
 }
 
-/// Runs all seeds of `cfg` (in parallel threads; each match is independent and deterministic).
-pub fn analyze_config(cfg: &AnalyzeConfig, keep_per_seed: bool) -> Result<ConfigReport, String> {
-    let seeds: Vec<u64> = (0..u64::from(cfg.seeds.max(1)))
-        .map(|i| cfg.seed_base + i)
-        .collect();
-    let results: Vec<Result<SeedReport, String>> = std::thread::scope(|scope| {
-        let handles: Vec<_> = seeds
-            .iter()
-            .map(|&seed| scope.spawn(move || analyze_seed(cfg, seed)))
-            .collect();
-        handles
-            .into_iter()
-            .map(|h| {
-                h.join()
-                    .unwrap_or_else(|_| Err("analysis thread panicked".to_string()))
-            })
-            .collect()
-    });
-    let per_seed = results.into_iter().collect::<Result<Vec<_>, _>>()?;
+/// Assembles a config report from its seeds' reports.
+fn config_report(cfg: &AnalyzeConfig, per_seed: Vec<SeedReport>, keep_per_seed: bool) -> ConfigReport {
     let mean_home = mean_maps(per_seed.iter().map(|r| &r.home));
     let mean_away = mean_maps(per_seed.iter().map(|r| &r.away));
     let mean_teams = mean_maps([&mean_home, &mean_away].into_iter());
-    Ok(ConfigReport {
+    ConfigReport {
         id: cfg.id(),
         label: cfg.label(),
         command: cfg.command_line(),
@@ -2788,6 +3353,122 @@ pub fn analyze_config(cfg: &AnalyzeConfig, keep_per_seed: bool) -> Result<Config
         mean_away,
         mean_teams,
         per_seed: if keep_per_seed { per_seed } else { Vec::new() },
+    }
+}
+
+/// Default worker count: the machine's available parallelism.
+pub fn default_jobs() -> usize {
+    std::thread::available_parallelism().map_or(4, std::num::NonZeroUsize::get)
+}
+
+/// Runs every (config, seed) match on at most `jobs` worker threads. Each match is independent
+/// and deterministic, so the result does not depend on `jobs` or on scheduling; 11v11 matches
+/// are queued first (longest first) to keep the workers busy to the end.
+pub fn analyze_configs(
+    cfgs: &[AnalyzeConfig],
+    jobs: usize,
+    keep_per_seed: bool,
+) -> Result<Vec<ConfigReport>, String> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
+    let mut tasks: Vec<(usize, u64)> = cfgs
+        .iter()
+        .enumerate()
+        .flat_map(|(ci, c)| (0..u64::from(c.seeds.max(1))).map(move |i| (ci, c.seed_base + i)))
+        .collect();
+    tasks.sort_by_key(|&(ci, _)| u8::from(!matches!(cfgs[ci].format, FormatKind::ElevenASide)));
+    let next = AtomicUsize::new(0);
+    let done: Mutex<Vec<(usize, Result<SeedReport, String>)>> = Mutex::new(Vec::with_capacity(tasks.len()));
+    let workers = jobs.clamp(1, tasks.len().max(1));
+    let panicked = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                scope.spawn(|| loop {
+                    let k = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(&(ci, seed)) = tasks.get(k) else {
+                        break;
+                    };
+                    let r = analyze_seed(&cfgs[ci], seed);
+                    done.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((k, r));
+                })
+            })
+            .collect();
+        // Join every worker (no short circuit) before looking at the outcome.
+        let failed: Vec<bool> = handles.into_iter().map(|h| h.join().is_err()).collect();
+        failed.contains(&true)
+    });
+    if panicked {
+        return Err("analysis thread panicked".to_string());
+    }
+    let mut done = done.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
+    done.sort_by_key(|(k, _)| *k);
+    let mut per_cfg: Vec<Vec<SeedReport>> = vec![Vec::new(); cfgs.len()];
+    for (k, r) in done {
+        per_cfg[tasks[k].0].push(r?);
+    }
+    Ok(cfgs
+        .iter()
+        .zip(per_cfg)
+        .map(|(c, mut seeds)| {
+            seeds.sort_by_key(|s| s.seed);
+            config_report(c, seeds, keep_per_seed)
+        })
+        .collect())
+}
+
+/// The configs of a named preset (`--seeds`, `--seed-base` and `--minutes` apply to all).
+pub fn preset_configs(name: &str, seeds: u32, seed_base: u64, minutes: u32) -> Result<Vec<AnalyzeConfig>, String> {
+    use CpuDifficulty::{Amateur, Legendary, Professional, SemiPro, WorldClass};
+    let mk = |format, home_difficulty, away_difficulty, home_autopilot, away_autopilot| AnalyzeConfig {
+        format,
+        seeds,
+        seed_base,
+        minutes,
+        home_difficulty,
+        away_difficulty,
+        home_autopilot,
+        away_autopilot,
+    };
+    let formats = [FormatKind::FiveASide, FormatKind::ElevenASide];
+    Ok(match name {
+        "baseline" => vec![
+            mk(FormatKind::FiveASide, WorldClass, WorldClass, false, false),
+            mk(FormatKind::FiveASide, Professional, Professional, false, false),
+            mk(FormatKind::ElevenASide, Professional, Professional, false, false),
+            // Round 4: human-side code paths (auto-switch, controlled player, teammate contain).
+            mk(FormatKind::FiveASide, WorldClass, WorldClass, true, false),
+            mk(FormatKind::ElevenASide, Professional, Professional, true, false),
+        ],
+        // Round 6: CPU vs CPU at the same level, every level, both formats.
+        "levels" => formats
+            .iter()
+            .flat_map(|&f| CpuDifficulty::ALL.map(|d| mk(f, d, d, false, false)))
+            .collect(),
+        // Round 6: each adjacent pair and Legendary vs Amateur, both orientations so home
+        // advantage cancels (higher level at home first).
+        "ladder" => formats
+            .iter()
+            .flat_map(|&f| {
+                [(Amateur, SemiPro), (SemiPro, Professional), (Professional, WorldClass), (WorldClass, Legendary), (Amateur, Legendary)]
+                    .into_iter()
+                    .flat_map(move |(lo, hi)| [mk(f, hi, lo, false, false), mk(f, lo, hi, false, false)])
+            })
+            .collect(),
+        // Round 6: one auto-piloted (human code path) side against a CPU side of the same level,
+        // and the mirror.
+        "parity" => formats
+            .iter()
+            .flat_map(|&f| {
+                [Professional, WorldClass]
+                    .into_iter()
+                    .flat_map(move |d| [mk(f, d, d, true, false), mk(f, d, d, false, true)])
+            })
+            .collect(),
+        o => {
+            return Err(format!(
+                "unknown --preset '{o}' (expected baseline, levels, ladder or parity, or a comma-separated list)"
+            ))
+        }
     })
 }
 
@@ -2920,6 +3601,51 @@ pub fn metric_definitions() -> BTreeMap<String, String> {
         ("move.side_flips_cause.<cause>_per_player_min", "Round 5 (WA1). Raw side flips (move.side_flips_per_player_min) split by the earliest steering stage whose own lateral component (versus the same previous-tick velocity) flipped sign with the same 0.02 m/s dead band on the same tick pair: desired = the desired velocity before local avoidance flipped (decision side: intent, target, input); sampler = the avoidance-selected velocity flipped while the desired one did not; filter = only the filtered command flipped; limiter = none of the three flipped (motion limits, turn limiter, contact constraint; also flips without fresh psfc_sim PlayerState::steer_debug diagnostics, e.g. scripted actions). Each divided by all player-minutes, so the four sum to the raw rate."),
         ("move.heading_sign_flips_per_player_min", "Over the heading-histogram samples (speed > 1 m/s on both ticks): signed heading change theta_t = atan2(cross(vel_t-1, vel_t), dot(vel_t-1, vel_t)) in degrees. A heading sign flip is a sample where |theta_t| > 1 deg and the previous consecutive sample's |theta_t-1| > 1 deg with opposite signs (left-right-left steering wobble, independent of the 0.02 m/s lateral dead band of side flips). Count / player-minutes."),
         ("aerial.headers (+ _shot/_clear/_pass)", "Outfielder with z > 0.14 m whose recent_kick_ticks rose versus the previous tick (a new contact); split by recent_kick_kind: 4/5 shot, 3 clearance/lob, else pass/flick."),
+        // ---------------- Round 6 ----------------
+        ("general.round6", "Round 6 (measurement round). Unless stated otherwise the round-6 keys are per side; *_per_10min = count * 10 / the side's open-play minutes (the match clock only runs in open play, so at --minutes 10 a per-10-minute rate equals the per-match count). Conditional means and shares are omitted from a match without samples, so seed means average over the matches that have them. Events are read on the tick they are emitted (MatchSimulation::drain_events after every tick, all phases); the state is sampled after the same tick."),
+        ("general.pass_tracking", "Round 6. A tracked pass is a MatchEventType::Pass of the side emitted on an open-play tick whose previous tick was also open play (a kick-off or set-piece delivery is taken on the tick the phase turns OpenPlay, so those are restart passes, pass.restart_passes_per_10min) and launched with a pass in flight (BallState::pass_in_flight of that team, launched this tick, passer = the event's footballer). A Pass event with no pass in flight is a clearance (pass.clearances_per_10min). Its kind is the passer's PlayerState::recent_kick_kind on the launch tick: 1 ground, 2 through, 3 lofted (lob, cross, lofted through). It ends at the first of: a stoppage (incomplete); a Pass or Shot event by another player (a first-time kick: completed if a teammate kicked, intercepted if an opponent did); or an open-play tick with a ball owner (completed if a teammate other than the passer, intercepted if an opponent, incomplete if the passer himself). Deflections without ownership do not end it: the next owner decides, so a pass a defender touches on its way to a teammate counts as completed here, where Opta's completion ('goes to a teammate directly without a touch from an opposition player', Opta Analyst definitions) would not."),
+        ("general.reception", "Round 6. A reception is an open-play tick on which ball.owner is an outfield player (slot != 0) of the opponent who is not the last owner seen in the current open-play stretch (a loose ball between the same player's touches is not a new reception; a stoppage clears the last owner)."),
+        ("general.high_turnover", "Round 6. A turnover (general.turnover) won by this side whose new owner stands in his attacking half (x * attack_sign > 0) on the turnover tick t0 opens a 10 s (600-tick) punishing window, closed early by a stoppage (the goal tick itself still counts) or by the side's next high turnover."),
+        ("general.contact_episode", "Round 6. A contact episode is a maximal run of consecutive open-play ticks on which a home-away pair of on-pitch players has centres closer than 0.82 m (the sim's 0.81 m contact shell plus 1 cm slop, as human.contact.*; a mutual jostle at 0.58 m counts), counted once on its first tick; a stoppage ends every episode."),
+        ("def.tackle_attempts_per_10min", "Round 6. Onsets of PlayerActionState::Tackling or Sliding (a player whose action is a tackle or slide on an open-play tick and was not on the previous tick), plus won tackles (MatchEventType::Tackle) by a player who was in neither action on that or the previous tick (the AI's step-in claim, which has no tackle action), per 10 open-play minutes."),
+        ("def.tackles_won_per_10min", "Round 6. MatchEventType::Tackle events of the side (the sim emits one when a tackle, slide or step-in wins or pokes the ball away), per 10 open-play minutes."),
+        ("def.tackle_success_pct", "Round 6. 100 * tackles won / tackle attempts (as def.tackle_attempts_per_10min); omitted without attempts."),
+        ("def.interceptions_per_10min", "Round 6. Opponent tracked passes (general.pass_tracking) that end intercepted by this side: the next owner, or the next player to kick the ball first time, is a player of this side. Per 10 open-play minutes."),
+        ("def.interception_events_per_10min", "Round 6. The sim's own MatchEventType::Interception events of the side (a player gaining control while the opponent's pass is in flight), per 10 open-play minutes; for comparison with def.interceptions_per_10min."),
+        ("press.closing_down_mean_s / closing_down_median_s", "Round 6. Closing-down time: for each opponent reception (general.reception), seconds from the reception tick until the first open-play tick on which the same opponent still owns the ball and at least one of this side's on-pitch players (keeper included) is within 2 m of him (0 if already within 2 m at the reception). Mean and median (nearest rank) over closed-down receptions. Receptions whose carrier lost or released the ball first are press.closing_down_unpressed_pct; episodes cut by a stoppage are dropped."),
+        ("press.closing_down_unpressed_pct", "Round 6. % of resolved receptions (closed down + released) whose carrier released or lost the ball before any of this side's players came within 2 m."),
+        ("press.receptions_per_10min", "Round 6. Opponent receptions (general.reception) per 10 open-play minutes: the sample size of the closing-down metrics."),
+        ("press.pressure_share_pct", "Round 6. % of open-play ticks with an opposing outfield carrier (ball.owner, slot != 0) on which at least one of this side's on-pitch players (keeper included) is within 2 m of him."),
+        ("pass.attempts_per_10min", "Round 6. Tracked open-play passes of the side (general.pass_tracking) per 10 open-play minutes."),
+        ("pass.<kind>_share_pct", "Round 6. % of tracked passes by kind: ground (recent_kick_kind 1), through (2), lofted (3)."),
+        ("pass.switch_share_pct", "Round 6. % of tracked passes whose intended target (PassInFlight::target_pos) is at least 50% of the pitch width across from the passer (|dy| >= 0.5 * pitch_width): the StatsBomb Open Data switch ('ball transitioned at least 50% of the pitch', StatsBomb Open Data Specification v1.1); scaled to the format's pitch width. Switches are also counted in their kind."),
+        ("pass.forward_share_pct", "Round 6. % of tracked passes whose passer-to-target direction is within 75 degrees of the attacking direction (dx > 0 along attack_sign and atan2(|dy|, dx) < 75 deg); sideways is 75-105 deg as in the Opta-based augmented possession framework (Liverpool John Moores University research repository, 'Creating an augmented possession framework to evaluate phases of play')."),
+        ("pass.mean_length_m", "Round 6. Mean distance (m) from the passer to the pass's intended target_pos over tracked passes (the intended, not the travelled, length)."),
+        ("pass.completion_pct / pass.intercepted_pct", "Round 6. % of tracked passes completed / intercepted (general.pass_tracking). Unlike match.passes_completed_pct (the sim's own PlayerMatchStats counters over every pass, restarts included) this covers open-play passes only."),
+        ("pass.completion.<kind>_pct / pass.completion.switch_pct", "Round 6. Completion % of tracked passes of that kind (ground, through, lofted) and of switches; omitted for a kind with no attempts."),
+        ("pass.clearances_per_10min / pass.restart_passes_per_10min", "Round 6. Pass events with no pass in flight (the sim's clearances and headed clearances) and Pass events launched from a restart (kick-off, throw-in, corner, free kick, goal kick), per 10 open-play minutes; neither is a tracked pass."),
+        ("shot.count / shot.per_10min", "Round 6. MatchEventType::Shot events of the side (foot shots and headers; penalties included), per match and per 10 open-play minutes."),
+        ("shot.sot_pct", "Round 6. 100 * match.shots_on_target / match.shots (the sim's PlayerMatchStats counters, which roll back on blocks and woodwork misses); omitted without shots."),
+        ("shot.mean_distance_m", "Round 6. Mean distance (m) from the shot origin (BallState::shot_origin on the shot tick, else the shooter's position) to the centre of the attacked goal."),
+        ("shot.xg / xg_per_10min / xg_per_shot", "Round 6. Expected goals summed over the side's Shot events (per match, per 10 open-play minutes, and per shot). Per shot: 0.8 for a penalty (the shot taken from a SetPiece PenaltyKick phase on the previous tick); otherwise the open-play logistic model of D. Sumpter's Soccermatics course, lesson 2 'Fitting the xG model' (soccermatics.readthedocs.io), fitted on the 8,451 non-penalty shots of Wyscout's public Premier League 2017/18 event data (Pappalardo et al. 2019, 'A public data set of spatio-temporal match events in soccer competitions', Scientific Data 6:236): xG = 1 / (1 + exp(-L)), L = 0.5103 + 0.6338 a - 0.2798 d + 0.1243 x - 0.0300 c + 0.0014 x^2 + 0.0041 c^2 - 0.1251 a x, where x = distance from the attacked goal line (m, clamped to 0.1-40 m, the model's fitted region), c = |y| (m from the long axis), d = sqrt(x^2 + c^2) and a = the angle (rad) the goal mouth subtends at the shot (atan(w x / (x^2 + c^2 - w^2 / 4)), + pi when negative, w = goal width 7.32 m). Headers use the same model (the course fits them separately as an exercise), so headed xG is overstated."),
+        ("shot.goals_per_shot", "Round 6. The side's goals (final score, own goals by the opponent included) / match.shots; omitted without shots."),
+        ("shot.outside_box_pct", "Round 6. % of the side's shots whose origin is outside the attacked penalty area (MatchFormat penalty_box_depth / width)."),
+        ("shot.penalties", "Round 6. Shots taken as penalty kicks, per match."),
+        ("punish.high_turnovers_won_per_10min", "Round 6. Turnovers won in the opponent's half (general.high_turnover) per 10 open-play minutes."),
+        ("punish.shots_within_10s_per_10min / goals_within_10s_per_10min", "Round 6. The side's Shot events / goals inside an open punishing window (general.high_turnover), per 10 open-play minutes: chances made from errors in the opponent's build-up."),
+        ("punish.shot_pct_of_high_turnovers / goal_pct_of_high_turnovers", "Round 6. % of high turnovers whose window contains at least one shot / goal by the side ('how often chances after a defensive error are converted')."),
+        ("ref.fouls / ref.fouls_per_10min", "Round 6. MatchEventType::Foul events whose team is this side (the offending side), per match and per 10 open-play minutes. Counts every Foul event (match.fouls counts PlayerMatchStats.fouls_committed, which the sim increments only for challenge fouls)."),
+        ("ref.fouls.<kind>_per_10min", "Round 6. Foul events by kind (foul_kind in analytics.rs, from the event detail until events carry a kind): challenge ('Foul by ...': tackles, slides and body checks penalised by handle_foul), double_touch (restart double-touch infringement), other (any other Foul detail; new referee offences land here until foul_kind maps them)."),
+        ("ref.yellow_cards / red_cards (+ _per_10min)", "Round 6. MatchEventType::YellowCard / RedCard events of the side (second yellows emit both), per match and per 10 open-play minutes."),
+        ("ref.fouls_per_yellow", "Round 6. ref.fouls / ref.yellow_cards; omitted without a yellow card."),
+        ("ref.penalties_awarded / penalties_conceded", "Round 6. MatchEventType::PenaltyKick events whose team is this side (awarded) / the opponent (conceded), per match."),
+        ("ref.advantages_played", "Round 6. MatchEventType::Advantage events whose team is this side (advantage played for this side after an opponent foul), per match."),
+        ("contact.episodes_per_10min / off_ball_episodes_per_10min", "Round 6. Match-level (identical in both maps). Contact episodes (general.contact_episode) per 10 open-play minutes, and those in which neither body was the ball carrier (ball.owner) on the first tick."),
+        ("contact.carrier_episodes_per_10min", "Round 6. Contact episodes whose first tick has this side's player as the ball carrier (the carrier being contacted); off-ball + home carrier + away carrier = all episodes."),
+        ("contact.initiated_per_10min", "Round 6. Contact episodes initiated by this side: on the first tick, this side's body had the larger closing speed along the centre line (velocity . unit vector toward the other body, using the previous tick's velocities when that tick was open play; ties go to home). Home + away = all episodes."),
+        ("contact.controlled_player_episodes_per_10min", "Round 6. Contact episodes involving the side's controlled player (MatchState::controlled_idx on the first tick; the human-controlled player on an autopilot side, the CPU's active player otherwise)."),
+        ("gk.hands.holds / hold_mean_s / hold_max_s", "Round 6. A hold is a maximal run of consecutive ticks (any phase) on which ball.owner is this side's slot 0 with BallState::gk_hold_ticks > 0 (ball in the keeper's hands; the Laws' count starts at control, even with the keeper on the ground). Count per match, mean and maximum duration in seconds (mean omitted without holds)."),
+        ("gk.hands.gt6s_count / gt8s_count", "Round 6. Holds longer than 6 s (the six-second rule before 2025/26) and 8 s (IFAB Law 12 from 2025/26: a corner to the opponents), per match. Expected 0."),
     ];
     d.iter()
         .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
@@ -2930,7 +3656,7 @@ pub fn metric_definitions() -> BTreeMap<String, String> {
 // Rendering
 // ---------------------------------------------------------------------------------------------
 
-fn fmt_num(v: f64) -> String {
+pub(crate) fn fmt_num(v: f64) -> String {
     if v.fract() == 0.0 && v.abs() < 1e9 {
         format!("{v:.0}")
     } else if v.abs() >= 100.0 {
@@ -2940,8 +3666,15 @@ fn fmt_num(v: f64) -> String {
     }
 }
 
-const SECTIONS: [(&str, &str); 10] = [
+const SECTIONS: [(&str, &str); 17] = [
     ("match.", "Match"),
+    ("shot.", "Shooting and xG"),
+    ("pass.", "Pass mix and completion"),
+    ("def.", "Defending: tackles and interceptions"),
+    ("press.", "Closing down and pressure"),
+    ("punish.", "Punishing errors"),
+    ("ref.", "Referee events"),
+    ("contact.", "Contact episodes"),
     ("gk.", "Goalkeeper"),
     ("shape.", "Defence and shape"),
     ("trans.", "Defensive transition"),
@@ -3011,6 +3744,12 @@ fn render_shape_envelope(out: &mut String, r: &ConfigReport) {
 
 pub fn render_markdown(report: &AnalysisReport, include_definitions: bool) -> String {
     let mut out = String::new();
+    if let Some(p) = &report.preset {
+        let _ = writeln!(out, "Preset: `{p}`\n");
+    }
+    if let Some(s) = &report.summary {
+        out.push_str(&crate::summary::render_summaries(s));
+    }
     for r in &report.reports {
         let _ = writeln!(out, "## {}\n", r.label);
         let _ = writeln!(out, "Command: `{}`\n", r.command);
@@ -3106,11 +3845,30 @@ pub fn render_markdown(report: &AnalysisReport, include_definitions: bool) -> St
     out
 }
 
-/// Before/after table for every report id present in both.
+/// A config id written before the five difficulty levels (`easy` / `normal` / `hard`) in the
+/// current labels (`amateur` / `professional` / `world_class`, as `CpuDifficulty` deserializes
+/// them), so older baselines still pair with current runs.
+fn current_id(id: &str) -> String {
+    let mut s = id.to_string();
+    for (old, new) in [("easy", "amateur"), ("normal", "professional"), ("hard", "world_class")] {
+        s = s
+            .replace(&format!("_{old}_"), &format!("_{new}_"))
+            .replace(&format!("-{old}_"), &format!("-{new}_"));
+    }
+    s
+}
+
+/// Before/after table for every report id present in both (older `easy`/`normal`/`hard` ids
+/// pair with their current labels).
 pub fn render_compare(before: &AnalysisReport, after: &AnalysisReport) -> String {
     let mut out = String::new();
     for a in &after.reports {
-        let Some(b) = before.reports.iter().find(|b| b.id == a.id) else {
+        let Some(b) = before
+            .reports
+            .iter()
+            .find(|b| b.id == a.id)
+            .or_else(|| before.reports.iter().find(|b| current_id(&b.id) == a.id))
+        else {
             let _ = writeln!(out, "## {} (no baseline with id `{}`)\n", a.label, a.id);
             continue;
         };
@@ -3144,11 +3902,82 @@ pub fn render_compare(before: &AnalysisReport, after: &AnalysisReport) -> String
 
 pub const USAGE: &str =
     "psfc-replay analyze [--format 5v5|11v11] [--seeds N=3] [--seed-base B=1] [--minutes M=10] \
-[--home-difficulty easy|normal|hard] [--away-difficulty easy|normal|hard] \
-[--home-controller cpu|autopilot] [--away-controller cpu|autopilot] [--preset baseline] \
+[--home-difficulty amateur|semi_pro|professional|world_class|legendary] [--away-difficulty ...] \
+(easy|normal|hard also accepted) [--home-controller cpu|autopilot] [--away-controller cpu|autopilot] \
+[--preset baseline|levels|ladder|parity (or a comma-separated list)] [--jobs N=cores] \
 [--json <path>] [--md <path>] [--per-seed] [--compare <baseline.json>]";
 
+pub const SUMMARIZE_USAGE: &str =
+    "psfc-replay summarize --json <report.json> [--json <more.json> ...] [--out-json <path>] [--md <path>]";
+
+/// `psfc-replay summarize`: recomputes the round-6 summaries (and refreshes the definitions) of
+/// one or more saved `analyze --json` reports, merged by config id, without re-running matches.
+/// The inputs must carry per-seed data (every `--json` report does).
+pub fn run_summarize(args: &[String]) -> Result<(), String> {
+    let (mut inputs, mut out_json, mut md_path) = (Vec::new(), None, None);
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        let v = || args.get(i + 1).cloned().ok_or_else(|| format!("missing {a} value"));
+        match a {
+            "--json" => inputs.push(v()?),
+            "--out-json" => out_json = Some(v()?),
+            "--md" => md_path = Some(v()?),
+            "--help" | "-h" => {
+                println!("{SUMMARIZE_USAGE}");
+                return Ok(());
+            }
+            o => return Err(format!("unknown argument '{o}'\n{SUMMARIZE_USAGE}")),
+        }
+        i += 2;
+    }
+    let mut merged: Option<AnalysisReport> = None;
+    for p in &inputs {
+        let raw = fs::read_to_string(p).map_err(|e| format!("failed to read '{p}': {e}"))?;
+        let r: AnalysisReport =
+            serde_json::from_str(&raw).map_err(|e| format!("invalid report JSON '{p}': {e}"))?;
+        match merged.as_mut() {
+            None => merged = Some(r),
+            Some(m) => {
+                for c in r.reports {
+                    if !m.reports.iter().any(|x| x.id == c.id) {
+                        m.reports.push(c);
+                    }
+                }
+                m.preset = match (m.preset.take(), r.preset) {
+                    (Some(a), Some(b)) => Some(format!("{a},{b}")),
+                    (a, b) => a.or(b),
+                };
+                m.wall_time_s = match (m.wall_time_s, r.wall_time_s) {
+                    (Some(a), Some(b)) => Some(a + b),
+                    (a, b) => a.or(b),
+                };
+            }
+        }
+    }
+    let mut report = merged.ok_or_else(|| format!("summarize needs at least one --json input\n{SUMMARIZE_USAGE}"))?;
+    report.summary = Some(crate::summary::summarize(&report.reports));
+    report.definitions = metric_definitions();
+    if let Some(p) = &out_json {
+        let s = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
+        fs::write(p, s).map_err(|e| format!("failed to write '{p}': {e}"))?;
+    }
+    let mut md_report = report.clone();
+    for r in &mut md_report.reports {
+        r.per_seed.clear();
+    }
+    if let Some(p) = &md_path {
+        let md = format!("# Match analytics\n\n{}", render_markdown(&md_report, true));
+        fs::write(p, md).map_err(|e| format!("failed to write '{p}': {e}"))?;
+    }
+    if let Some(s) = &report.summary {
+        println!("{}", crate::summary::render_summaries(s));
+    }
+    Ok(())
+}
+
 pub fn run_analyze(args: &[String]) -> Result<(), String> {
+    let started = std::time::Instant::now();
     let mut format = FormatKind::FiveASide;
     let mut seeds = 3_u32;
     let mut seed_base = 1_u64;
@@ -3162,6 +3991,7 @@ pub fn run_analyze(args: &[String]) -> Result<(), String> {
     let mut preset: Option<String> = None;
     let mut home_ap = false;
     let mut away_ap = false;
+    let mut jobs = default_jobs();
     let parse_controller = |v: &str| -> Result<bool, String> {
         match v.to_ascii_lowercase().as_str() {
             "cpu" => Ok(false),
@@ -3227,6 +4057,13 @@ pub fn run_analyze(args: &[String]) -> Result<(), String> {
                 i += 1;
                 preset = Some(val(i, a)?);
             }
+            "--jobs" => {
+                i += 1;
+                jobs = val(i, a)?.parse().map_err(|_| "invalid --jobs")?;
+                if jobs == 0 {
+                    return Err("--jobs must be >= 1".into());
+                }
+            }
             "--per-seed" => per_seed = true,
             "--help" | "-h" => {
                 println!("{USAGE}");
@@ -3251,80 +4088,35 @@ pub fn run_analyze(args: &[String]) -> Result<(), String> {
             home_autopilot: home_ap,
             away_autopilot: away_ap,
         }],
-        Some("baseline") => vec![
-            AnalyzeConfig {
-                format: FormatKind::FiveASide,
-                seeds,
-                seed_base,
-                minutes,
-                home_difficulty: CpuDifficulty::WorldClass,
-                away_difficulty: CpuDifficulty::WorldClass,
-                home_autopilot: false,
-                away_autopilot: false,
-            },
-            AnalyzeConfig {
-                format: FormatKind::FiveASide,
-                seeds,
-                seed_base,
-                minutes,
-                home_difficulty: CpuDifficulty::Professional,
-                away_difficulty: CpuDifficulty::Professional,
-                home_autopilot: false,
-                away_autopilot: false,
-            },
-            AnalyzeConfig {
-                format: FormatKind::ElevenASide,
-                seeds,
-                seed_base,
-                minutes,
-                home_difficulty: CpuDifficulty::Professional,
-                away_difficulty: CpuDifficulty::Professional,
-                home_autopilot: false,
-                away_autopilot: false,
-            },
-            // Round 4: human-side code paths (auto-switch, controlled player, teammate contain).
-            AnalyzeConfig {
-                format: FormatKind::FiveASide,
-                seeds,
-                seed_base,
-                minutes,
-                home_difficulty: CpuDifficulty::WorldClass,
-                away_difficulty: CpuDifficulty::WorldClass,
-                home_autopilot: true,
-                away_autopilot: false,
-            },
-            AnalyzeConfig {
-                format: FormatKind::ElevenASide,
-                seeds,
-                seed_base,
-                minutes,
-                home_difficulty: CpuDifficulty::Professional,
-                away_difficulty: CpuDifficulty::Professional,
-                home_autopilot: true,
-                away_autopilot: false,
-            },
-        ],
-        Some(o) => return Err(format!("unknown --preset '{o}' (expected baseline)")),
+        Some(list) => {
+            // Several presets run as one job list; a config shared by two presets runs once.
+            let mut out: Vec<AnalyzeConfig> = Vec::new();
+            for name in list.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+                for c in preset_configs(name, seeds, seed_base, minutes)? {
+                    if !out.iter().any(|o| o.id() == c.id()) {
+                        out.push(c);
+                    }
+                }
+            }
+            out
+        }
     };
 
-    let results: Vec<Result<ConfigReport, String>> = std::thread::scope(|scope| {
-        let handles: Vec<_> = configs
-            .iter()
-            .map(|c| scope.spawn(move || analyze_config(c, true)))
-            .collect();
-        handles
-            .into_iter()
-            .map(|h| {
-                h.join()
-                    .unwrap_or_else(|_| Err("analysis thread panicked".to_string()))
-            })
-            .collect()
-    });
-    let mut reports = results.into_iter().collect::<Result<Vec<_>, _>>()?;
+    let mut reports = analyze_configs(&configs, jobs, true)?;
+    let summary = crate::summary::summarize(&reports);
+    let wall = started.elapsed().as_secs_f64();
+    eprintln!(
+        "psfc-replay analyze: {} configs, {} matches, {wall:.1} s wall on {jobs} jobs",
+        configs.len(),
+        configs.iter().map(|c| c.seeds.max(1)).sum::<u32>()
+    );
     let report = AnalysisReport {
         tool: format!("psfc-replay analyze {}", env!("CARGO_PKG_VERSION")),
         reports: reports.clone(),
         definitions: metric_definitions(),
+        preset: preset.clone(),
+        summary: Some(summary),
+        wall_time_s: Some(wall),
     };
 
     // Console: tables (per-seed only when asked), definitions go to the md file.
@@ -3635,6 +4427,9 @@ mod tests {
             AnalysisReport {
                 tool: String::new(),
                 definitions: BTreeMap::new(),
+                preset: None,
+                summary: None,
+                wall_time_s: None,
                 reports: vec![ConfigReport {
                     id: cfg.id(),
                     label: cfg.label(),
@@ -3663,6 +4458,305 @@ mod tests {
         assert!(
             out.contains("| move.accel_mean_mps2 | 1 | 1.50 | +0.50 |"),
             "{out}"
+        );
+    }
+
+    /// Does a definitions-table entry cover `key`? Entries list alternatives separated by " / "
+    /// (a bare alternative takes the first one's dotted prefix), an optional "(+ _suffix)" that
+    /// applies to every alternative, and at most one `<placeholder>` per alternative.
+    fn definition_covers(def: &str, key: &str) -> bool {
+        let (body, suffix) = match def.split_once(" (+ ") {
+            Some((b, s)) => (b, Some(s.trim_end_matches(')'))),
+            None => (def, None),
+        };
+        let alts: Vec<&str> = body.split(" / ").map(str::trim).collect();
+        let prefix = alts[0].rsplit_once('.').map_or("", |(p, _)| p);
+        let matches = |pat: &str| match pat.split_once('<') {
+            None => pat == key,
+            Some((head, rest)) => rest.split_once('>').is_some_and(|(_, tail)| {
+                key.len() > head.len() + tail.len()
+                    && key.starts_with(head)
+                    && key.ends_with(tail)
+                    && key[head.len()..key.len() - tail.len()]
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_')
+            }),
+        };
+        alts.iter().any(|alt| {
+            let full = if alt.contains('.') {
+                (*alt).to_string()
+            } else {
+                format!("{prefix}.{alt}")
+            };
+            matches(&full) || suffix.is_some_and(|s| matches(&format!("{full}{s}")))
+        })
+    }
+
+    #[test]
+    fn report_floats_round_trip_bit_exact() {
+        // `--compare` and `summarize` re-read saved reports: every f64 must come back unchanged.
+        for v in [4.040_810_234_566_076_5e-8_f64, 0.1 + 0.2, 1.0 / 3.0, 87.812_345_678_901_23] {
+            let s = serde_json::to_string(&v).expect("serialize");
+            let back: f64 = serde_json::from_str(&s).expect("parse");
+            assert_eq!(back.to_bits(), v.to_bits(), "{s}");
+        }
+    }
+
+    #[test]
+    fn legacy_ids_pair_with_current_labels() {
+        assert_eq!(
+            current_id("5v5_autopilot-hard_vs_hard_10min_3x1"),
+            "5v5_autopilot-world_class_vs_world_class_10min_3x1"
+        );
+        assert_eq!(
+            current_id("11v11_normal_vs_easy_10min_3x1"),
+            "11v11_professional_vs_amateur_10min_3x1"
+        );
+        assert_eq!(
+            current_id("5v5_world_class_vs_legendary_10min_3x1"),
+            "5v5_world_class_vs_legendary_10min_3x1"
+        );
+    }
+
+    #[test]
+    fn definition_matcher() {
+        assert!(definition_covers(
+            "press.closing_down_mean_s / closing_down_median_s",
+            "press.closing_down_median_s"
+        ));
+        assert!(definition_covers("pass.<kind>_share_pct", "pass.through_share_pct"));
+        assert!(!definition_covers("pass.<kind>_share_pct", "pass.completion.through_pct"));
+        assert!(definition_covers(
+            "ref.yellow_cards / red_cards (+ _per_10min)",
+            "ref.red_cards_per_10min"
+        ));
+        assert!(definition_covers(
+            "pass.completion.<kind>_pct / pass.completion.switch_pct",
+            "pass.completion.switch_pct"
+        ));
+        assert!(!definition_covers("shot.count / shot.per_10min", "shot.xg"));
+    }
+
+    #[test]
+    fn xg_model_is_sane() {
+        let xg = |x, c| xg_open_play(x, c, 7.32);
+        // Central shots: decreasing with distance, penalty-spot open play around 0.18.
+        let central: Vec<f64> = [3.0, 5.0, 8.0, 11.0, 16.5, 25.0, 40.0]
+            .iter()
+            .map(|&x| xg(x, 0.0))
+            .collect();
+        assert!(central.windows(2).all(|w| w[0] > w[1]), "{central:?}");
+        assert!((0.15..0.22).contains(&xg(11.0, 0.0)), "{}", xg(11.0, 0.0));
+        assert!(xg(5.0, 0.0) > 0.35 && xg(40.0, 0.0) < 0.03);
+        // Wider is worse at the same depth; beyond the fitted 40 m it stays at the 40 m value.
+        assert!(xg(11.0, 0.0) > xg(11.0, 8.0) && xg(11.0, 8.0) > xg(11.0, 16.0));
+        assert_eq!(xg(60.0, 0.0), xg(40.0, 0.0));
+        for x in [0.0, 0.5, 2.0, 10.0, 30.0, 52.5] {
+            for c in [0.0, 2.0, 3.66, 10.0, 34.0] {
+                let v = xg(x, c);
+                assert!(v.is_finite() && v > 0.0 && v < 1.0, "xg({x}, {c}) = {v}");
+            }
+        }
+    }
+
+    #[test]
+    fn presets_list_the_expected_configs() {
+        let ids = |p: &str| -> Vec<String> {
+            preset_configs(p, 3, 1, 10)
+                .expect("preset")
+                .iter()
+                .map(AnalyzeConfig::id)
+                .collect()
+        };
+        // The baseline preset (and so its ids for --compare) is unchanged.
+        assert_eq!(
+            ids("baseline"),
+            [
+                "5v5_world_class_vs_world_class_10min_3x1",
+                "5v5_professional_vs_professional_10min_3x1",
+                "11v11_professional_vs_professional_10min_3x1",
+                "5v5_autopilot-world_class_vs_world_class_10min_3x1",
+                "11v11_autopilot-professional_vs_professional_10min_3x1",
+            ]
+        );
+        let levels = ids("levels");
+        assert_eq!(levels.len(), 10);
+        assert!(levels.contains(&"11v11_semi_pro_vs_semi_pro_10min_3x1".to_string()));
+        let ladder = preset_configs("ladder", 3, 1, 10).expect("ladder");
+        assert_eq!(ladder.len(), 20);
+        // Every pairing appears in both orientations.
+        for c in &ladder {
+            assert_ne!(c.home_difficulty, c.away_difficulty);
+            assert!(ladder.iter().any(|o| o.format == c.format
+                && o.home_difficulty == c.away_difficulty
+                && o.away_difficulty == c.home_difficulty));
+        }
+        assert!(ids("ladder").contains(&"5v5_legendary_vs_amateur_10min_3x1".to_string()));
+        let parity = preset_configs("parity", 3, 1, 10).expect("parity");
+        assert_eq!(parity.len(), 8);
+        assert!(parity
+            .iter()
+            .all(|c| c.home_autopilot != c.away_autopilot && c.home_difficulty == c.away_difficulty));
+        assert!(preset_configs("nope", 3, 1, 10).is_err());
+    }
+
+    #[test]
+    fn round6_metrics_are_present_and_sane() {
+        let cfg = AnalyzeConfig {
+            format: FormatKind::FiveASide,
+            seeds: 1,
+            seed_base: 2,
+            minutes: 3,
+            home_difficulty: CpuDifficulty::WorldClass,
+            away_difficulty: CpuDifficulty::Amateur,
+            home_autopilot: false,
+            away_autopilot: false,
+        };
+        let a = analyze_seed(&cfg, 2).expect("run a");
+        let b = analyze_seed(&cfg, 2).expect("run b");
+        assert_eq!(a.final_hash_hex, b.final_hash_hex);
+        assert_eq!((&a.home, &a.away), (&b.home, &b.away), "round-6 metrics are deterministic");
+        const ALWAYS: [&str; 37] = [
+            "def.tackle_attempts_per_10min",
+            "def.tackles_won_per_10min",
+            "def.interceptions_per_10min",
+            "def.interception_events_per_10min",
+            "press.receptions_per_10min",
+            "pass.attempts_per_10min",
+            "pass.clearances_per_10min",
+            "pass.restart_passes_per_10min",
+            "shot.count",
+            "shot.per_10min",
+            "shot.xg",
+            "shot.xg_per_10min",
+            "shot.penalties",
+            "punish.high_turnovers_won_per_10min",
+            "punish.shots_within_10s_per_10min",
+            "punish.goals_within_10s_per_10min",
+            "ref.fouls",
+            "ref.fouls_per_10min",
+            "ref.fouls.challenge_per_10min",
+            "ref.fouls.double_touch_per_10min",
+            "ref.fouls.other_per_10min",
+            "ref.yellow_cards",
+            "ref.red_cards",
+            "ref.yellow_cards_per_10min",
+            "ref.red_cards_per_10min",
+            "ref.penalties_awarded",
+            "ref.penalties_conceded",
+            "ref.advantages_played",
+            "contact.episodes_per_10min",
+            "contact.off_ball_episodes_per_10min",
+            "contact.carrier_episodes_per_10min",
+            "contact.initiated_per_10min",
+            "contact.controlled_player_episodes_per_10min",
+            "gk.hands.holds",
+            "gk.hands.hold_max_s",
+            "gk.hands.gt6s_count",
+            "gk.hands.gt8s_count",
+        ];
+        let defs = metric_definitions();
+        let round6 = ["def.", "press.", "pass.", "shot.", "punish.", "ref.", "contact.", "gk.hands."];
+        for side in [&a.home, &a.away] {
+            for k in ALWAYS {
+                let v = side.get(k).unwrap_or_else(|| panic!("missing {k}"));
+                assert!(v.is_finite() && *v >= 0.0, "{k} = {v}");
+            }
+            // Every round-6 key has a definition.
+            for k in side.keys().filter(|k| round6.iter().any(|p| k.starts_with(p))) {
+                assert!(
+                    defs.keys().any(|d| definition_covers(d, k)),
+                    "no definition covers {k}"
+                );
+            }
+            let g = |k: &str| side.get(k).copied();
+            // Percentages are percentages; the three pass kinds partition the tracked passes.
+            for (k, v) in side
+                .iter()
+                .filter(|(k, _)| k.ends_with("_pct") && round6.iter().any(|p| k.starts_with(p)))
+            {
+                assert!((0.0..=100.0 + 1e-9).contains(v), "{k} = {v}");
+            }
+            if g("pass.attempts_per_10min").unwrap_or(0.0) > 0.0 {
+                let kinds: f64 = PASS_KINDS
+                    .iter()
+                    .map(|n| g(&format!("pass.{n}_share_pct")).unwrap())
+                    .sum();
+                assert!((kinds - 100.0).abs() < 1e-6, "pass kinds sum to {kinds}");
+                assert!(g("pass.mean_length_m").unwrap() > 1.0);
+                assert!(
+                    g("pass.completion_pct").unwrap() + g("pass.intercepted_pct").unwrap()
+                        <= 100.0 + 1e-9
+                );
+            }
+            // Shots: the event count equals the sim's counter; xG per shot is a probability.
+            assert_eq!(g("shot.count"), g("match.shots"));
+            if let Some(x) = g("shot.xg_per_shot") {
+                assert!(x > 0.0 && x < 1.0, "xg_per_shot {x}");
+                assert!(g("shot.mean_distance_m").unwrap() > 0.5);
+            }
+            assert!(g("shot.xg").unwrap() <= g("shot.count").unwrap() + 1e-9);
+            if let (Some(m), Some(md)) = (
+                g("press.closing_down_mean_s"),
+                g("press.closing_down_median_s"),
+            ) {
+                assert!(m >= 0.0 && (0.0..=60.0).contains(&md));
+            }
+            assert!(
+                g("def.tackles_won_per_10min").unwrap()
+                    <= g("def.tackle_attempts_per_10min").unwrap() + 1e-9
+            );
+            assert!(
+                g("punish.shots_within_10s_per_10min").unwrap()
+                    <= g("shot.per_10min").unwrap() + 1e-9
+            );
+            // The keeper never holds the ball past the Laws' eight seconds.
+            assert_eq!(g("gk.hands.gt8s_count"), Some(0.0));
+            assert!(g("gk.hands.hold_max_s").unwrap() <= GK_HOLD_EIGHT_S);
+        }
+        // Contact episodes partition into off-ball and the two carriers, and into the two
+        // initiators; the match-level counts agree between the maps.
+        let (h, w) = (&a.home, &a.away);
+        let all = h["contact.episodes_per_10min"];
+        assert_eq!(all, w["contact.episodes_per_10min"]);
+        assert!(all > 0.0, "a 3-minute match has body contact");
+        let parts = h["contact.off_ball_episodes_per_10min"]
+            + h["contact.carrier_episodes_per_10min"]
+            + w["contact.carrier_episodes_per_10min"];
+        assert!((parts - all).abs() < 1e-9, "{parts} vs {all}");
+        let init = h["contact.initiated_per_10min"] + w["contact.initiated_per_10min"];
+        assert!((init - all).abs() < 1e-9, "{init} vs {all}");
+        // Each side's interceptions are the opponent's passes lost to it.
+        for (def, att) in [(h, w), (w, h)] {
+            if let Some(lost_pct) = att.get("pass.intercepted_pct") {
+                let lost = att["pass.attempts_per_10min"] * lost_pct / 100.0;
+                assert!((lost - def["def.interceptions_per_10min"]).abs() < 1e-6);
+            }
+        }
+        // Somebody passed and received in three minutes.
+        assert!(h["pass.attempts_per_10min"] + w["pass.attempts_per_10min"] > 0.0);
+        assert!(h["press.receptions_per_10min"] + w["press.receptions_per_10min"] > 0.0);
+    }
+
+    #[test]
+    fn parallel_execution_matches_sequential() {
+        let cfg = AnalyzeConfig {
+            format: FormatKind::FiveASide,
+            seeds: 2,
+            seed_base: 5,
+            minutes: 1,
+            home_difficulty: CpuDifficulty::Professional,
+            away_difficulty: CpuDifficulty::WorldClass,
+            home_autopilot: false,
+            away_autopilot: false,
+        };
+        let one = analyze_configs(std::slice::from_ref(&cfg), 1, true).expect("1 job");
+        let two = analyze_configs(std::slice::from_ref(&cfg), 2, true).expect("2 jobs");
+        assert_eq!(one[0].final_hashes, two[0].final_hashes);
+        assert_eq!(one[0].mean_teams, two[0].mean_teams);
+        assert_eq!(
+            one[0].per_seed.iter().map(|s| s.seed).collect::<Vec<_>>(),
+            [5, 6]
         );
     }
 }
