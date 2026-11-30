@@ -134,57 +134,62 @@ fn driven_human_match(seed: u64, ticks: u32, mut each: impl FnMut(u32, &MatchSta
 fn human_controlled_player_keeps_steering_authority_in_contact() {
     let mut contact_ticks = 0u32;
     let mut cpu_jostles = 0u32;
-    driven_human_match(11, 9_000, |t, st| {
-        let ctrl = st.controlled_idx[HOME];
-        let p = &st.players[HOME][ctrl];
-        // No jostle lock on any pair that includes the human.
-        assert_eq!(p.jostle_partner, 0, "tick {t}: human player {ctrl} locked in a jostle");
-        for side in [HOME, AWAY] {
-            for (i, q) in st.players[side].iter().enumerate() {
-                if side == HOME && i == ctrl {
-                    continue;
-                }
-                let partner = q.jostle_partner as usize;
-                if partner > 0 {
-                    cpu_jostles += 1;
-                    assert_ne!(partner - 1, ctrl, "tick {t}: a CPU body is jostling the human player");
+    // Two seeds: how often CPU bodies meet the driven human depends on the CPU's level profile
+    // (contain distance, timed tackles), and one seed alone gave 33 contact ticks after the
+    // five-level difficulty change; the steering bounds below are checked on every one of them.
+    for seed in [11, 12] {
+        driven_human_match(seed, 9_000, |t, st| {
+            let ctrl = st.controlled_idx[HOME];
+            let p = &st.players[HOME][ctrl];
+            // No jostle lock on any pair that includes the human.
+            assert_eq!(p.jostle_partner, 0, "tick {t}: human player {ctrl} locked in a jostle");
+            for side in [HOME, AWAY] {
+                for (i, q) in st.players[side].iter().enumerate() {
+                    if side == HOME && i == ctrl {
+                        continue;
+                    }
+                    let partner = q.jostle_partner as usize;
+                    if partner > 0 {
+                        cpu_jostles += 1;
+                        assert_ne!(partner - 1, ctrl, "tick {t}: a CPU body is jostling the human player");
+                    }
                 }
             }
-        }
-        // A contact stumble keeps him in Normal (the stick stays live), never Stumbled.
-        if p.contact_stumble_ticks > 0 {
+            // A contact stumble keeps him in Normal (the stick stays live), never Stumbled.
+            if p.contact_stumble_ticks > 0 {
+                assert!(
+                    matches!(p.action, PlayerActionState::Normal | PlayerActionState::Cooldown { .. } | PlayerActionState::Charging { .. }),
+                    "tick {t}: human contact stumble removed control ({:?})",
+                    p.action
+                );
+                assert!((600..=800).contains(&p.contact_stumble_speed_milli));
+            }
+            // Steering authority: on every open-play tick his velocity command was bounded against
+            // contact, the end-of-tick velocity never turns more than the 30 % lateral bound allows
+            // and never reverses.
+            let cmd = p.steer_debug.pre_contact;
+            if !matches!(st.phase, MatchPhase::OpenPlay)
+                || p.steer_debug.tick != st.tick
+                || !matches!(p.action, PlayerActionState::Normal)
+                || cmd.len() < Fp::from_milli(500)
+                || !p.contact.in_contact
+            {
+                return;
+            }
+            contact_ticks += 1;
+            let u = cmd.normalize_or_zero();
+            let along = p.vel.dot(u);
+            let lat = (p.vel - u.scale(along)).len();
+            assert!(along > Fp::ZERO, "tick {t}: contact reversed the human (cmd {cmd:?}, vel {:?})", p.vel);
+            // tan(heading change) <= 0.3 / 0.7 (stumble bound), plus 1 mm/s of fixed-point slack.
             assert!(
-                matches!(p.action, PlayerActionState::Normal | PlayerActionState::Cooldown { .. } | PlayerActionState::Charging { .. }),
-                "tick {t}: human contact stumble removed control ({:?})",
-                p.action
+                lat.mul(Fp::from_int(7)) <= along.mul(Fp::from_int(3)) + Fp::from_milli(7),
+                "tick {t}: contact turned the human (cmd {cmd:?}, vel {:?})",
+                p.vel
             );
-            assert!((600..=800).contains(&p.contact_stumble_speed_milli));
-        }
-        // Steering authority: on every open-play tick his velocity command was bounded against
-        // contact, the end-of-tick velocity never turns more than the 30 % lateral bound allows
-        // and never reverses.
-        let cmd = p.steer_debug.pre_contact;
-        if !matches!(st.phase, MatchPhase::OpenPlay)
-            || p.steer_debug.tick != st.tick
-            || !matches!(p.action, PlayerActionState::Normal)
-            || cmd.len() < Fp::from_milli(500)
-            || !p.contact.in_contact
-        {
-            return;
-        }
-        contact_ticks += 1;
-        let u = cmd.normalize_or_zero();
-        let along = p.vel.dot(u);
-        let lat = (p.vel - u.scale(along)).len();
-        assert!(along > Fp::ZERO, "tick {t}: contact reversed the human (cmd {cmd:?}, vel {:?})", p.vel);
-        // tan(heading change) <= 0.3 / 0.7 (stumble bound), plus 1 mm/s of fixed-point slack.
-        assert!(
-            lat.mul(Fp::from_int(7)) <= along.mul(Fp::from_int(3)) + Fp::from_milli(7),
-            "tick {t}: contact turned the human (cmd {cmd:?}, vel {:?})",
-            p.vel
-        );
-    });
-    assert!(contact_ticks > 50, "the driven match produced only {contact_ticks} contact ticks");
+        });
+    }
+    assert!(contact_ticks > 50, "the driven matches produced only {contact_ticks} contact ticks");
     let _ = cpu_jostles;
 }
 

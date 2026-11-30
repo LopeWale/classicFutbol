@@ -7769,9 +7769,11 @@ mod difficulty_tests {
         let gx = st.format.half_length().to_milli() * sign;
         // Clear the opponents out of the way (deep in their own half, far behind the shooter) and
         // face the shooter at goal.
-        for (i, o) in st.players[1].iter_mut().enumerate() {
+        for (i, o) in st.players[1].iter_mut().enumerate().skip(1) {
             o.pos = Vec2::from_milli(-gx * 9 / 10, (i as i64 - 5) * 3_000);
         }
+        // Their keeper set on his line, centred.
+        st.players[1][0].pos = Vec2::from_milli(gx - sign * 500, 0);
         st.players[0][9].facing_bam = Vec2::new(Fp::from_int(sign as i32), Fp::ZERO).to_bam();
         st.players[0][9].vel = Vec2::ZERO;
         let at = |st: &MatchState, d_mm: i64, y_mm: i64| shot_quality_pm(st, side, 9, Vec2::from_milli(gx - sign * d_mm, y_mm));
