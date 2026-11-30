@@ -66,8 +66,9 @@ and intent branches of `MatchSimulation::step_all_players`. Tests:
 
 Kept, by FIFA's design: a person's stick authority (bounded `human_adjust`, no filter), auto-switch,
 input buffering, super cancel, right-stick flicks and switches, shot and pass assistance (they
-filter only a person's input), CPU-only execution error (`cpu_side_profile`) and
-`HUMAN_SIDE_AI_LEVEL`.
+filter only a person's input), the CPU's execution error for the CPU's virtual user only (a
+person's kicks carry none; the auto-pilot carries the human side's level, see "The auto-pilot's
+execution error" below) and `HUMAN_SIDE_AI_LEVEL`.
 
 ## Measured (`psfc-replay analyze`, 3 seeds x 10 min, `--jobs 2`)
 
@@ -275,9 +276,4 @@ presses it.
   it (`run_release`); on a CPU side these persist.
 - The auto-pilot's set pieces (penalties, direct free kicks) still aim the CPU's ray; only open-play
   shots tilt the stick.
-- **The auto-pilot now out-finishes the CPU** where its shots used to land central: 5v5
-  Professional goals 2.35 x the CPU side's over six seeds (on target 1.37 x), 11v11 1.50 x. Its tilt
-  is exact and a human side's kicks carry no CPU execution error (a person's error is his own
-  stick), so the virtual user on a human side is a perfect aimer. Giving it the level's execution
-  error on a human side too would make the "sim to end" finish like the CPU; that is a choice about
-  what the auto-pilot should be, not made here.
+- ~~The auto-pilot out-finishes the CPU~~: done, see "The auto-pilot's execution error".
