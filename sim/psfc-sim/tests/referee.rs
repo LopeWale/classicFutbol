@@ -261,9 +261,10 @@ fn grading_follows_the_three_manners_and_the_bearing() {
     assert_eq!(g(&onset(ContactKind::Contest, Bearing::Side, 6_000), &mut rng), None);
     // The same speed into the back of the man with the ball: careless.
     assert_eq!(g(&onset(ContactKind::OnMan, Bearing::Behind, 7_000), &mut rng), Some(FoulGrade::Careless));
-    // Harder into the back: reckless; flat out from behind: excessive force.
-    assert_eq!(g(&onset(ContactKind::OnMan, Bearing::Behind, 8_600), &mut rng), Some(FoulGrade::Reckless));
-    assert_eq!(g(&onset(ContactKind::OnMan, Bearing::Behind, 10_800), &mut rng), Some(FoulGrade::ExcessiveForce));
+    // Harder into the back: reckless; flat out from behind: excessive force. (Every example sits
+    // outside the +-6% judgement band of each line, so no opinion roll decides it.)
+    assert_eq!(g(&onset(ContactKind::OnMan, Bearing::Behind, 9_000), &mut rng), Some(FoulGrade::Reckless));
+    assert_eq!(g(&onset(ContactKind::OnMan, Bearing::Behind, 11_500), &mut rng), Some(FoulGrade::ExcessiveForce));
     // From the front the same 7 m/s plays on (the carrier ran at him too).
     assert_eq!(g(&onset(ContactKind::OnMan, Bearing::Front, 7_000), &mut rng), None);
     // Off the ball, only a hard charge into the back is impeding with contact.
@@ -282,7 +283,9 @@ fn referee_strictness_moves_the_lines() {
     assert!(judge_contact(&c, neutral_attrs(), &strict, &mut rng).is_some());
     let _ = judge_contact(&c, neutral_attrs(), &avg, &mut rng);
     // A strict card referee books what an average one only penalises.
-    let hard = onset(ContactKind::OnMan, Bearing::Behind, 7_400); // 10 360
+    // 10 948: between the strict reckless line (11 700 x 0.88 = 10 296) and the average one,
+    // clear of both judgement bands.
+    let hard = onset(ContactKind::OnMan, Bearing::Behind, 7_820);
     assert_eq!(judge_contact(&hard, neutral_attrs(), &avg, &mut rng), Some(FoulGrade::Careless));
     assert_eq!(judge_contact(&hard, neutral_attrs(), &strict, &mut rng), Some(FoulGrade::Reckless));
 }
