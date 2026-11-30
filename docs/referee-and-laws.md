@@ -100,19 +100,19 @@ Bands per team per 10-minute match are the round-6 reference bands (`sim/psfc-re
 - Yellows 0.05-0.37 (5v5 0.40): the foul band over 5.4-6.8 fouls per yellow.
 - Reds at most 0.1.
 
-Measured per team per 10-minute match. Before is `docs/match-analytics-r6-baseline-*.json` at `11c87ab`, after is this branch. Values are home / away, 3 seeds from seed 1 (`psfc-replay analyze --preset baseline`):
+Measured per team per 10-minute match, values home / away, 3 seeds from seed 1. The comparison is with the round-6 difficulty work merged (the timed CPU tackles change how many challenges reach the referee). Before is `docs/match-analytics-r6-difficulty-baseline.json` and `-levels.json`: the same AI, no referee.
 
-| config | fouls before → after | yellows | penalties | ball in play % of ticks |
+| config (`--preset baseline`) | fouls before → after | yellows after | penalties after | ball in play % of ticks |
 |---|---|---|---|---|
-| 5v5 World Class v World Class | 0.33 / 0 → 1.33 / 0.67 | 0 / 0 → 0.33 / 0 | 0 → 0 / 0.33 | 94.5 → 94.2 |
-| 5v5 Professional v Professional | 0 / 0 → 1.33 / 1.67 | 0 / 0 → 0.33 / 0.67 | 0 → 0.33 / 0 | 95.2 → 94.1 |
-| 11v11 Professional v Professional | 0.33 / 0 → 1.00 / 0 | 0 → 0 | 0 → 0 | 97.3 → 97.2 |
-| 5v5 autopilot-World Class v World Class | 1.33 / 0 → 2.67 / 0.67 | 0.33 / 0 → 0.33 / 0 | 0 → 0 | 90.8 → 87.5 |
-| 11v11 autopilot-Professional v Professional | 0.67 / 0 → 1.67 / 1.00 | 0 → 0.33 / 0.33 | 0 → 0 | 95.5 → 95.9 |
+| 5v5 World Class v World Class | 0.67 / 0.33 → 2.67 / 1.00 | 0.33 / 0 | 0 / 0 | 92.7 → 94.2 |
+| 5v5 Professional v Professional | 0 / 0 → 1.33 / 0.67 | 0.33 / 0 | 0.33 / 0.33 | 95.3 → 94.4 |
+| 11v11 Professional v Professional | 0 / 0 → 2.00 / 1.33 | 0.33 / 0 | 0 / 0 | 97.3 → 96.0 |
+| 5v5 autopilot-World Class v World Class | 1.67 / 0.67 → 3.00 / 1.33 | 0.33 / 0.33 | 0.33 / 0 | 89.4 → 88.8 |
+| 11v11 autopilot-Professional v Professional | 0 / 0 → 1.00 / 0.33 | 0.33 / 0.33 | 0 / 0 | 91.0 → 92.4 |
 
-Across all five levels in both formats (`--preset levels`, 60 CPU sides), fouls per side went from 0.08 to **1.03** (range 0-2.0), yellows from 0 to **0.25**, reds stayed at 0. Over 6 seeds with `tests/referee.rs`'s `referee_measure`, the three CPU-vs-CPU baseline configurations give 0.50-1.50 fouls (mean 1.2) and 0-0.33 yellows per side, about 6 fouls per yellow and no reds. The keeper's longest hold was 3.2 s, and there was no 8-second offence.
+Across all five levels in both formats (`--preset levels`, 20 CPU sides), fouls per side went from 0.15 to **1.35** (range 0-2.67), yellows from 0.017 to **0.20**, reds stayed at 0. 18 of the 20 sides are inside the foul band on 3 seeds. Over 6 seeds with `tests/referee.rs`'s `referee_measure`, the three CPU-vs-CPU baseline configurations give **1.17-2.00 fouls (mean 1.47) and 0-0.17 yellows per side**, about 10 fouls per yellow (real football 5.4-6.8) and no reds. The keeper's longest hold was 3.2 s, and there was no 8-second offence. Before the difficulty merge (at `11c87ab`'s AI) the same harness gave 0.50-1.50 fouls (mean 1.2) and 0-0.33 yellows per side.
 
-**Most contact stays fair.** The baseline matches have 93-108 contact episodes per 10 minutes (both teams, `contact.episodes_per_10min`), and the referee calls 1.0-3.0 contact fouls in them: **97-99% of contact episodes are judged fair** (shoulder duels, shielding, side-by-side jostles). Of the 43 CPU-vs-CPU fouls over 6 seeds, 44% are charges or tackles, 12% holding or pushing, 19% impeding and 26% challenges on a keeper holding the ball. The last are CPU attackers running at 5-7 m/s into a keeper who has the ball in his hands, which is AI pressing behaviour rather than referee strictness. 35 were careless, 7 reckless (one in six), none excessive. Goals, shots, shots on target and pass completion are unchanged within seed noise.
+**Most contact stays fair.** The CPU-vs-CPU baseline matches have 104-112 contact episodes per 10 minutes (both teams, `contact.episodes_per_10min`), and the referee calls 2.0-3.7 fouls in them: **97-98% of contact episodes are judged fair** (shoulder duels, shielding, side-by-side jostles). Of the 53 CPU-vs-CPU fouls over 6 seeds, 47% are charges or tackles, 34% holding or pushing and 19% impeding. 43 were careless, 5 reckless and none excessive; the other 5 were holding, a second-list offence judged without a manner. Goals, shots, shots on target and pass completion are unchanged within seed noise.
 
 ## Limits
 
