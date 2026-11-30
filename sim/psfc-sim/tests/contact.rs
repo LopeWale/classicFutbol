@@ -689,6 +689,9 @@ fn match_contact_state_is_consistent_and_round_trips() {
         let st = sim.state();
         let flat: Vec<_> = st.players.iter().flat_map(|s| s.iter()).collect();
         for p in &flat {
+            // One body for all 22: no jostle lock opens for any pair, CPU pairs included (FIFA 12
+            // removed FIFA 11's paired lock for every player).
+            assert_eq!((p.jostle_partner, p.jostle_ticks), (0, 0), "tick {}: {} jostle-locked", st.tick, p.name);
             let c = p.contact;
             if !c.in_contact {
                 assert_eq!((c.dir_bam, c.strength_permille, c.other_is_carrier), (0, 0, false));

@@ -56,17 +56,17 @@ pub const BEARING_FRONT_MILLI: i64 = 900;
 /// Charge by a challenger who is within playing distance of the ball himself (a challenge for
 /// the ball): only a hard hit, mostly into the back, is an offence.
 pub const CONTEST_CARELESS: i64 = 10_000;
-pub const CONTEST_RECKLESS: i64 = 12_000;
-pub const CONTEST_EXCESSIVE: i64 = 15_000;
+pub const CONTEST_RECKLESS: i64 = 12_700;
+pub const CONTEST_EXCESSIVE: i64 = 15_700;
 /// Charge into the player with the ball by a challenger who cannot play it.
 pub const ONMAN_CARELESS: i64 = 9_000;
-pub const ONMAN_RECKLESS: i64 = 11_000;
-pub const ONMAN_EXCESSIVE: i64 = 14_000;
+pub const ONMAN_RECKLESS: i64 = 11_700;
+pub const ONMAN_EXCESSIVE: i64 = 14_700;
 /// Charge into the back of an opponent with the ball out of playing distance of both
 /// (impeding with contact). Side-by-side and head-on contact off the ball plays on.
 pub const OFFBALL_CARELESS: i64 = 9_000;
-pub const OFFBALL_RECKLESS: i64 = 11_200;
-pub const OFFBALL_EXCESSIVE: i64 = 14_000;
+pub const OFFBALL_RECKLESS: i64 = 11_800;
+pub const OFFBALL_EXCESSIVE: i64 = 14_700;
 /// Path cut: the speed (mm/s) of the runner who was blocked.
 pub const PATH_CUT_CARELESS: i64 = 6_500;
 /// A challenge on the keeper needs the challenger moving into him at this speed (mm/s): brushing

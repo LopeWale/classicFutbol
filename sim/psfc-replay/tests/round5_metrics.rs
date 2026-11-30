@@ -155,6 +155,10 @@ fn round5_metrics_are_present_and_finite() {
     match (cm, m) {
         (Some(cm), Some(m)) => assert!((cm - 100.0 * m).abs() < 1e-6, "{cm} cm vs {m} m"),
         (None, None) => {}
+        // A match with no overlapping pair-tick at all (the one-body round: the non-penetration
+        // constraint now holds every pair, the human-controlled player included, at the shell):
+        // the round-5 mean is omitted while the round-3 mean reports its empty value 0.
+        (None, Some(m)) => assert_eq!(m, 0.0, "depth means present inconsistently: (None, Some({m}))"),
         other => panic!("depth means present inconsistently: {other:?}"),
     }
 }

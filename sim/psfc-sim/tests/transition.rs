@@ -93,6 +93,9 @@ fn staged_turnover(settle: u32) -> MatchSimulation {
         st.ball.pos = Vec3::new(st.players[AWAY][ai].pos.x - Fp::from_milli(400), ball.y, Fp::ZERO);
         st.ball.vel = Vec3::ZERO;
         st.ball.owner = Some((TeamSide::Away, ai));
+        // A turnover ends any pass the home side had in flight during the settle (one-body round:
+        // the quicker settle can leave one, which made a forward a stale "intended receiver").
+        st.ball.pass_in_flight = None;
         st.controlled_idx[AWAY] = ai;
     });
     sim
