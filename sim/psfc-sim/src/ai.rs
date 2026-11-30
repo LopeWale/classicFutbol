@@ -429,40 +429,82 @@ pub fn cpu_side_profile(state: &MatchState, side: TeamSide) -> Option<&'static L
     }
 }
 
-/// Permille multiplier on the attribute-based shot error of `side`'s kick from `dist_mm` to goal
-/// (1000 for a human side). The CPU's error is an aiming error, so it grows with the distance
-/// (normalised at 11 m, the penalty spot; 0.45x to 2.2x).
+/// The execution-error profile behind a kick or touch of `side`: the CPU side's level, or, when the
+/// kick comes from the CPU's virtual user driving a human side (a frame tagged
+/// `RESERVED_VIRTUAL_USER_FLAG`: the auto-pilot, "sim to end"), the human side's AI level
+/// (`HUMAN_SIDE_AI_LEVEL`). FIFA's CPU AI is "the virtual user controlling the team"; its execution
+/// error is the virtual user's, whichever side it drives. A person's own kicks carry none (his
+/// error is his own stick and power bar).
 #[inline]
-pub fn cpu_shot_error_pm(state: &MatchState, side: TeamSide, dist_mm: i64) -> i64 {
-    cpu_side_profile(state, side).map_or(1_000, |p| {
+pub fn execution_profile(state: &MatchState, side: TeamSide, virtual_user: bool) -> Option<&'static LevelProfile> {
+    cpu_side_profile(state, side).or_else(|| virtual_user.then(|| level_profile(HUMAN_SIDE_AI_LEVEL)))
+}
+
+/// Permille multiplier on the attribute-based shot error of a kick from `dist_mm` to goal under the
+/// execution profile `p` (1000 with none). The CPU's error is an aiming error, so it grows with the
+/// distance (normalised at 11 m, the penalty spot; 0.45x to 2.2x).
+#[inline]
+pub fn shot_error_pm(p: Option<&LevelProfile>, dist_mm: i64) -> i64 {
+    p.map_or(1_000, |p| {
         let dist_pm = (dist_mm * 1_000 / 11_000).clamp(450, 2_200);
         p.shot_err_pm * CPU_SHOT_ERR_BASE_PM / 1_000 * dist_pm / 1_000
     })
 }
 
+/// Permille multiplier on the attribute-based pass error under `p` (1000 with none).
+#[inline]
+pub fn pass_error_pm(p: Option<&LevelProfile>) -> i64 {
+    p.map_or(1_000, |p| p.pass_err_pm * CPU_PASS_ERR_BASE_PM / 1_000)
+}
+
+/// Pace error (permille of the solved pass distance) under `p` (0 with none).
+#[inline]
+pub fn pass_pace_error_pm(p: Option<&LevelProfile>) -> i64 {
+    p.map_or(0, |p| p.pass_pace_err_pm)
+}
+
+/// Chance (permille, before the shot's situational error multiplier) that a shot under `p` is
+/// mis-hit over the bar (0 with none: a person's high misses come from his own power bar).
+#[inline]
+pub fn shot_sky_pm(p: Option<&LevelProfile>) -> i64 {
+    p.map_or(0, |p| p.shot_sky_pm)
+}
+
+/// First-touch tolerance change (mm/s) under `p` (0 with none).
+#[inline]
+pub fn touch_adjust_mm_s(p: Option<&LevelProfile>) -> i64 {
+    p.map_or(0, |p| p.touch_adj_mm_s)
+}
+
+/// Permille multiplier on the attribute-based shot error of `side`'s kick from `dist_mm` to goal
+/// (1000 for a human side).
+#[inline]
+pub fn cpu_shot_error_pm(state: &MatchState, side: TeamSide, dist_mm: i64) -> i64 {
+    shot_error_pm(cpu_side_profile(state, side), dist_mm)
+}
+
 /// Permille multiplier on the attribute-based pass error of `side`'s kick (1000 for a human side).
 #[inline]
 pub fn cpu_pass_error_pm(state: &MatchState, side: TeamSide) -> i64 {
-    cpu_side_profile(state, side).map_or(1_000, |p| p.pass_err_pm * CPU_PASS_ERR_BASE_PM / 1_000)
+    pass_error_pm(cpu_side_profile(state, side))
 }
 
 /// Pace error (permille of the solved pass distance) for `side`'s CPU passes (0 for a human side).
 #[inline]
 pub fn cpu_pass_pace_error_pm(state: &MatchState, side: TeamSide) -> i64 {
-    cpu_side_profile(state, side).map_or(0, |p| p.pass_pace_err_pm)
+    pass_pace_error_pm(cpu_side_profile(state, side))
 }
 
-/// Chance (permille, before the shot's situational error multiplier) that a CPU shot of `side` is
-/// mis-hit over the bar (0 for a human side, whose high misses come from his own power bar).
+/// Chance (permille) that a CPU shot of `side` is mis-hit over the bar (0 for a human side).
 #[inline]
 pub fn cpu_shot_sky_pm(state: &MatchState, side: TeamSide) -> i64 {
-    cpu_side_profile(state, side).map_or(0, |p| p.shot_sky_pm)
+    shot_sky_pm(cpu_side_profile(state, side))
 }
 
 /// First-touch tolerance change (mm/s) for `side`'s receivers (0 for a human side).
 #[inline]
 pub fn cpu_touch_adjust_mm_s(state: &MatchState, side: TeamSide) -> i64 {
-    cpu_side_profile(state, side).map_or(0, |p| p.touch_adj_mm_s)
+    touch_adjust_mm_s(cpu_side_profile(state, side))
 }
 
 /// The CPU's shot error at Professional relative to the attribute-based error every kick carries
@@ -7956,6 +7998,17 @@ mod difficulty_tests {
             assert_eq!(cpu_shot_sky_pm(st, TeamSide::Home), 0);
             assert_eq!(cpu_touch_adjust_mm_s(st, TeamSide::Home), 0);
             assert!(cpu_shot_error_pm(st, TeamSide::Away, 11_000) > 1_000);
+            // A person's kick on the human side carries none; the CPU's virtual user driving the
+            // human side (the auto-pilot) carries the human side's AI level; a CPU side carries its
+            // own level whichever frame drives it.
+            assert!(execution_profile(st, TeamSide::Home, false).is_none());
+            let auto = execution_profile(st, TeamSide::Home, true).expect("auto-pilot profile");
+            assert_eq!(auto, level_profile(HUMAN_SIDE_AI_LEVEL));
+            assert!(shot_error_pm(Some(auto), 11_000) > 1_000);
+            for vu in [false, true] {
+                let away = execution_profile(st, TeamSide::Away, vu).expect("CPU side profile");
+                assert_eq!(away, level_profile(d));
+            }
         }
     }
 

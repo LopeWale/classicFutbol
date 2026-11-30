@@ -194,9 +194,21 @@ struct FoulCall {
 #[derive(Clone, Debug)]
 pub struct MatchSimulation {
     state: MatchState,
+    /// Per side, whether this tick's input frame is the CPU's virtual user (`InputFrame::
+    /// is_virtual_user_frame`). Derived from the tick's inputs before anything reads it, so it is
+    /// not match state and is neither hashed nor saved.
+    virtual_user_frame: [bool; 2],
 }
 
 impl MatchSimulation {
+    /// The execution-error profile of `side`'s kicks and touches this tick (`ai::execution_profile`):
+    /// the CPU side's level, the human side's AI level for the CPU's virtual user on a human side,
+    /// none for a person.
+    #[inline]
+    fn execution_profile(&self, side: TeamSide) -> Option<&'static crate::ai::LevelProfile> {
+        crate::ai::execution_profile(&self.state, side, self.virtual_user_frame[side.index()])
+    }
+
     pub fn new(snapshot: &FixtureSnapshot) -> Result<Self, SimError> {
         snapshot.validate().map_err(SimError)?;
 
@@ -332,6 +344,7 @@ impl MatchSimulation {
                 pending_events: Vec::new(),
                 recorded_events: Vec::new(),
             },
+            virtual_user_frame: [false; 2],
         };
         sim.arrange_kickoff(TeamSide::Home);
         sim.emit_event(
@@ -472,6 +485,7 @@ impl MatchSimulation {
             SideController::Cpu(diff) => generate_cpu_input(&self.state, TeamSide::Away, diff),
         };
         let inputs = [home_in, away_in];
+        self.virtual_user_frame = [inputs[0].is_virtual_user_frame(), inputs[1].is_virtual_user_frame()];
 
         for c in &mut self.state.switch_cooldown {
             *c = c.saturating_sub(1);
@@ -5001,9 +5015,8 @@ impl MatchSimulation {
             let err_mult = Fp::ONE + turn_penalty + sprint_penalty + wide_angle_penalty + overcharge_err;
             // CPU difficulty scales the CPU's own finishing error (1000 for a human kick).
             let max_err_mm = (Fp::from_milli(base_err_mm).mul(err_mult).to_milli()
-                * crate::ai::cpu_shot_error_pm(
-                    &self.state,
-                    side,
+                * crate::ai::shot_error_pm(
+                    self.execution_profile(side),
                     kicker_pos.dist(Vec2::new(opp_goal_x, Fp::ZERO)).to_milli(),
                 )
                 / 1_000)
@@ -5146,7 +5159,7 @@ impl MatchSimulation {
 
             // CPU difficulty: the CPU's share of mis-hit shots climbs about 2.6 m over the normal
             // flight by the goal line (a pad user's over-the-bar misses come from his power bar).
-            let sky_pm = crate::ai::cpu_shot_sky_pm(&self.state, side) * err_mult.to_milli() / 1_000;
+            let sky_pm = crate::ai::shot_sky_pm(self.execution_profile(side)) * err_mult.to_milli() / 1_000;
             let vz = if sky_pm > 0
                 && !is_chip_shot
                 && !is_aerial_finish
@@ -5491,7 +5504,7 @@ impl MatchSimulation {
         };
         // CPU difficulty scales the CPU's own pass error (1000 for a human kick).
         let eff_pass_err = Fp::from_milli(base_pass_err).mul(blind_turn_mult).to_milli()
-            * crate::ai::cpu_pass_error_pm(&self.state, side)
+            * crate::ai::pass_error_pm(self.execution_profile(side))
             / 1_000;
         let lateral_err = self.state.rng.range_milli(-eff_pass_err, eff_pass_err);
         let dir = (delta + Vec2::new(-delta.y, delta.x).normalize_or_zero().scale(lateral_err))
@@ -5503,7 +5516,7 @@ impl MatchSimulation {
             pref_dist
         };
         // CPU difficulty: the CPU's pass pace error (a human's comes from his own power bar).
-        let pace_pm = crate::ai::cpu_pass_pace_error_pm(&self.state, side);
+        let pace_pm = crate::ai::pass_pace_error_pm(self.execution_profile(side));
         let solver_dist = if pace_pm > 0 {
             let e = i64::from(self.state.rng.range_i32(-(pace_pm as i32), pace_pm as i32));
             solver_dist.mul(Fp::from_milli(1_000 + e))
@@ -8033,7 +8046,7 @@ impl MatchSimulation {
             Fp::ZERO
         };
         // CPU difficulty: a low-level CPU side's receivers take heavier first touches.
-        let soft_trap_limit = Fp::from_milli(11_200 + drib_attr * 52 + crate::ai::cpu_touch_adjust_mm_s(&self.state, side))
+        let soft_trap_limit = Fp::from_milli(11_200 + drib_attr * 52 + crate::ai::touch_adjust_mm_s(self.execution_profile(side)))
             + face_align.mul(Fp::from_milli(2_200))
             + team_pass_bonus
             - sprint_trap_pen;
