@@ -204,25 +204,27 @@ pub struct PlayerState {
     /// refills out of contact; empty turns the next losing contact into a stumble.
     #[serde(default = "full_balance_budget")]
     pub balance_budget: u16,
-    /// Open side-by-side jostle: partner frame id + 1 (`side * stride + idx + 1`, `0` = none).
+    /// LEGACY round-5 jostle lock partner (frame id + 1). The sim no longer opens a jostle lock
+    /// (FIFA 12 removed FIFA 11's paired lock for every player) and keeps this at `0`; the field
+    /// stays so older snapshots load and the analytics' legacy metric compiles.
     #[serde(default)]
     pub jostle_partner: u8,
-    /// Ticks since the jostle opened (`< JOSTLE_MAX_TICKS` open, then cooldown).
+    /// LEGACY round-5 jostle lock age; always `0` (see `jostle_partner`).
     #[serde(default)]
     pub jostle_ticks: u8,
-    /// Human contact stumble (steering-authority rule, `docs/body-contact-and-jostling.md`): ticks
-    /// left. The human-controlled player who loses a contact is not put into
-    /// `PlayerActionState::Stumbled` (which drops the stick); he keeps steering at
-    /// `contact_stumble_speed_milli` of his top speed while this counts down. `0` = none.
+    /// Contact stumble (the middle tier of the one-body outcome ladder,
+    /// `docs/body-contact-and-jostling.md`): ticks left. Any body that loses a contact at stumble
+    /// severity keeps steering (stick or AI intent) at `contact_stumble_speed_milli` of its top
+    /// speed while this counts down; only a fall uses `PlayerActionState::Stumbled`. `0` = none.
     #[serde(default)]
     pub contact_stumble_ticks: u8,
-    /// Top-speed scale (permille, 600..=800) of the running human contact stumble.
+    /// Top-speed scale (permille, 600..=800) of the running contact stumble.
     #[serde(default)]
     pub contact_stumble_speed_milli: u16,
-    /// This tick's velocity command of a human-controlled player before any contact stage, the
-    /// reference the steering-authority projection bounds contact against. TRANSIENT: written and
-    /// read within one tick (`step_all_players` -> `resolve_player_separation`), never serialized,
-    /// hashed or compared.
+    /// This tick's velocity command of the body (stick or AI intent, after its motion limits and
+    /// before any contact stage), the reference the steering-authority projection bounds contact
+    /// against. TRANSIENT: written and read within one tick (`step_all_players` ->
+    /// `resolve_player_separation`), never serialized, hashed or compared.
     #[serde(skip)]
     pub contact_cmd: ContactCmd,
     /// Keeper live-ball branch while grounded after a dive (`docs/goalkeeper-dive-lifecycle.md`,

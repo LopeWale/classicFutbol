@@ -7467,10 +7467,10 @@ pub fn agility(a: &crate::snapshot::PlayerAttributes) -> i64 {
 /// pos_pos = tew + e    pos_vel = te    vel_pos = -w tew    vel_vel = e - tew
 /// ```
 ///
-/// - `T = 0.15 s` (off-ball movers): `w = 13.3333`, `e = 0.800737` ->
-///   `0.978679, 0.013346 s, -2.372555 /s, 0.622796`.
-/// - `T = 0.09 s` (CPU ball carrier): `w = 22.2222`, `e = 0.690479` ->
-///   `0.946211, 0.011508 s, -5.682951 /s, 0.434746`.
+/// - `T = 0.20 s` (off-ball movers since the one-body round): `w = 10`, `e = 0.846482` ->
+///   `0.987562, 0.014108 s, -1.410803 /s, 0.705401`.
+/// - `T = 0.09 s` (CPU ball carrier, receiver, avoidance steering): `w = 22.2222`,
+///   `e = 0.690479` -> `0.946211, 0.011508 s, -5.682951 /s, 0.434746`.
 ///
 /// `dt < 0.5 T` holds for both, the validity bound of the critically damped approximation.
 struct SpringCoefs {
@@ -7480,18 +7480,15 @@ struct SpringCoefs {
     vel_vel: Fp,
 }
 
-const STEER_SPRING_T150: SpringCoefs = SpringCoefs {
-    pos_pos: Fp::from_ratio(978_679, 1_000_000),
-    pos_vel: Fp::from_ratio(13_346, 1_000_000),
-    vel_pos: Fp::from_ratio(-2_372_555, 1_000_000),
-    vel_vel: Fp::from_ratio(622_796, 1_000_000),
-};
 /// The intended receiver of a pass is not filtered at all within this distance of the ball (he
 /// must meet its line exactly); farther out he gets the short smoothing time [estimate].
 pub const RECEIVER_UNFILTERED_MM: i64 = 5_000;
-/// Below this commanded speed (arriving, jockeying, jogging into a slot) the short smoothing time
-/// is used: the long lag would carry a slow mover past his target and back [estimate].
-const STEER_FAST_BELOW_MM_S: i64 = 2_500;
+const STEER_SPRING_T200: SpringCoefs = SpringCoefs {
+    pos_pos: Fp::from_ratio(987_562, 1_000_000),
+    pos_vel: Fp::from_ratio(14_108, 1_000_000),
+    vel_pos: Fp::from_ratio(-1_410_803, 1_000_000),
+    vel_vel: Fp::from_ratio(705_401, 1_000_000),
+};
 const STEER_SPRING_T090: SpringCoefs = SpringCoefs {
     pos_pos: Fp::from_ratio(946_211, 1_000_000),
     pos_vel: Fp::from_ratio(11_508, 1_000_000),
@@ -7503,11 +7500,18 @@ const STEER_SPRING_T090: SpringCoefs = SpringCoefs {
 /// and speed:
 ///
 /// - DIRECTION: a critically damped second-order filter (unit vector `x` with rate `r`,
-///   equilibrium = the desired unit direction `u`), smoothing time `T = 0.15 s`; `0.09 s` for the
-///   CPU ball carrier, the intended receiver of a pass and any command slower than 2.5 m/s
-///   (arriving / jockeying), where the long lag would carry the player past his target [code for
-///   the closed form; T estimate]. It never overshoots its equilibrium, and its rate state absorbs
-///   a one-tick reversal of the desired direction that a first-order low-pass would pass on.
+///   equilibrium = the desired unit direction `u`), smoothing time `T = 0.20 s`; `0.09 s` for the
+///   CPU ball carrier, the intended receiver of a pass and while the avoidance stage is steering
+///   [code for the closed form; T estimate]. It never overshoots its equilibrium, and its rate
+///   state absorbs a one-tick reversal of the desired direction that a first-order low-pass would
+///   pass on. One-body round: `T` was 0.15 s (0.09 s below 2.5 m/s) while the CPU bodies carried
+///   their own heavy low-pass (8.8 m/s^2, a 13 m/s^2 heading cap); on the shared responsive body
+///   the AI's target weave showed through (side flips +5 %, Schmitt-band weaving +19 % in 5v5
+///   World Class). `T = 0.20 s` brings raw side flips under the old CPU values and Schmitt-band
+///   weaving to within about 5 % of them, while a 90-degree re-target still completes in about
+///   0.4 s (0.25 s left forwards late on a turnover, `tests/transition.rs`;
+///   `docs/body-contact-and-jostling.md`, "Steering"). The stick is never filtered. A sustained
+///   reversal (below) snaps instead.
 ///   While the filtered direction vector is shorter than 0.2 (mid-reversal) the speed is scaled
 ///   down with it, so a reversal brakes through zero instead of swinging.
 /// - SPEED: the previous first-order low-pass, `k = 0.25 + 0.002 * agility` per tick (~2-tick time
@@ -7550,12 +7554,20 @@ pub fn filter_velocity_command(
         }
         return u.scale(sp);
     }
+    // Sustained reversal (one-body round): the smoothed direction is still more than 90 deg from
+    // where the AI wants to go and the filter has already been turning toward it since the
+    // previous tick, so this is intent, not one-tick noise. The command then snaps to the wanted
+    // direction and the shared locomotion model brakes through zero and re-accelerates, exactly as
+    // it does for a reversed stick; before, the spring swept the command round a 150-170 deg arc at
+    // nearly full speed (the old AI-only motion step hid that by braking any command more than
+    // 90 deg off). Re-targets up to 90 deg and one-tick reversals are smoothed as before.
+    if moving && mem.cmd_vel[idx].dot(u) < Fp::ZERO && mem.steer_cmd_rate[idx].dot(u) > Fp::ONE {
+        mem.cmd_vel[idx] = u;
+        mem.steer_cmd_rate[idx] = Vec2::ZERO;
+        return u.scale(sp);
+    }
     if moving {
-        let c = if fast || speed < Fp::from_milli(STEER_FAST_BELOW_MM_S) {
-            &STEER_SPRING_T090
-        } else {
-            &STEER_SPRING_T150
-        };
+        let c = if fast { &STEER_SPRING_T090 } else { &STEER_SPRING_T200 };
         let e = mem.cmd_vel[idx] - u;
         let r = mem.steer_cmd_rate[idx];
         mem.cmd_vel[idx] = u + e.scale(c.pos_pos) + r.scale(c.pos_vel);
@@ -7572,26 +7584,21 @@ pub fn filter_velocity_command(
     x.normalize_or_zero().scale(sp.mul(keep))
 }
 
-/// Caps the per-tick heading change of a moving player to a lateral acceleration of
-/// `11 + 0.08 * agility` m/s^2 (x1.6 for human-controlled players), i.e. `max_turn = a_lat / v`.
-/// Applies only above `1.2 m/s` (AI) / `4.5 m/s` (human), so the first tick from rest and
-/// straight-line braking are never limited; a turn beyond the cap bleeds up to 30% speed.
-pub fn limit_turn_rate(
-    old_vel: Vec2,
-    new_vel: Vec2,
-    attrs: &crate::snapshot::PlayerAttributes,
-    human: bool,
-) -> Vec2 {
+/// Turn limit of every outfield body (one locomotion model, `docs/body-contact-and-jostling.md`,
+/// "One body"): caps the per-tick heading change of a moving body to the lateral grip
+/// `avoidance::turn_grip_mm_s2` (`17.6 + 0.128 * agility` m/s^2), i.e. `max_turn = a_lat / v`.
+/// Applies only above `avoidance::TURN_FREE_BELOW_MM_S` (4.5 m/s), so walking and jogging follow the
+/// command immediately (FIFA 10 360-degree movement) and the first tick from rest and straight-line
+/// braking are never limited; a turn beyond the cap bleeds up to 30% speed (dropping out of a
+/// sprint to turn sharply, FIFA 10-13). The same for the human-controlled player and CPU bodies:
+/// the round-5 1.6x grip that only the human had is now everyone's grip.
+pub fn limit_turn_rate(old_vel: Vec2, new_vel: Vec2, attrs: &crate::snapshot::PlayerAttributes) -> Vec2 {
     let old_sp = old_vel.len().to_milli();
     let new_sp = new_vel.len().to_milli();
-    let min_sp = if human { 4_500 } else { 1_200 };
-    if old_sp <= min_sp || new_sp <= 300 {
+    if old_sp <= crate::avoidance::TURN_FREE_BELOW_MM_S || new_sp <= 300 {
         return new_vel;
     }
-    let mut a_lat = 11_000 + agility(attrs) * 80;
-    if human {
-        a_lat = a_lat * 16 / 10;
-    }
+    let a_lat = crate::avoidance::turn_grip_mm_s2(attrs);
     // 1 rad/tick == 60 rad/s; BAM16 per rad = 65536 / (2 pi) ~= 10430.4 -> per (rad/s) = 173.84.
     let max_bam = ((a_lat * 174) / old_sp).clamp(150, 4_000) as i32;
     let oh = old_vel.to_bam();
@@ -7607,7 +7614,8 @@ pub fn limit_turn_rate(
     Vec2::from_bam(h, Fp::from_milli(sp))
 }
 
-/// Realistic velocity step for AI/CPU-driven outfielders off the ball, in polar form so it cannot
+/// LEGACY polar velocity step (not used by the sim since the one-body locomotion model,
+/// `avoidance::locomotion_step`; kept for tools and its unit test), in polar form so it cannot
 /// overshoot: speed changes by at most `6 + 0.03 * acceleration` m/s^2 when speeding up (6-9) and
 /// `9 + 0.03 * acceleration` m/s^2 when braking (9-12); heading turns toward the command by at most
 /// `a_lat / v` with `a_lat = 8 + 0.06 * agility` m/s^2 (the turn-rate limit). Asking for more than
@@ -7645,30 +7653,27 @@ pub fn realistic_velocity_step(
     Vec2::from_bam(h, Fp::from_milli(ns))
 }
 
-/// Body-facing turn rate for AI/CPU-driven outfielders: `20 deg/tick` at rest falling to
-/// `9 deg/tick` at 8.5 m/s, scaled `0.8 + 0.004 * agility`. While (nearly) standing the body pivots
-/// at most 3.5 deg/tick and ignores changes under 4 deg; while moving changes under 1 deg are ignored,
-/// so facing never twitches or dithers.
-pub fn limit_facing_turn(
-    cur: u16,
-    target: u16,
-    vel: Vec2,
-    attrs: &crate::snapshot::PlayerAttributes,
-) -> u16 {
+/// Body-facing turn of every outfield body (one model, whoever controls it, in every format).
+/// Moving (`>= 0.5 m/s`): `21.4 deg/tick` falling linearly to `11.5 deg/tick` at 8.5 m/s, the
+/// controlled player's long-standing 11v11 pivot (1280 deg/s at a jog, about twice a real pivot),
+/// now every body's; the human's faster 5v5-only pivot (29.7 deg/tick) is dropped, since the format
+/// does not change the body. Standing: a deliberate pivot of at most 3.5 deg/tick (210 deg/s; a
+/// stick push from rest passes 0.5 m/s within two ticks, so a moving body never waits on it). A
+/// change under 4 deg while standing or under 1 deg while moving is ignored, so facing never
+/// twitches or dithers in place.
+pub fn limit_facing_turn(cur: u16, target: u16, vel: Vec2) -> u16 {
+    const PIVOT_BAM: i64 = 3_900;
+    const SPRINT_MIN_BAM: i64 = 2_100;
     let spd = vel.len().to_milli().clamp(0, 8_500);
     let diff = (crate::math::angle_diff_bam(cur, target) as i32).abs();
     let dead = if spd < 500 { 728 } else { 182 };
     if diff < dead {
         return cur;
     }
-    let scale = 800 + agility(attrs) * 4;
-    let max_bam = if spd < 500 {
-        // Slow, deliberate pivot while (nearly) standing: <= 3.5 deg/tick.
-        637
-    } else {
-        let deg_x10 = 200 - (110 * spd) / 8_500;
-        ((deg_x10 * 65_536 / 3_600) * scale / 1_000).clamp(600, 5_000) as u16
-    };
+    if spd < 500 {
+        return crate::math::turn_toward_bam(cur, target, 637);
+    }
+    let max_bam = (PIVOT_BAM - (spd * (PIVOT_BAM - SPRINT_MIN_BAM)) / 8_500).clamp(SPRINT_MIN_BAM, PIVOT_BAM) as u16;
     crate::math::turn_toward_bam(cur, target, max_bam)
 }
 

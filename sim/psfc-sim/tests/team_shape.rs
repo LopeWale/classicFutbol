@@ -594,12 +594,12 @@ fn movement_model_caps_acceleration_braking_turning_and_facing() {
     let v = realistic_velocity_step(mm(7_000, 0), mm(0, 7_000), &a, true);
     let turned = (v.y.to_milli() as f64).atan2(v.x.to_milli() as f64).to_degrees();
     assert!(turned > 0.5 && turned < 6.0, "turned {turned} deg");
-    // Human first-tick response is never limited (below 4.5 m/s).
+    // One turn limit for every body: below 4.5 m/s (walk, jog) the turn is never limited.
     let nv = mm(-300, 400);
-    assert_eq!(limit_turn_rate(mm(2_000, 0), nv, &a, true), nv);
-    // Idle facing deadband (< 4 deg ignored) and a bounded pivot at speed.
-    assert_eq!(limit_facing_turn(0, 500, Vec2::ZERO, &a), 0);
-    let f = limit_facing_turn(0, 16_384, mm(8_000, 0), &a);
+    assert_eq!(limit_turn_rate(mm(2_000, 0), nv, &a), nv);
+    // Idle facing deadband (< 4 deg ignored) and a bounded pivot at speed (one facing model).
+    assert_eq!(limit_facing_turn(0, 500, Vec2::ZERO), 0);
+    let f = limit_facing_turn(0, 16_384, mm(8_000, 0));
     let deg = f64::from(f) * 360.0 / 65_536.0;
     assert!(deg > 6.0 && deg < 14.0, "facing step at sprint {deg} deg");
 }

@@ -6,9 +6,10 @@
 //!    of `step_all_players`, so the result never depends on the order players are stepped in.
 //! 2. [`select_velocity`] (AI) / [`human_adjust`] (human) adjust the *desired* velocity with a
 //!    DetourCrowd-style sampled reciprocal velocity selection, before any motion limiter runs.
-//! 3. [`motion_step`] applies the two-regime acceleration curve, mode-dependent braking caps and a
-//!    speed-dependent heading-rate cap; [`contact_constrain`] then removes only the velocity
-//!    component that would drive into a body already in contact (tangential slide is kept).
+//! 3. [`locomotion_step`] (one locomotion model for every outfield body, whoever controls it)
+//!    applies the acceleration, braking and speed-gain caps and `ai::limit_turn_rate` the turn
+//!    limit; [`contact_constrain`] then removes only the velocity component that would drive into
+//!    a body already in contact, and [`contact_project`] keeps the body's own heading.
 //! 4. [`resolve_contacts`] removes residual body overlap with a two-radius body model: the soft
 //!    shell (0.81 m personal space; slop, relaxation, fixed iterations, 3 cm per-tick cap,
 //!    yield/mass weights, lateral nudge for stuck pairs) and the hard core (0.50 m torso; 0.7 x 4
@@ -19,7 +20,7 @@
 //! Everything is Q32.32 fixed point; loops run in ascending player id with fixed iteration counts.
 
 use crate::config::TeamSide;
-use crate::math::{angle_diff_bam, turn_toward_bam, Fp, Vec2};
+use crate::math::{Fp, Vec2};
 use crate::snapshot::PlayerAttributes;
 use crate::state::{MatchPhase, MatchState, PlayerActionState, SteerMemory};
 
@@ -133,9 +134,6 @@ pub struct Agent {
 pub struct Frame {
     pub agents: Vec<Agent>,
     pub stride: usize,
-    /// Open jostle partner per agent (frame id), from `PlayerState::jostle_partner`; empty for
-    /// frames built with [`Frame::from_agents`].
-    pub jostle: Vec<Option<usize>>,
 }
 
 impl Frame {
@@ -144,7 +142,6 @@ impl Frame {
         Self {
             agents,
             stride: stride.max(1),
-            jostle: Vec::new(),
         }
     }
 
@@ -223,23 +220,7 @@ pub fn build_frame(state: &MatchState) -> Frame {
             };
         }
     }
-    let mut jostle = vec![None; stride * 2];
-    for (s, team) in state.players.iter().enumerate() {
-        for (i, p) in team.iter().enumerate() {
-            // Open jostle, or its cooldown while the pair radius ramps back to the shell.
-            if p.jostle_partner > 0 && p.jostle_ticks < JOSTLE_MAX_TICKS + JOSTLE_COOLDOWN_TICKS {
-                let o = p.jostle_partner as usize - 1;
-                if o < stride * 2 {
-                    jostle[s * stride + i] = Some(o);
-                }
-            }
-        }
-    }
-    Frame {
-        agents,
-        stride,
-        jostle,
-    }
+    Frame { agents, stride }
 }
 
 /// Priority class of every player this tick (`[home, away]`), for tests and tools.
@@ -780,27 +761,20 @@ pub fn human_adjust(frame: &Frame, id: usize, v_cmd: Vec2, v_max: Fp) -> Vec2 {
 /// Non-penetration constraint on the limited velocity (EA US10692266 style): a player may not close
 /// on a body it touches (centre distance < body sum + 5 cm) faster than that body recedes plus the
 /// remaining gap per tick. Only the closing component is removed, so contact slides tangentially
-/// ("slippery", FC 26) instead of sticking. Applies to every class, the carrier included: it is a
-/// contact rule, not avoidance steering.
+/// ("slippery", FC 26) instead of sticking. Applies to every body, the carrier and the
+/// human-controlled player included: it is a contact rule, not avoidance steering. The caller then
+/// bounds the result with [`contact_project`] so contact never turns or reverses the body.
 pub fn contact_constrain(frame: &Frame, id: usize, v: Vec2) -> Vec2 {
     let Some(me) = frame.agents.get(id).copied() else {
         return v;
     };
-    let shell = Fp::from_milli(2 * BODY_RADIUS_MM);
-    let partner = frame.jostle.get(id).copied().flatten();
+    let body = Fp::from_milli(2 * BODY_RADIUS_MM);
     let mut out = v;
     for (j, o) in frame.agents.iter().enumerate() {
         if j == id || !o.active {
             continue;
         }
-        // An open side-by-side jostle lets the pair close to the shoulder-contact distance.
-        let jostling = partner == Some(j);
-        let body = if jostling {
-            Fp::from_milli(2 * JOSTLE_RADIUS_MM)
-        } else {
-            shell
-        };
-        let touch = shell + Fp::from_milli(50);
+        let touch = body + Fp::from_milli(50);
         let rel = o.pos - me.pos;
         if rel.x.abs() > touch || rel.y.abs() > touch {
             continue;
@@ -829,79 +803,95 @@ pub fn contact_constrain(frame: &Frame, id: usize, v: Vec2) -> Vec2 {
                 out = n.scale(out.dot(n)) + t.scale(keep.mul(side));
             }
         }
-        if jostling {
-            // Locked jostle: tangential friction toward the partner's sliding velocity (Weiss et
-            // al. 2019 frictional term; mu from the round-5 report) so the pair runs together.
-            let t = Vec2::new(-n.y, n.x);
-            let slide = (o.vel - out).dot(t);
-            out += t.scale(slide.mul(Fp::from_milli(JOSTLE_FRICTION_MILLI)));
-        }
     }
     out
 }
 
 // ---------------------------------------------------------------------------------------------
-// Steering authority (the human-controlled player in contact)
+// Steering authority: every body in contact (one body for all 22 players)
 // ---------------------------------------------------------------------------------------------
 //
-// FIFA 12-17: contact displaces and slows the carrier and can force a touch, but the stick keeps
-// the heading (FIFA 12 Precision Dribbling, FIFA 13 facing lock, FIFA 17 "dribble in any direction
-// you want" in shield battles; reports/FIFA keeper recovery contact and flow.md, recs 13-16).
+// FIFA 12's Player Impact Engine covers "every interaction on the pitch" and "every point of
+// contact on a player's body" (EA press release, 2011); no FIFA 10-12 source gives the
+// user-controlled player a different collision rule (research_notes/Football laws and FIFA engine
+// design/fifa_physical_contact_and_referee.md, KQ2 and KQ6). EA keeps three things apart: contact
+// physics (every body), physical actions (shield, push-pull: a button for the user, an AI decision
+// for the CPU) and steering (the stick for the user, the AI's target for the CPU). Contact may slow
+// a body, spoil its touch or floor it, but it does not steer it or lock it to a partner: FIFA 12
+// removed FIFA 11's paired lock ("momentum-breaking glitches, where a player gets stuck in a little
+// animation cycle against another player", Rutter, The Guardian 2011), FIFA 13 locks only a facing
+// angle the user requests, FIFA 17 "you can dribble in any direction you want" in shield battles.
+// The same rule therefore applies to the human-controlled player and to every CPU body, with each
+// body's own velocity command (stick or AI) as the reference (reports/Football laws and FIFA
+// engine design.md, rows 1-2; reports/FIFA keeper recovery contact and flow.md, recs 13-16).
 
-/// During a human contact stumble the contact response may cut the forward component to 70 % of
-/// the stick command (90 % otherwise, [`HUMAN_MIN_FORWARD_MILLI`]) [estimate].
-pub const HUMAN_STUMBLE_MIN_FORWARD_MILLI: i64 = 700;
-/// Human contact stumble duration bounds (ticks; 0.3-1.0 s) [estimate].
-pub const HUMAN_STUMBLE_MIN_TICKS: i64 = 18;
-pub const HUMAN_STUMBLE_MAX_TICKS: i64 = 60;
-/// Human contact stumble base duration at severity 0 and 1 (ticks, before the Agility scale).
-pub const HUMAN_STUMBLE_BASE_TICKS: i64 = 24;
-pub const HUMAN_STUMBLE_SEVERE_TICKS: i64 = 48;
-/// Human contact stumble top-speed scale at severity 0 and 1 (permille) [estimate].
-pub const HUMAN_STUMBLE_SPEED_MAX_MILLI: i64 = 800;
-pub const HUMAN_STUMBLE_SPEED_MIN_MILLI: i64 = 600;
+/// Contact may add at most this share of the body's own command speed as a lateral (turning)
+/// component (the bound `human_adjust` already uses for avoidance) [estimate, report rec 13].
+pub const CONTACT_MAX_LATERAL_MILLI: i64 = 300;
+/// Contact stumble duration bounds (ticks; 0.3-1.0 s, report rec 14) [estimate].
+pub const STUMBLE_MIN_TICKS: i64 = 18;
+pub const STUMBLE_MAX_TICKS: i64 = 60;
+/// Contact stumble base duration at severity 0 and 1 (ticks, before the Agility scale).
+pub const STUMBLE_BASE_TICKS: i64 = 24;
+pub const STUMBLE_SEVERE_TICKS: i64 = 48;
+/// Contact stumble top-speed scale at severity 0 and 1 (permille; report rec 14 0.6-0.8)
+/// [estimate].
+pub const STUMBLE_SPEED_MAX_MILLI: i64 = 800;
+pub const STUMBLE_SPEED_MIN_MILLI: i64 = 600;
+/// Fall (the top tier of the ladder): `PlayerActionState::Stumbled` for `FALL_BASE_TICKS`, scaled
+/// by `(150 - Agility) / 100` into `FALL_MIN_TICKS..=FALL_MAX_TICKS` (the round-5 fall timing).
+pub const FALL_BASE_TICKS: i64 = 24;
+pub const FALL_MIN_TICKS: i64 = 12;
+pub const FALL_MAX_TICKS: i64 = 36;
 /// Forced touch of a stumbling carrier: the ball is pushed this far off his line (mm, by
 /// severity), and the next stride touch waits this many ticks [estimate].
 pub const FORCED_TOUCH_MIN_MM: i64 = 300;
 pub const FORCED_TOUCH_MAX_MM: i64 = 600;
 pub const FORCED_TOUCH_CD_TICKS: u8 = 10;
-/// FIFA 14 shield brake: top-speed scale of a human holding protect or jockey while an opponent's
-/// body is in contact (report 0.5-0.7) [estimate].
+/// FIFA 14 shield brake: top-speed scale of a body protecting the ball or jockeying while an
+/// opponent's body is in contact (report 0.5-0.7) [estimate]. Applies to whichever body performs
+/// the action, the CPU's virtual user included.
 pub const SHIELD_CONTACT_BRAKE_MILLI: i64 = 600;
 
-/// Steering-authority projection of a contact-modified velocity `v` for a human-controlled player
-/// whose stick command (velocity before any contact stage) is `cmd`: the component along the
-/// command is kept within `[90 %, 100 %]` of the command speed (`[70 %, 100 %]` while `stumbling`),
-/// the lateral component within 30 % of it, so contact can slow him but never turn him, hold him
-/// to a partner or reverse him. Same bounds as [`human_adjust`]. A standing command (`< 1 mm/s`)
-/// accepts no contact velocity at all: the push-out moves his position, not his velocity.
-pub fn human_contact_project(cmd: Vec2, v: Vec2, stumbling: bool) -> Vec2 {
+/// Steering-authority projection of a contact-modified velocity `v` for a body whose own velocity
+/// command this tick (after its motion limits, before any contact stage) is `cmd`. Contact physics
+/// may take speed off the command (the non-penetration constraint and the inelastic core response
+/// slow the body by what the other body's mass and motion allow), but it may not turn the body by
+/// more than [`CONTACT_MAX_LATERAL_MILLI`] of its command, may not reverse it and may not push it
+/// faster than its own command: the component along the command is clamped to `[0, |cmd|]`, the
+/// lateral component to 30 % of `|cmd|`. A standing command (`< 1 mm/s`) accepts no contact
+/// velocity at all: the push-out moves the body's position, not its velocity. Same rule for the
+/// human-controlled player and every CPU body (heading from each body's own intent).
+pub fn contact_project(cmd: Vec2, v: Vec2) -> Vec2 {
     let cmd_sp = cmd.len();
     if cmd_sp < Fp::from_milli(1) {
         return Vec2::ZERO;
     }
     let u = cmd.normalize_or_zero();
     let along = v.dot(u);
-    let min_fwd = if stumbling {
-        HUMAN_STUMBLE_MIN_FORWARD_MILLI
-    } else {
-        HUMAN_MIN_FORWARD_MILLI
-    };
-    let fwd = along.clamp(cmd_sp.mul(Fp::from_milli(min_fwd)), cmd_sp);
-    let lat = (v - u.scale(along)).clamp_len(cmd_sp.mul(Fp::from_milli(HUMAN_MAX_LATERAL_MILLI)));
+    let fwd = along.clamp(Fp::ZERO, cmd_sp);
+    let lat = (v - u.scale(along)).clamp_len(cmd_sp.mul(Fp::from_milli(CONTACT_MAX_LATERAL_MILLI)));
     u.scale(fwd) + lat
 }
 
-/// Human contact stumble for a severity `sev_milli` (`0` = just over the stumble threshold or an
-/// empty Balance budget, `1000` = the fall band) and the player's Agility: `(ticks, speed_milli)`.
-/// Duration `24..48` ticks by severity, scaled by `(150 - Agility) / 100` and clamped to
-/// `18..=60`; top speed `0.8..0.6` by severity.
-pub fn human_stumble(sev_milli: i64, agility: i64) -> (u8, u16) {
+/// Contact stumble (the middle tier of the outcome ladder) for a severity `sev_milli` (`0` = just
+/// over the stumble threshold or an empty Balance budget, `1000` = the top of the stumble band) and
+/// the body's Agility: `(ticks, speed_milli)`. Duration `24..48` ticks by severity, scaled by
+/// `(150 - Agility) / 100` and clamped to `18..=60`; top speed `0.8..0.6` by severity. The body
+/// keeps steering throughout (FIFA 12 "recover from light challenges", FIFA 13 "stumbling dribble
+/// touches", PES 2014 "stumble but instantly recover if clipped").
+pub fn contact_stumble(sev_milli: i64, agility: i64) -> (u8, u16) {
     let sev = sev_milli.clamp(0, 1_000);
-    let base = HUMAN_STUMBLE_BASE_TICKS + (HUMAN_STUMBLE_SEVERE_TICKS - HUMAN_STUMBLE_BASE_TICKS) * sev / 1_000;
-    let ticks = (base * (150 - agility.clamp(0, 99)) / 100).clamp(HUMAN_STUMBLE_MIN_TICKS, HUMAN_STUMBLE_MAX_TICKS);
-    let speed = HUMAN_STUMBLE_SPEED_MAX_MILLI - (HUMAN_STUMBLE_SPEED_MAX_MILLI - HUMAN_STUMBLE_SPEED_MIN_MILLI) * sev / 1_000;
+    let base = STUMBLE_BASE_TICKS + (STUMBLE_SEVERE_TICKS - STUMBLE_BASE_TICKS) * sev / 1_000;
+    let ticks = (base * (150 - agility.clamp(0, 99)) / 100).clamp(STUMBLE_MIN_TICKS, STUMBLE_MAX_TICKS);
+    let speed = STUMBLE_SPEED_MAX_MILLI - (STUMBLE_SPEED_MAX_MILLI - STUMBLE_SPEED_MIN_MILLI) * sev / 1_000;
     (ticks as u8, speed as u16)
+}
+
+/// Fall duration (ticks) for a body with this Agility: `FALL_BASE_TICKS x (150 - Agility) / 100`
+/// clamped to `FALL_MIN_TICKS..=FALL_MAX_TICKS`.
+pub fn fall_ticks(agility: i64) -> u8 {
+    (FALL_BASE_TICKS * (150 - agility.clamp(0, 99)) / 100).clamp(FALL_MIN_TICKS, FALL_MAX_TICKS) as u8
 }
 
 /// An active opponent of agent `id` is within the contact distance (shell sum plus
@@ -920,69 +910,117 @@ pub fn opponent_in_contact(frame: &Frame, id: usize) -> bool {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Motion limits
+// Motion limits: one locomotion model for every outfield body
 // ---------------------------------------------------------------------------------------------
+//
+// FIFA 10-12 runs one warped-animation locomotion model fed by a desired direction, from the stick
+// for the user and from the AI for everyone else (GDC 2010 "Animation Warping for Responsiveness
+// in FIFA Soccer"; FIFA's locomotion was even reused "for AI" in Battlefield 3). Attributes make
+// the differences, not the controller: Acceleration "is purely about how long it takes a player to
+// reach his top speed", Stamina sets "fatigue during a game" with no exception for the controlled
+// player (EA Backpage, FIFA 12 attributes guide), Agility governs 90-degree cuts and Balance
+// 180-degree stops (FIFA 19 community skill-games test). Pre-FIFA 14 players "could start and stop
+// on a dime" (McHardy, Kill Screen 2013) and "were able to change directions almost
+// instantaneously, and were limited to turns within 23 degrees" at a sprint (EA, FIFA 14
+// Precision Movement), so the model keeps the controlled player's existing first-step response
+// and brings every CPU body up to it (reports/Football laws and FIFA engine design.md, row 3).
+//
+// Calibration (docs/body-contact-and-jostling.md, "One body"; float model of this code), straight
+// sprint from rest, 11v11, Acceleration = Pace:
+//
+// | attributes | top speed | 99 % of top | 10 m | 20 m | 30 m |
+// |---|---|---|---|---|---|
+// | 40 / 40 | 7.92 m/s | 0.40 s | 1.45 s | 2.72 s | 3.98 s |
+// | 70 / 70 | 8.87 m/s | 0.40 s | 1.32 s | 2.43 s | 3.57 s |
+// | 90 / 90 | 9.50 m/s | 0.38 s | 1.23 s | 2.28 s | 3.33 s |
+//
+// Real professionals (Haugen et al. 2013, n = 628): 10 m 1.60 / 1.52 / 1.40 s, 20 m 2.89 / 2.76 /
+// 2.58 s, peak 8.36 / 8.81 / 9.71 m/s (10th / 50th / 99th percentile). The model is about 13 %
+// quicker than a median professional over 10-20 m and reaches top speed in 0.4 s, as FIFA 10-13
+// was quicker than reality ("start and stop on a dime"; FIFA 14 made "the pace slower and much
+// more realistic", Doskov) and inside the 1.5 s bound of the keeper-recovery report (rec 18). A
+// slower high-speed regime (eFootball's two-regime shape) was tried: it reached top speed in
+// 0.7-1.0 s, made the controlled player slower than he has ever been, and left AI recovery runs
+// behind `ai::estimate_ticks_to_point`, which plans with near-instant acceleration.
 
-/// Two-regime acceleration `a(v)` in mm/s^2: `8.8 + 0.012 * acc` (9.2-10.0) m/s^2 up to 4.2 m/s,
-/// linear down to `3.0 + 0.02 * acc` (3.7-5.0) m/s^2 at 7.0 m/s, flat above.
-pub fn accel_cap_mm_s2(speed_mm_s: i64, acceleration: u8) -> i64 {
+/// Low-speed base acceleration in mm/s^2: `14.4 + 0.095 * acc` m/s^2 (11v11; `17.8 + 0.105 * acc`
+/// in 5v5 Rush), the controlled player's long-standing response, now every body's.
+#[inline]
+pub fn loco_base_mm_s2(acceleration: u8, five_a_side: bool) -> i64 {
     let acc = acceleration as i64;
-    let lo = 8_800 + acc * 12;
-    let hi = ACCEL_HI_BASE_MM_S2 + acc * 20;
-    const V1: i64 = 4_200;
-    const V2: i64 = 7_000;
-    if speed_mm_s <= V1 {
-        lo
-    } else if speed_mm_s >= V2 {
-        hi
+    if five_a_side {
+        17_800 + acc * 105
     } else {
-        lo - (lo - hi) * (speed_mm_s - V1) / (V2 - V1)
+        14_400 + acc * 95
     }
 }
 
-/// Braking cap in mm/s^2 by mode: normal `9 + 0.03 * acc`; sprint (> 5 m/s) into jockey is slower,
-/// `6.5 + 0.025 * acc`.
-pub fn decel_cap_mm_s2(speed_mm_s: i64, acceleration: u8, jockey: bool) -> i64 {
-    let acc = acceleration as i64;
-    if jockey && speed_mm_s > 5_000 {
-        6_500 + acc * 25
-    } else {
-        9_000 + acc * 30
-    }
+/// Speed below which a start from (near) rest gets the explosive factor (`x 1.25`).
+pub const LOCO_START_MM_S: i64 = 3_200;
+
+/// Braking / cutting cap in mm/s^2: `base x (1.14 + 0.002 * Balance)` (1.24 x base at Balance 50,
+/// the controlled player's old cutting response; FIFA 19 test: Balance governs 180-degree stops).
+/// From 8.9 m/s to rest in about 0.33 s: FIFA 10-13 "stop on a dime".
+pub fn brake_cap_mm_s2(attrs: &PlayerAttributes, five_a_side: bool) -> i64 {
+    loco_base_mm_s2(attrs.acceleration, five_a_side) * (1_140 + 2 * attrs.balance() as i64) / 1_000
 }
 
-/// Heading-rate cap in BAM16 per tick: `a_lat / v` with `a_lat = 8 + 0.06 * agility` m/s^2, clamped
-/// to `120..=720 deg/s` (2..12 deg per tick).
-pub fn heading_cap_bam(speed_mm_s: i64, attrs: &PlayerAttributes) -> u16 {
-    let lat = 8_000 + crate::ai::agility(attrs) * 60;
-    // rad/s -> BAM16 per tick: * 65536 / (2 pi) / 60 = * 173.84
-    ((lat * 174) / speed_mm_s.max(1)).clamp(364, 2_184) as u16
+/// Lateral grip of the turn limit in mm/s^2: `17.6 + 0.128 * Agility` m/s^2 (26.6 m/s^2 at Agility
+/// 70; the controlled player's old grip, now every body's). At 8.9 m/s that is 172 deg/s, so a
+/// 23-degree sprint re-aim (the FIFA 10-13 limit) completes in about 8 ticks.
+#[inline]
+pub fn turn_grip_mm_s2(attrs: &PlayerAttributes) -> i64 {
+    17_600 + crate::ai::agility(attrs) * 128
 }
 
-/// Polar velocity step for AI-driven outfielders off the ball (replaces the flat
-/// `ai::realistic_velocity_step` caps with the two-regime curve and mode braking).
-pub fn motion_step(old_vel: Vec2, desired: Vec2, attrs: &PlayerAttributes, jockey: bool) -> Vec2 {
-    let s = old_vel.len().to_milli();
-    let sd = desired.len().to_milli();
-    let acc_cap = accel_cap_mm_s2(s, attrs.acceleration);
-    let dec_cap = decel_cap_mm_s2(s, attrs.acceleration, jockey);
-    if s < 500 {
-        return old_vel + (desired - old_vel).clamp_len(Fp::from_milli(acc_cap / 60));
-    }
-    let oh = old_vel.to_bam();
-    if sd < 300 {
-        return Vec2::from_bam(oh, Fp::from_milli((s - dec_cap / 60).max(sd)));
-    }
-    let dh = desired.to_bam();
-    let diff = (angle_diff_bam(oh, dh) as i32).abs();
-    let h = turn_toward_bam(oh, dh, heading_cap_bam(s, attrs));
-    let target_sp = if diff > 16_384 { 0 } else { sd };
-    let ns = if target_sp >= s {
-        (s + acc_cap / 60).min(target_sp)
+/// Below this speed the turn is not rate-limited (walk and jog follow the stick or the AI target
+/// immediately, FIFA 10 "full 360-degree movement"); jogging tops out at about 4 m/s in match
+/// tracking bands.
+pub const TURN_FREE_BELOW_MM_S: i64 = 4_500;
+
+/// One locomotion step for an outfield body in free movement (`Normal`, `Cooldown`, `Charging`):
+/// the velocity moves toward `desired` by at most the braking cap when cutting or braking (speed
+/// above 0.9 m/s and the change opposes the velocity), else the acceleration cap (`x 1.25` from
+/// rest below 3.2 m/s while `moving`, `x 0.82` when `away_from_facing`: running away from the way
+/// the body faces). Identical for every controller: the controlled player's response before the
+/// one-body round, unchanged for him.
+pub fn locomotion_step(
+    old_vel: Vec2,
+    desired: Vec2,
+    attrs: &PlayerAttributes,
+    five_a_side: bool,
+    moving: bool,
+    away_from_facing: bool,
+) -> Vec2 {
+    let base = loco_base_mm_s2(attrs.acceleration, five_a_side);
+    let s = old_vel.len();
+    let dv = desired - old_vel;
+    let cutting_or_braking = s > Fp::from_milli(900) && dv.dot(old_vel) < Fp::ZERO;
+    let mut rate = if cutting_or_braking {
+        brake_cap_mm_s2(attrs, five_a_side)
+    } else if moving && s < Fp::from_milli(LOCO_START_MM_S) {
+        base * 125 / 100
     } else {
-        (s - dec_cap / 60).max(target_sp)
+        base
     };
-    Vec2::from_bam(h, Fp::from_milli(ns))
+    if !cutting_or_braking && moving && away_from_facing && s > Fp::from_milli(1_400) {
+        rate = rate * 82 / 100;
+    }
+    let max_dv = Fp::from_milli(rate).mul(Fp::from_ratio(1, 60));
+    if dv.len() <= max_dv {
+        desired
+    } else {
+        old_vel + dv.normalize_or_zero().scale(max_dv)
+    }
+}
+
+/// [`locomotion_step`] plus the turn limit ([`crate::ai::limit_turn_rate`]) for a moving body that
+/// faces where it runs: the full free-movement step of every outfield body. Scenario harnesses
+/// (tests, tools) drive bodies with it.
+pub fn motion_step(old_vel: Vec2, desired: Vec2, attrs: &PlayerAttributes, five_a_side: bool) -> Vec2 {
+    let moving = desired.len() > Fp::from_milli(50);
+    let v = locomotion_step(old_vel, desired, attrs, five_a_side, moving, false);
+    crate::ai::limit_turn_rate(old_vel, v, attrs)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -990,10 +1028,10 @@ pub fn motion_step(old_vel: Vec2, desired: Vec2, attrs: &PlayerAttributes, jocke
 // ---------------------------------------------------------------------------------------------
 //
 // Two radii per player:
-// - the SOFT SHELL (`BODY_RADIUS_MM`, centre distance 0.81 m; 0.58 m for an open side-by-side
-//   jostle pair) is personal space: the round-3 push-out with the report's constants (0.7 x 4,
-//   8 cm / 15 cm deep per tick), priority-class shares (class 0 never moves, except a carrier in
-//   contact with an opponent, who shares by effective mass) and the stuck-pair nudge;
+// - the SOFT SHELL (`BODY_RADIUS_MM`, centre distance 0.81 m for every pair) is personal space:
+//   the round-3 push-out with the report's constants (0.7 x 4, 8 cm / 15 cm deep per tick),
+//   priority-class shares between teammates (class 0 never moves), effective-mass shares between
+//   opponents, and the stuck-pair nudge;
 // - the HARD CORE (`CORE_RADIUS_MM`, centre distance 0.50 m = shoulder-to-shoulder torso centres,
 //   research note Q3) is the body: overlap is projected out every tick on the predicted positions
 //   (`x + v dt`, i.e. after integration) with DetourCrowd's 0.7 x 4 Jacobi iterations and a 5 m/s
@@ -1050,22 +1088,18 @@ pub const STUMBLE_PER_RESIST_MM_S: i64 = 20;
 /// onset closing exceeds `FALL_CLOSING_MM_S` while the stumble threshold is passed, is a fall
 /// (longer stumble; a carrier releases the ball).
 pub const FALL_EXTRA_MM_S: i64 = 2_000;
-/// Jostle state (report): opens for an opponent pair in shell contact when both move faster than
-/// 2 m/s within 30 deg of parallel and the contact normal is within 50 deg of square to travel;
-/// holds while in contact up to 60 ticks, then a 30-tick cooldown before it may reopen.
-pub const JOSTLE_MIN_SPEED_MM_S: i64 = 2_000;
-pub const JOSTLE_PARALLEL_COS_MILLI: i64 = 866;
-pub const JOSTLE_SQUARE_SIN_MILLI: i64 = 766;
+/// LEGACY (read only by `psfc-replay`'s `collisions.depth.jostle_pair_ticks`, which now reads 0):
+/// round 5 held side-by-side CPU opponents in a 60-tick jostle lock at 0.58 m with tangential
+/// friction, then a 30-tick cooldown. FIFA 12 removed FIFA 11's paired lock for every player, so
+/// the sim never opens one any more and `PlayerState::jostle_partner` / `jostle_ticks` stay 0.
 pub const JOSTLE_MAX_TICKS: u8 = 60;
 pub const JOSTLE_COOLDOWN_TICKS: u8 = 30;
-/// Shell radius of an open jostle pair: shoulders meet, centres settle at `0.58 m` (report
-/// 0.28-0.30 m from ANSUR II bideltoid breadth 50.9 cm).
+/// LEGACY: the old lock's shoulder-contact radius (centres at 0.58 m).
 pub const JOSTLE_RADIUS_MM: i64 = 290;
 
-/// Centre distance (mm) a jostle pair is held at after `ticks` ticks together: `2 x
-/// JOSTLE_RADIUS_MM` while the jostle is open, then a linear ramp back to the shell sum over the
-/// cooldown, so the lock releases over half a second instead of the shell popping the bodies
-/// 23 cm apart in three ticks when the jostle times out.
+/// LEGACY: centre distance the old jostle lock held a pair at after `ticks` ticks (0.58 m, then a
+/// ramp back to the shell sum over the cooldown). No pair is held any more; kept for the
+/// analytics' legacy metric.
 pub fn jostle_pair_dist_mm(ticks: u8) -> i64 {
     let open = 2 * JOSTLE_RADIUS_MM;
     let shell = 2 * BODY_RADIUS_MM;
@@ -1075,8 +1109,6 @@ pub fn jostle_pair_dist_mm(ticks: u8) -> i64 {
     let t = i64::from((ticks - JOSTLE_MAX_TICKS).min(JOSTLE_COOLDOWN_TICKS));
     open + (shell - open) * t / i64::from(JOSTLE_COOLDOWN_TICKS)
 }
-/// Tangential friction of an open jostle in `contact_constrain` (report mu 0.3-0.5).
-pub const JOSTLE_FRICTION_MILLI: i64 = 400;
 /// Balance budget (PES 2017 Balance = "how many consecutive pushes", FIFA "stay on his feet after
 /// multiple contacts"): `0..=1000`, drains on every opponent contact tick the body loses
 /// (`BUDGET_DRAIN_BASE + closing / BUDGET_DRAIN_DIV`, scaled down by Balance), refills
@@ -1103,15 +1135,16 @@ pub struct Body {
     /// [`ContactResult::dvel`]).
     pub vel: Vec2,
     pub class: u8,
-    /// Mass proxy in kg (`68 + 0.3 * strength`, plus the human shielding bonus).
+    /// Mass proxy in kg (`68 + 0.3 * strength`, plus the shielding bonus of a body on protect or
+    /// jockey, whoever controls it).
     pub mass: i64,
     pub active: bool,
     /// Consecutive ticks this body has been overlapping someone's shell (updated by the solver).
     pub stuck_ticks: u8,
     /// FIFA Strength (`PlayerAttributes::strength`, 0..=99).
     pub strength: u8,
-    /// Balance proxy (0..=99): `ai::agility` = `(acceleration + dribbling) / 2`. The snapshot has
-    /// no Balance attribute; agility tracks FIFA's Balance (small, agile players rate high).
+    /// FIFA Balance (0..=99, `PlayerAttributes::balance()`): how well the body stays on its feet
+    /// after contact (budget drain, glancing-contact resistance).
     pub balance: u8,
     /// `0` home, `1` away.
     pub team: u8,
@@ -1123,15 +1156,6 @@ pub struct Body {
     pub can_stumble: bool,
     /// Stamina `0..=1000` (fatigue factor of the effective mass, FC 25 shielding vs fatigue).
     pub stamina_permille: i32,
-    /// Body index of the open jostle partner (the pair's shell radius is `JOSTLE_RADIUS_MM`,
-    /// ramping back to `BODY_RADIUS_MM` over the cooldown: see [`jostle_pair_dist_mm`]).
-    pub jostle_with: Option<usize>,
-    /// `PlayerState::jostle_ticks` of this body (open `< JOSTLE_MAX_TICKS`, then cooldown).
-    pub jostle_ticks: u8,
-    /// The human-controlled player of a human side (steering authority): displaced and stumbled by
-    /// contact like any body, but never part of a jostle, and the sim projects his contact velocity
-    /// response onto his stick command ([`human_contact_project`]).
-    pub human: bool,
 }
 
 impl Default for Body {
@@ -1150,9 +1174,6 @@ impl Default for Body {
             pinned: false,
             can_stumble: false,
             stamina_permille: 1_000,
-            jostle_with: None,
-            jostle_ticks: 0,
-            human: false,
         }
     }
 }
@@ -1289,12 +1310,7 @@ pub fn resolve_contacts(bodies: &mut [Body]) -> ContactResult {
                 continue;
             }
             let dist = (bodies[b].pos - bodies[a].pos).len();
-            let r_pair = if bodies[a].jostle_with == Some(b) && bodies[b].jostle_with == Some(a) {
-                Fp::from_milli(jostle_pair_dist_mm(bodies[a].jostle_ticks.max(bodies[b].jostle_ticks)))
-            } else {
-                r
-            };
-            if dist + slop < r_pair {
+            if dist + slop < r {
                 over[a] = true;
                 over[b] = true;
             }
@@ -1322,10 +1338,12 @@ pub fn resolve_contacts(bodies: &mut [Body]) -> ContactResult {
 }
 
 /// Soft-shell push-out (personal space): slop, relaxation, fixed iterations, 8 cm per-tick cap
-/// (15 cm when deep), priority-class / mass shares (class 0 never moves), lateral nudge for stuck
-/// pairs. Round 5: a carrier touching an opponent shares by effective mass (Strength, kinetic
-/// shielding, fatigue) instead of being exempt as class 0, and an open jostle pair uses the
-/// shoulder-contact radius `JOSTLE_RADIUS_MM`.
+/// (15 cm when deep), lateral nudge for stuck pairs. Teammates share by priority class and mass
+/// (class 0 never moves: AI teammates give way to their carrier and chaser, FIFA 10 "less colliding
+/// with team mates"); opponents share by effective mass (Strength, kinetic shielding, fatigue),
+/// the carrier included (FIFA 12 Player Impact Engine: "heavier players given the advantage"), so
+/// no team-plan class (which depends on who controls a body) decides an opponent contact. One
+/// shell radius for every pair: no jostle lock.
 fn shell_pass(bodies: &mut [Body]) {
     let n = bodies.len();
     let r_shell = Fp::from_milli(2 * BODY_RADIUS_MM);
@@ -1349,11 +1367,7 @@ fn shell_pass(bodies: &mut [Body]) {
                 }
                 let d = bodies[b].pos - bodies[a].pos;
                 let dist = d.len();
-                let r = if bodies[a].jostle_with == Some(b) && bodies[b].jostle_with == Some(a) {
-                    Fp::from_milli(jostle_pair_dist_mm(bodies[a].jostle_ticks.max(bodies[b].jostle_ticks)))
-                } else {
-                    r_shell
-                };
+                let r = r_shell;
                 if dist + slop >= r {
                     continue;
                 }
@@ -1366,13 +1380,11 @@ fn shell_pass(bodies: &mut [Body]) {
                 let pen = (r - dist).mul(relax);
                 let wa = YIELD[bodies[a].class.min(3) as usize] * 1_000 / bodies[a].mass.max(1);
                 let wb = YIELD[bodies[b].class.min(3) as usize] * 1_000 / bodies[b].mass.max(1);
-                let carrier_contact = bodies[a].team != bodies[b].team
-                    && (bodies[a].carrier || bodies[b].carrier)
-                    && !bodies[a].pinned
-                    && !bodies[b].pinned;
-                let (sa, sb) = if carrier_contact {
-                    // Round 5: the carrier against an opponent is not an immovable wall (FIFA 12
-                    // Player Impact Engine); shares by effective mass with kinetic shielding.
+                let opponents = bodies[a].team != bodies[b].team;
+                let (sa, sb) = if opponents {
+                    // Opponents: physics, not team etiquette. Shares by effective mass with kinetic
+                    // shielding (the carrier is not an immovable wall, FIFA 12 Player Impact
+                    // Engine); a pinned body (keeper on the turf) never moves.
                     core_shares(&bodies[a], &bodies[b])
                 } else if wa + wb == 0 {
                     // Two class-0 bodies (e.g. both teams' chasers): symmetric separation.
