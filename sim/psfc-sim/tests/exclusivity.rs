@@ -43,7 +43,7 @@ fn lab_with(eleven: bool, home_cpu: bool, ball_mm: (i64, i64), place: impl Fn(us
     } else {
         FixtureSnapshot::sample_five_a_side(4_242)
     };
-    snap.rules.home_controller = if home_cpu { SideController::Cpu(CpuDifficulty::Normal) } else { SideController::Human };
+    snap.rules.home_controller = if home_cpu { SideController::Cpu(CpuDifficulty::Professional) } else { SideController::Human };
     snap.rules.away_controller = SideController::Human;
     let mut sim = MatchSimulation::new(&snap).unwrap();
     edit(&mut sim, |st| {
@@ -638,7 +638,7 @@ fn run_suite(eleven: bool, check_election: bool) -> Summary {
         } else {
             FixtureSnapshot::sample_five_a_side(seed)
         };
-        let d = if eleven { CpuDifficulty::Normal } else { CpuDifficulty::Hard };
+        let d = if eleven { CpuDifficulty::Professional } else { CpuDifficulty::WorldClass };
         snap.rules.home_controller = SideController::Cpu(d);
         snap.rules.away_controller = SideController::Cpu(d);
         snap.rules.half_duration_ticks = 5 * 60 * 60;

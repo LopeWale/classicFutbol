@@ -68,7 +68,7 @@ fn stick(from: Vec2, to: Vec2, buttons: u16) -> InputFrame {
 /// within 2.5 m of the carrier.
 #[test]
 fn teammate_contain_never_yields_three_engagers() {
-    let mut sim = lab(false, SideController::Cpu(CpuDifficulty::Normal), SideController::Human);
+    let mut sim = lab(false, SideController::Cpu(CpuDifficulty::Professional), SideController::Human);
     let mut engaged3 = 0;
     let mut registered = 0;
     let mut held = 0;

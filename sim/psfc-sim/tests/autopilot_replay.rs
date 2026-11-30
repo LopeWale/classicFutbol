@@ -10,7 +10,7 @@ use psfc_sim::{CpuDifficulty, FixtureSnapshot, InputFrame, MatchSimulation, Side
 fn snapshot(seed: u64) -> FixtureSnapshot {
     let mut snap = FixtureSnapshot::sample_five_a_side(seed);
     snap.rules.home_controller = SideController::Human;
-    snap.rules.away_controller = SideController::Cpu(CpuDifficulty::Hard);
+    snap.rules.away_controller = SideController::Cpu(CpuDifficulty::WorldClass);
     snap.rules.half_duration_ticks = 60 * 60;
     snap
 }
@@ -21,7 +21,7 @@ fn suggest_cpu_input_leaves_state_hash_unchanged() {
     let mut sim = MatchSimulation::new(&snap).unwrap();
     for t in 0..600 {
         let before = sim.state_hash();
-        let frame = psfc_sim::ai::suggest_cpu_input(sim.state(), TeamSide::Home, CpuDifficulty::Hard);
+        let frame = psfc_sim::ai::suggest_cpu_input(sim.state(), TeamSide::Home, CpuDifficulty::WorldClass);
         assert_eq!(before, sim.state_hash(), "suggestion changed the state at tick {t}");
         sim.tick(&[frame, InputFrame::IDLE]);
     }
@@ -35,7 +35,7 @@ fn auto_piloted_human_side_replays_to_identical_hashes() {
         let mut frames = Vec::new();
         let mut hashes = Vec::new();
         for _ in 0..1_500 {
-            let home = psfc_sim::ai::suggest_cpu_input(live.state(), TeamSide::Home, CpuDifficulty::Hard);
+            let home = psfc_sim::ai::suggest_cpu_input(live.state(), TeamSide::Home, CpuDifficulty::WorldClass);
             let pair = [home, InputFrame::IDLE];
             live.tick(&pair);
             frames.push(pair);

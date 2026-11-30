@@ -331,22 +331,13 @@ impl FormatKind {
 }
 
 pub fn parse_difficulty(s: &str) -> Result<CpuDifficulty, String> {
-    match s.to_ascii_lowercase().as_str() {
-        "easy" => Ok(CpuDifficulty::Easy),
-        "normal" => Ok(CpuDifficulty::Normal),
-        "hard" => Ok(CpuDifficulty::Hard),
-        o => Err(format!(
-            "invalid difficulty '{o}' (expected easy|normal|hard)"
-        )),
-    }
+    CpuDifficulty::parse(s).ok_or_else(|| {
+        format!("invalid difficulty '{s}' (expected amateur|semi_pro|professional|world_class|legendary; easy|normal|hard also accepted)")
+    })
 }
 
 const fn difficulty_label(d: CpuDifficulty) -> &'static str {
-    match d {
-        CpuDifficulty::Easy => "easy",
-        CpuDifficulty::Normal => "normal",
-        CpuDifficulty::Hard => "hard",
-    }
+    d.label()
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -365,7 +356,7 @@ pub struct AnalyzeConfig {
 }
 
 impl AnalyzeConfig {
-    /// `hard` for a CPU side, `autopilot-hard` for an auto-piloted human side.
+    /// `world_class` for a CPU side, `autopilot-world_class` for an auto-piloted human side.
     fn side_label(&self, side: TeamSide) -> String {
         let (d, ap) = match side {
             TeamSide::Home => (self.home_difficulty, self.home_autopilot),
@@ -3162,8 +3153,8 @@ pub fn run_analyze(args: &[String]) -> Result<(), String> {
     let mut seeds = 3_u32;
     let mut seed_base = 1_u64;
     let mut minutes = 10_u32;
-    let mut home = CpuDifficulty::Normal;
-    let mut away = CpuDifficulty::Normal;
+    let mut home = CpuDifficulty::Professional;
+    let mut away = CpuDifficulty::Professional;
     let mut json_path: Option<String> = None;
     let mut md_path: Option<String> = None;
     let mut compare_path: Option<String> = None;
@@ -3266,8 +3257,8 @@ pub fn run_analyze(args: &[String]) -> Result<(), String> {
                 seeds,
                 seed_base,
                 minutes,
-                home_difficulty: CpuDifficulty::Hard,
-                away_difficulty: CpuDifficulty::Hard,
+                home_difficulty: CpuDifficulty::WorldClass,
+                away_difficulty: CpuDifficulty::WorldClass,
                 home_autopilot: false,
                 away_autopilot: false,
             },
@@ -3276,8 +3267,8 @@ pub fn run_analyze(args: &[String]) -> Result<(), String> {
                 seeds,
                 seed_base,
                 minutes,
-                home_difficulty: CpuDifficulty::Normal,
-                away_difficulty: CpuDifficulty::Normal,
+                home_difficulty: CpuDifficulty::Professional,
+                away_difficulty: CpuDifficulty::Professional,
                 home_autopilot: false,
                 away_autopilot: false,
             },
@@ -3286,8 +3277,8 @@ pub fn run_analyze(args: &[String]) -> Result<(), String> {
                 seeds,
                 seed_base,
                 minutes,
-                home_difficulty: CpuDifficulty::Normal,
-                away_difficulty: CpuDifficulty::Normal,
+                home_difficulty: CpuDifficulty::Professional,
+                away_difficulty: CpuDifficulty::Professional,
                 home_autopilot: false,
                 away_autopilot: false,
             },
@@ -3297,8 +3288,8 @@ pub fn run_analyze(args: &[String]) -> Result<(), String> {
                 seeds,
                 seed_base,
                 minutes,
-                home_difficulty: CpuDifficulty::Hard,
-                away_difficulty: CpuDifficulty::Hard,
+                home_difficulty: CpuDifficulty::WorldClass,
+                away_difficulty: CpuDifficulty::WorldClass,
                 home_autopilot: true,
                 away_autopilot: false,
             },
@@ -3307,8 +3298,8 @@ pub fn run_analyze(args: &[String]) -> Result<(), String> {
                 seeds,
                 seed_base,
                 minutes,
-                home_difficulty: CpuDifficulty::Normal,
-                away_difficulty: CpuDifficulty::Normal,
+                home_difficulty: CpuDifficulty::Professional,
+                away_difficulty: CpuDifficulty::Professional,
                 home_autopilot: true,
                 away_autopilot: false,
             },
@@ -3388,8 +3379,8 @@ mod tests {
             seeds: 1,
             seed_base: 7,
             minutes: 1,
-            home_difficulty: CpuDifficulty::Hard,
-            away_difficulty: CpuDifficulty::Normal,
+            home_difficulty: CpuDifficulty::WorldClass,
+            away_difficulty: CpuDifficulty::Professional,
             home_autopilot: false,
             away_autopilot: false,
         };
@@ -3523,12 +3514,12 @@ mod tests {
             seeds: 1,
             seed_base: 3,
             minutes: 2,
-            home_difficulty: CpuDifficulty::Hard,
-            away_difficulty: CpuDifficulty::Hard,
+            home_difficulty: CpuDifficulty::WorldClass,
+            away_difficulty: CpuDifficulty::WorldClass,
             home_autopilot: true,
             away_autopilot: false,
         };
-        assert_eq!(cfg.id(), "5v5_autopilot-hard_vs_hard_2min_1x3");
+        assert_eq!(cfg.id(), "5v5_autopilot-world_class_vs_world_class_2min_1x3");
         let a = analyze_seed(&cfg, 3).expect("run a");
         let b = analyze_seed(&cfg, 3).expect("run b");
         assert!(a.finished);
@@ -3561,8 +3552,8 @@ mod tests {
             seeds: 1,
             seed_base: 1,
             minutes: 3,
-            home_difficulty: CpuDifficulty::Hard,
-            away_difficulty: CpuDifficulty::Hard,
+            home_difficulty: CpuDifficulty::WorldClass,
+            away_difficulty: CpuDifficulty::WorldClass,
             home_autopilot: false,
             away_autopilot: false,
         };
@@ -3635,8 +3626,8 @@ mod tests {
                 seeds: 1,
                 seed_base: 1,
                 minutes: 1,
-                home_difficulty: CpuDifficulty::Normal,
-                away_difficulty: CpuDifficulty::Normal,
+                home_difficulty: CpuDifficulty::Professional,
+                away_difficulty: CpuDifficulty::Professional,
                 home_autopilot: false,
                 away_autopilot: false,
             };

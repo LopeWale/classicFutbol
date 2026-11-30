@@ -34,6 +34,30 @@ pub struct PlayerAttributes {
     /// turnover and how deep his defensive slot sits). `WORK_RATE_UNSET` (255) = derive.
     #[serde(default = "work_rate_unset")]
     pub work_rate_def: u8,
+    /// FIFA "Balance" (0..99): how well the player stays on his feet and keeps his line through
+    /// contact and sharp turns. `ATTR_UNSET` (255) = derive (see [`PlayerAttributes::balance`]).
+    #[serde(default = "attr_unset")]
+    pub balance: u8,
+    /// FIFA "Reactions" (0..99): how quickly the player responds to a changed situation (a loose
+    /// ball, a deflection, a turnover). `ATTR_UNSET` = derive.
+    #[serde(default = "attr_unset")]
+    pub reactions: u8,
+    /// FIFA "Aggression" (0..99): how hard the player commits to a challenge and to body contact,
+    /// and so how often contact crosses into a foul. `ATTR_UNSET` = derive.
+    #[serde(default = "attr_unset")]
+    pub aggression: u8,
+    /// FIFA "Vision" (0..99): how far ahead the player sees passing options (through balls,
+    /// switches, the late runner). `ATTR_UNSET` = derive.
+    #[serde(default = "attr_unset")]
+    pub vision: u8,
+}
+
+/// Sentinel for an attribute the snapshot did not set (older snapshots and catalogue squads that
+/// predate the attribute): the sim derives a value from the attributes that are set.
+pub const ATTR_UNSET: u8 = 255;
+
+const fn attr_unset() -> u8 {
+    ATTR_UNSET
 }
 
 /// Sentinel for a work rate the snapshot did not set: the sim derives it from role and stamina.
@@ -62,6 +86,48 @@ impl PlayerAttributes {
         (att, def)
     }
 
+    /// FIFA Balance, 0..99. Unset: the mean of acceleration and dribbling (the old `ai::agility`).
+    #[inline]
+    pub fn balance(&self) -> u8 {
+        if self.balance == ATTR_UNSET {
+            ((self.acceleration as u16 + self.dribbling as u16) / 2) as u8
+        } else {
+            self.balance.min(99)
+        }
+    }
+
+    /// FIFA Reactions, 0..99. Unset: two parts positioning (reading the game) to one part
+    /// acceleration (getting moving); keepers read goalkeeping instead of positioning.
+    #[inline]
+    pub fn reactions(&self) -> u8 {
+        if self.reactions == ATTR_UNSET {
+            let read = if self.goalkeeping >= 60 { self.goalkeeping } else { self.positioning };
+            ((read as u16 * 2 + self.acceleration as u16) / 3) as u8
+        } else {
+            self.reactions.min(99)
+        }
+    }
+
+    /// FIFA Aggression, 0..99. Unset: the mean of tackling and strength.
+    #[inline]
+    pub fn aggression(&self) -> u8 {
+        if self.aggression == ATTR_UNSET {
+            ((self.tackling as u16 + self.strength as u16) / 2) as u8
+        } else {
+            self.aggression.min(99)
+        }
+    }
+
+    /// FIFA Vision, 0..99. Unset: two parts passing to one part positioning.
+    #[inline]
+    pub fn vision(&self) -> u8 {
+        if self.vision == ATTR_UNSET {
+            ((self.passing as u16 * 2 + self.positioning as u16) / 3) as u8
+        } else {
+            self.vision.min(99)
+        }
+    }
+
     pub const fn keeper(gk: u8, pos: u8, pass: u8) -> Self {
         Self {
             pace: 56,
@@ -76,6 +142,10 @@ impl PlayerAttributes {
             goalkeeping: gk,
             work_rate_att: WORK_RATE_UNSET,
             work_rate_def: WORK_RATE_UNSET,
+            balance: ATTR_UNSET,
+            reactions: ATTR_UNSET,
+            aggression: ATTR_UNSET,
+            vision: ATTR_UNSET,
         }
     }
 
@@ -93,6 +163,10 @@ impl PlayerAttributes {
             goalkeeping: 15,
             work_rate_att: WORK_RATE_UNSET,
             work_rate_def: WORK_RATE_UNSET,
+            balance: ATTR_UNSET,
+            reactions: ATTR_UNSET,
+            aggression: ATTR_UNSET,
+            vision: ATTR_UNSET,
         }
     }
 
@@ -110,6 +184,10 @@ impl PlayerAttributes {
             goalkeeping: 12,
             work_rate_att: WORK_RATE_UNSET,
             work_rate_def: WORK_RATE_UNSET,
+            balance: ATTR_UNSET,
+            reactions: ATTR_UNSET,
+            aggression: ATTR_UNSET,
+            vision: ATTR_UNSET,
         }
     }
 
@@ -127,6 +205,10 @@ impl PlayerAttributes {
             goalkeeping: 10,
             work_rate_att: WORK_RATE_UNSET,
             work_rate_def: WORK_RATE_UNSET,
+            balance: ATTR_UNSET,
+            reactions: ATTR_UNSET,
+            aggression: ATTR_UNSET,
+            vision: ATTR_UNSET,
         }
     }
 }

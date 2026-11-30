@@ -241,14 +241,14 @@ fn series(seed: u64, home_human: bool) -> Vec<u64> {
     snap.rules.home_controller = if home_human {
         SideController::Human
     } else {
-        SideController::Cpu(CpuDifficulty::Normal)
+        SideController::Cpu(CpuDifficulty::Professional)
     };
-    snap.rules.away_controller = SideController::Cpu(CpuDifficulty::Hard);
+    snap.rules.away_controller = SideController::Cpu(CpuDifficulty::WorldClass);
     let mut sim = MatchSimulation::new(&snap).unwrap();
     (0..2_400)
         .map(|_| {
             let home = if home_human {
-                psfc_sim::ai::suggest_cpu_input(sim.state(), psfc_sim::TeamSide::Home, CpuDifficulty::Normal)
+                psfc_sim::ai::suggest_cpu_input(sim.state(), psfc_sim::TeamSide::Home, CpuDifficulty::Professional)
             } else {
                 InputFrame::IDLE
             };
@@ -267,8 +267,8 @@ fn hash_series_identical_over_two_runs() {
 #[test]
 fn old_snapshot_without_steering_fields_still_loads() {
     let mut snap = FixtureSnapshot::sample_five_a_side(3);
-    snap.rules.home_controller = SideController::Cpu(CpuDifficulty::Hard);
-    snap.rules.away_controller = SideController::Cpu(CpuDifficulty::Hard);
+    snap.rules.home_controller = SideController::Cpu(CpuDifficulty::WorldClass);
+    snap.rules.away_controller = SideController::Cpu(CpuDifficulty::WorldClass);
     let mut sim = MatchSimulation::new(&snap).unwrap();
     for _ in 0..1_500 {
         sim.tick(&[InputFrame::IDLE, InputFrame::IDLE]);

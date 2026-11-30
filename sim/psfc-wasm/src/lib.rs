@@ -85,9 +85,9 @@ fn set_output_bytes(bytes: Vec<u8>) -> usize {
 fn decode_controller(mode: u32) -> SideController {
     match mode {
         0 => SideController::Human,
-        1 => SideController::Cpu(CpuDifficulty::Easy),
-        2 => SideController::Cpu(CpuDifficulty::Normal),
-        _ => SideController::Cpu(CpuDifficulty::Hard),
+        1 => SideController::Cpu(CpuDifficulty::Amateur),
+        2 => SideController::Cpu(CpuDifficulty::Professional),
+        _ => SideController::Cpu(CpuDifficulty::WorldClass),
     }
 }
 
@@ -279,13 +279,13 @@ pub extern "C" fn sim_auto_step(steps: u32) -> u32 {
             }
             let h_in = match sess.snapshot.rules.home_controller {
                 SideController::Human => {
-                    suggest_cpu_input(sess.sim.state(), TeamSide::Home, CpuDifficulty::Hard)
+                    suggest_cpu_input(sess.sim.state(), TeamSide::Home, CpuDifficulty::WorldClass)
                 }
                 SideController::Cpu(_) => InputFrame::IDLE,
             };
             let a_in = match sess.snapshot.rules.away_controller {
                 SideController::Human => {
-                    suggest_cpu_input(sess.sim.state(), TeamSide::Away, CpuDifficulty::Hard)
+                    suggest_cpu_input(sess.sim.state(), TeamSide::Away, CpuDifficulty::WorldClass)
                 }
                 SideController::Cpu(_) => InputFrame::IDLE,
             };

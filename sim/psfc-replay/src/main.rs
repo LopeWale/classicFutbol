@@ -282,8 +282,8 @@ fn run_simulate_demo(args: &[String]) -> Result<(), String> {
         FixtureSnapshot::sample_five_a_side(seed)
     };
     snapshot.rules.half_duration_ticks = half_ticks;
-    snapshot.rules.home_controller = SideController::Cpu(CpuDifficulty::Hard);
-    snapshot.rules.away_controller = SideController::Cpu(CpuDifficulty::Normal);
+    snapshot.rules.home_controller = SideController::Cpu(CpuDifficulty::WorldClass);
+    snapshot.rules.away_controller = SideController::Cpu(CpuDifficulty::Professional);
 
     let started = Instant::now();
     let mut sim = MatchSimulation::new(&snapshot).map_err(|e| e.to_string())?;

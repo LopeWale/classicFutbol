@@ -417,7 +417,7 @@ fn run_suite(eleven: bool) -> Summary {
         } else {
             FixtureSnapshot::sample_five_a_side(seed)
         };
-        let d = if eleven { CpuDifficulty::Normal } else { CpuDifficulty::Hard };
+        let d = if eleven { CpuDifficulty::Professional } else { CpuDifficulty::WorldClass };
         snap.rules.home_controller = SideController::Cpu(d);
         snap.rules.away_controller = SideController::Cpu(d);
         snap.rules.half_duration_ticks = 5 * 60 * 60;
@@ -601,8 +601,8 @@ fn movement_model_caps_acceleration_braking_turning_and_facing() {
 #[test]
 fn ai_memory_survives_rollback_bit_exactly_in_11v11() {
     let mut snap = FixtureSnapshot::sample_eleven_a_side(4242);
-    snap.rules.home_controller = SideController::Cpu(CpuDifficulty::Normal);
-    snap.rules.away_controller = SideController::Cpu(CpuDifficulty::Hard);
+    snap.rules.home_controller = SideController::Cpu(CpuDifficulty::Professional);
+    snap.rules.away_controller = SideController::Cpu(CpuDifficulty::WorldClass);
     let mut sim = MatchSimulation::new(&snap).unwrap();
     for _ in 0..900 {
         sim.tick(&[InputFrame::IDLE, InputFrame::IDLE]);

@@ -229,7 +229,7 @@ pub fn side_gk_difficulty(state: &MatchState, side: TeamSide) -> CpuDifficulty {
     };
     match ctrl {
         crate::config::SideController::Cpu(d) => d,
-        crate::config::SideController::Human => CpuDifficulty::Normal,
+        crate::config::SideController::Human => CpuDifficulty::Professional,
     }
 }
 
@@ -261,9 +261,9 @@ pub fn goalkeeper_profile(state: &MatchState, side: TeamSide) -> GkProfile {
     let command_radius_mm = (ga_mm * cmd_f) / 1_000;
 
     let (claim_base, sweep_base, react_adjust_ticks, judgement_err_ticks) = match difficulty {
-        CpuDifficulty::Easy => (9, 12, 3, 6),
-        CpuDifficulty::Normal => (6, 9, 0, 2),
-        CpuDifficulty::Hard => (4, 7, -1, 0),
+        CpuDifficulty::Amateur | CpuDifficulty::SemiPro => (9, 12, 3, 6),
+        CpuDifficulty::Professional => (6, 9, 0, 2),
+        CpuDifficulty::WorldClass | CpuDifficulty::Legendary => (4, 7, -1, 0),
     };
     let claim_margin_ticks = (claim_base - (gk - 75) / 10
         - i64::from(style == GkStyle::Commanding))
@@ -2002,9 +2002,9 @@ pub fn generate_cpu_input(
     }
 
     let decision_cadence: u32 = match difficulty {
-        CpuDifficulty::Easy => 16,
-        CpuDifficulty::Normal => 9,
-        CpuDifficulty::Hard => 5,
+        CpuDifficulty::Amateur | CpuDifficulty::SemiPro => 16,
+        CpuDifficulty::Professional => 9,
+        CpuDifficulty::WorldClass | CpuDifficulty::Legendary => 5,
     };
     let cadence_tick = state.tick.wrapping_add((side_idx as u32) * 7);
 
@@ -2106,15 +2106,15 @@ pub fn generate_cpu_input(
         let dx_goal = (opp_goal_x - me.pos.x).abs();
         let cos_goal_angle = dx_goal.div(dist_to_goal);
         let box_finish_dist = match difficulty {
-            CpuDifficulty::Easy => Fp::from_milli(if is_5v5 { 12_500 } else { 16_500 }),
-            CpuDifficulty::Normal => Fp::from_milli(if is_5v5 { 14_200 } else { 19_000 }),
-            CpuDifficulty::Hard => Fp::from_milli(if is_5v5 { 15_000 } else { 20_500 }),
+            CpuDifficulty::Amateur | CpuDifficulty::SemiPro => Fp::from_milli(if is_5v5 { 12_500 } else { 16_500 }),
+            CpuDifficulty::Professional => Fp::from_milli(if is_5v5 { 14_200 } else { 19_000 }),
+            CpuDifficulty::WorldClass | CpuDifficulty::Legendary => Fp::from_milli(if is_5v5 { 15_000 } else { 20_500 }),
         };
         let long_shot_ok = me.attributes.shooting >= 80
             && nearest_opp_dist >= Fp::from_milli(2_500)
             && dist_to_goal <= Fp::from_milli(if is_5v5 { 18_200 } else { 24_500 });
 
-        let urgent_press = difficulty != CpuDifficulty::Easy
+        let urgent_press = difficulty.level() >= 2
             && nearest_opp_dist < Fp::from_milli(1_850)
             && cadence_tick.is_multiple_of(3);
         let on_decision_beat = cadence_tick.is_multiple_of(decision_cadence) || urgent_press;
@@ -2141,13 +2141,13 @@ pub fn generate_cpu_input(
             let shot_target = chosen_shot_target.unwrap_or(primary_target);
             let aim = (shot_target - me.pos).normalize_or_zero();
             let gk_off_line = (opp_gk.pos.x - opp_goal_x).abs();
-            let shot_btns = if difficulty == CpuDifficulty::Hard
+            let shot_btns = if difficulty.level() >= 3
                 && gk_off_line > Fp::from_milli(if is_5v5 { 4_400 } else { 5_800 })
                 && dist_to_goal > Fp::from_milli(7_500)
                 && nearest_opp_dist > Fp::from_milli(1_800)
             {
                 BTN_SHOOT | BTN_LOB
-            } else if difficulty != CpuDifficulty::Easy
+            } else if difficulty.level() >= 2
                 && me.pos.y.abs() > Fp::from_milli(2_200)
                 && dist_to_goal >= Fp::from_milli(7_800)
             {
@@ -2163,7 +2163,7 @@ pub fn generate_cpu_input(
         let prog_x = me.pos.x.mul(Fp::from_int(attack_sign as i32));
         let in_byline_cutback_zone = prog_x > half_len - Fp::from_milli(if is_5v5 { 11_500 } else { 15_500 })
             && me.pos.y.abs() > goal_half_w + Fp::from_milli(700);
-        if on_decision_beat && in_byline_cutback_zone && difficulty != CpuDifficulty::Easy {
+        if on_decision_beat && in_byline_cutback_zone && difficulty.level() >= 2 {
             let mut best_cutback: Option<(Vec2, Fp)> = None;
             for (m_idx, mate) in state.players[side_idx].iter().enumerate().skip(1) {
                 if m_idx == ctrl_idx || mate.sent_off {
@@ -2194,7 +2194,7 @@ pub fn generate_cpu_input(
                 }
             }
             if let Some((cb_dir, _)) = best_cutback {
-                let cb_btn = if difficulty == CpuDifficulty::Hard {
+                let cb_btn = if difficulty.level() >= 3 {
                     BTN_PASS | BTN_FINESSE
                 } else {
                     BTN_PASS
@@ -2205,7 +2205,7 @@ pub fn generate_cpu_input(
 
         let in_wing_cross_zone = prog_x > half_len.mul(Fp::from_milli(440))
             && me.pos.y.abs() > state.format.penalty_box_half_width().mul(Fp::from_milli(700));
-        if on_decision_beat && in_wing_cross_zone && difficulty != CpuDifficulty::Easy {
+        if on_decision_beat && in_wing_cross_zone && difficulty.level() >= 2 {
             let box_spot = Vec2::new(
                 Fp::from_milli(attack_sign * (half_len.to_milli() - if is_5v5 { 6_200 } else { 9_600 })),
                 Fp::ZERO,
@@ -2244,9 +2244,9 @@ pub fn generate_cpu_input(
                 .map(|ac| ac.passer_id.as_str());
 
             let tti_safety_ticks: i32 = match difficulty {
-                CpuDifficulty::Easy => -2,
-                CpuDifficulty::Normal => 4,
-                CpuDifficulty::Hard => 5,
+                CpuDifficulty::Amateur | CpuDifficulty::SemiPro => -2,
+                CpuDifficulty::Professional => 4,
+                CpuDifficulty::WorldClass | CpuDifficulty::Legendary => 5,
             };
 
             let mut best_pass: Option<(Vec2, Fp, u16, usize)> = None;
@@ -2316,7 +2316,7 @@ pub fn generate_cpu_input(
                     || mate_proj <= my_proj + 100
                     || mate_proj <= onside_limit_proj + 100;
                 let can_try_through = m_idx != 0
-                    && difficulty != CpuDifficulty::Easy
+                    && difficulty.level() >= 2
                     && through_in_bounds
                     && through_onside
                     && run_dir.x.mul(Fp::from_int(attack_sign as i32)) > Fp::from_milli(350);
@@ -2335,7 +2335,7 @@ pub fn generate_cpu_input(
                     }
                     let lane_dir = lane_vec.normalize_or_zero();
                     let will_drive = !is_through_cand
-                        && difficulty == CpuDifficulty::Hard
+                        && difficulty.level() >= 3
                         && d_cand >= Fp::from_milli(11_000)
                         && m_idx != 0;
 
@@ -2397,7 +2397,7 @@ pub fn generate_cpu_input(
                         // A committed runner is served on the ground into his run, not by a switch.
                         && committed_end.is_none()
                         && m_idx != 0
-                        && difficulty != CpuDifficulty::Easy
+                        && difficulty.level() >= 2
                         && d_cand >= Fp::from_milli(if is_5v5 { 21_000 } else { 26_000 })
                         && (cand_pt.y - me.pos.y).abs() >= Fp::from_milli(12_000)
                         && receiver_space >= Fp::from_milli(6_800);
@@ -2411,9 +2411,9 @@ pub fn generate_cpu_input(
                     let x_threat_gain = (dist_to_goal - mate_goal_dist).mul(Fp::from_milli(680));
                     let space_bonus = receiver_space.min(Fp::from_milli(7_500)).mul(Fp::from_milli(620));
                     let tti_weight: i64 = match difficulty {
-                        CpuDifficulty::Easy => 60,
-                        CpuDifficulty::Normal => 150,
-                        CpuDifficulty::Hard => 230,
+                        CpuDifficulty::Amateur | CpuDifficulty::SemiPro => 60,
+                        CpuDifficulty::Professional => 150,
+                        CpuDifficulty::WorldClass | CpuDifficulty::Legendary => 230,
                     };
                     let tti_bonus = Fp::from_milli((worst_margin_ticks.clamp(0, 24) as i64) * tti_weight);
                     let return_pen = if recent_passer_id == Some(mate.footballer_id.as_str())
@@ -2499,7 +2499,7 @@ pub fn generate_cpu_input(
         }
 
         // 4. Progressive 360° Ball Carrying (single unchained skill feint when `skill_chain_count == 0`, zero double-roulette spam!)
-        let try_skill = difficulty == CpuDifficulty::Hard
+        let try_skill = difficulty.level() >= 3
             && me.skill_chain_count == 0
             && me.attributes.dribbling >= 82
             && nearest_opp_dist >= Fp::from_milli(1_300)
@@ -2507,13 +2507,13 @@ pub fn generate_cpu_input(
             && nearest_opp_vec.normalize_or_zero().dot(goal_drive) > Fp::from_milli(580)
             && cadence_tick.is_multiple_of(43);
         let sprint_carry = match difficulty {
-            CpuDifficulty::Hard => {
+            CpuDifficulty::WorldClass | CpuDifficulty::Legendary => {
                 free_space_ahead >= Fp::from_milli(3_600) && nearest_opp_dist > Fp::from_milli(2_000)
             }
-            CpuDifficulty::Normal => {
+            CpuDifficulty::Professional => {
                 free_space_ahead >= Fp::from_milli(5_600) && nearest_opp_dist > Fp::from_milli(2_800)
             }
-            CpuDifficulty::Easy => {
+            CpuDifficulty::Amateur | CpuDifficulty::SemiPro => {
                 free_space_ahead >= Fp::from_milli(8_500) && nearest_opp_dist > Fp::from_milli(3_600)
             }
         };
@@ -2562,9 +2562,9 @@ pub fn generate_cpu_input(
     // often he commits (confident tacklers pick the moment sooner) and how rash he is (a low
     // tackler also lunges at a carrier who is turned away from him).
     let (base_cadence, base_reach_mm): (i64, i64) = match difficulty {
-        CpuDifficulty::Easy => (30, 1_020),
-        CpuDifficulty::Normal => (20, 1_100),
-        CpuDifficulty::Hard => (12, 1_180),
+        CpuDifficulty::Amateur | CpuDifficulty::SemiPro => (30, 1_020),
+        CpuDifficulty::Professional => (20, 1_100),
+        CpuDifficulty::WorldClass | CpuDifficulty::Legendary => (12, 1_180),
     };
     let tackle_conf = player_style(me).tackle_confidence;
     let tackle_cadence = (base_cadence * (1_400 - tackle_conf) / 540).clamp(6, 48) as u32;
@@ -2613,9 +2613,9 @@ fn cpu_engage_move(
 
     let goal_side_pt = if state.ball.owner.is_some() {
         let hold_dist = match difficulty {
-            CpuDifficulty::Easy => Fp::from_milli(1_350),
-            CpuDifficulty::Normal => Fp::from_milli(1_020),
-            CpuDifficulty::Hard => Fp::from_milli(780),
+            CpuDifficulty::Amateur | CpuDifficulty::SemiPro => Fp::from_milli(1_350),
+            CpuDifficulty::Professional => Fp::from_milli(1_020),
+            CpuDifficulty::WorldClass | CpuDifficulty::Legendary => Fp::from_milli(780),
         };
         let to_own_goal = (Vec2::new(own_goal_x, Fp::ZERO) - my_intercept)
             .normalize_or_zero()
@@ -2637,9 +2637,9 @@ fn cpu_engage_move(
     };
     let mut buttons = 0_u16;
     let sprint_close_dist = match difficulty {
-        CpuDifficulty::Easy => Fp::from_milli(3_200),
-        CpuDifficulty::Normal => Fp::from_milli(2_550),
-        CpuDifficulty::Hard => Fp::from_milli(1_950),
+        CpuDifficulty::Amateur | CpuDifficulty::SemiPro => Fp::from_milli(3_200),
+        CpuDifficulty::Professional => Fp::from_milli(2_550),
+        CpuDifficulty::WorldClass | CpuDifficulty::Legendary => Fp::from_milli(1_950),
     };
     // Sprint/jockey hysteresis: a player already at sprint speed keeps sprinting until well inside.
     let at_sprint_speed = me.vel.len() > Fp::from_milli(6_000);
@@ -3024,15 +3024,15 @@ fn side_difficulty(state: &MatchState, side: TeamSide) -> CpuDifficulty {
     };
     match ctrl {
         SideController::Cpu(d) => d,
-        SideController::Human => CpuDifficulty::Normal,
+        SideController::Human => CpuDifficulty::Professional,
     }
 }
 
 const fn diff_profile(d: CpuDifficulty) -> DiffProfile {
     match d {
-        CpuDifficulty::Easy => DiffProfile { react_pm: 140, err_pm: 1_600, hold: 40, margin: 10 },
-        CpuDifficulty::Normal => DiffProfile { react_pm: 230, err_pm: 1_000, hold: 28, margin: 8 },
-        CpuDifficulty::Hard => DiffProfile { react_pm: 360, err_pm: 550, hold: 20, margin: 6 },
+        CpuDifficulty::Amateur | CpuDifficulty::SemiPro => DiffProfile { react_pm: 140, err_pm: 1_600, hold: 40, margin: 10 },
+        CpuDifficulty::Professional => DiffProfile { react_pm: 230, err_pm: 1_000, hold: 28, margin: 8 },
+        CpuDifficulty::WorldClass | CpuDifficulty::Legendary => DiffProfile { react_pm: 360, err_pm: 550, hold: 20, margin: 6 },
     }
 }
 
@@ -3533,9 +3533,9 @@ fn update_team_plan(state: &MatchState, side: TeamSide) {
     let work_pm = (team_work * 1_000 / CP_WORK_REF).clamp(700, 1_200);
     let cp_window = (CP_WINDOW_TICKS * style_pm / 1_000 * work_pm / 1_000).max(CP_WINDOW_FLOOR) as u16;
     let react = CP_REACT_TICKS[match side_difficulty(state, side) {
-        CpuDifficulty::Easy => 0,
-        CpuDifficulty::Normal => 1,
-        CpuDifficulty::Hard => 2,
+        CpuDifficulty::Amateur | CpuDifficulty::SemiPro => 0,
+        CpuDifficulty::Professional => 1,
+        CpuDifficulty::WorldClass | CpuDifficulty::Legendary => 2,
     }];
     let ca_window: u16 = match ctx.style {
         TeamStyle::Counter => 150,
@@ -5915,9 +5915,9 @@ fn outfield_shape_intent(state: &MatchState, side: TeamSide, idx: usize) -> AiMo
         } else if me == presser && phase != AI_PHASE_COUNTER_PRESS {
             // ONE presser contains goal-side; gap set by aggression, stamina decay & difficulty.
             let diff_adj = match side_difficulty(state, side) {
-                CpuDifficulty::Hard => -100,
-                CpuDifficulty::Normal => 0,
-                CpuDifficulty::Easy => 150,
+                CpuDifficulty::WorldClass | CpuDifficulty::Legendary => -100,
+                CpuDifficulty::Professional => 0,
+                CpuDifficulty::Amateur | CpuDifficulty::SemiPro => 150,
             };
             let gap = (1_550 - (style.aggression - 500) * 3 / 5
                 + (1_000 - p.stamina_permille as i64).max(0) / 2

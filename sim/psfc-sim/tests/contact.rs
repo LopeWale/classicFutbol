@@ -277,11 +277,11 @@ fn run_measure(eleven: bool, d: CpuDifficulty, autopilot: bool, seed: u64, m: &m
 #[ignore]
 fn contact_measure() {
     let presets: [(&str, bool, CpuDifficulty, bool); 5] = [
-        ("5v5 hard", false, CpuDifficulty::Hard, false),
-        ("5v5 normal", false, CpuDifficulty::Normal, false),
-        ("11v11 normal", true, CpuDifficulty::Normal, false),
-        ("5v5 autopilot-hard", false, CpuDifficulty::Hard, true),
-        ("11v11 autopilot-normal", true, CpuDifficulty::Normal, true),
+        ("5v5 hard", false, CpuDifficulty::WorldClass, false),
+        ("5v5 normal", false, CpuDifficulty::Professional, false),
+        ("11v11 normal", true, CpuDifficulty::Professional, false),
+        ("5v5 autopilot-hard", false, CpuDifficulty::WorldClass, true),
+        ("11v11 autopilot-normal", true, CpuDifficulty::Professional, true),
     ];
     let mut all = Vec::new();
     println!("| config | core opp pair-ticks/10min | core team pair-ticks/10min | torso < 0.47 m pair-ticks | min opp dist m | stuck > 15 t (< 0.5 m/s) | deep overlap max ticks | stumbles/10min | fouls/match | goals/match |");
@@ -680,8 +680,8 @@ fn contact_word_round_trip() {
 fn match_contact_state_is_consistent_and_round_trips() {
     let mut snap = FixtureSnapshot::sample_five_a_side(7);
     snap.rules.half_duration_ticks = 2 * 60 * 60;
-    snap.rules.home_controller = SideController::Cpu(CpuDifficulty::Hard);
-    snap.rules.away_controller = SideController::Cpu(CpuDifficulty::Hard);
+    snap.rules.home_controller = SideController::Cpu(CpuDifficulty::WorldClass);
+    snap.rules.away_controller = SideController::Cpu(CpuDifficulty::WorldClass);
     let mut sim = MatchSimulation::new(&snap).unwrap();
     let mut seen_contact = 0;
     for _ in 0..6_000 {

@@ -103,7 +103,7 @@ fn driven_human_match(seed: u64, ticks: u32, mut each: impl FnMut(u32, &MatchSta
     let mut snap = FixtureSnapshot::sample_five_a_side(seed);
     snap.rules.half_duration_ticks = 4 * 60 * 60;
     snap.rules.home_controller = SideController::Human;
-    snap.rules.away_controller = SideController::Cpu(CpuDifficulty::Hard);
+    snap.rules.away_controller = SideController::Cpu(CpuDifficulty::WorldClass);
     let mut sim = MatchSimulation::new(&snap).unwrap();
     for t in 0..ticks {
         // Run the controlled player around the pitch so he meets CPU bodies from every angle,

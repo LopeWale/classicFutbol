@@ -62,7 +62,7 @@ impl PsfcMatchSim {
         }
         snap.rules.home_controller = SideController::Human;
         snap.rules.away_controller = if away_is_cpu {
-            SideController::Cpu(CpuDifficulty::Normal)
+            SideController::Cpu(CpuDifficulty::Professional)
         } else {
             SideController::Human
         };

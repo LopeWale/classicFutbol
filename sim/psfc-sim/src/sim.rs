@@ -9366,8 +9366,8 @@ mod tests {
     #[test]
     fn identical_inputs_and_seed_produce_bit_identical_hash_series() {
         let mut snap = FixtureSnapshot::sample_five_a_side(2026_11_18);
-        snap.rules.home_controller = SideController::Cpu(CpuDifficulty::Normal);
-        snap.rules.away_controller = SideController::Cpu(CpuDifficulty::Hard);
+        snap.rules.home_controller = SideController::Cpu(CpuDifficulty::Professional);
+        snap.rules.away_controller = SideController::Cpu(CpuDifficulty::WorldClass);
         snap.rules.half_duration_ticks = 900; // 15s halves
 
         let mut sim_a = MatchSimulation::new(&snap).unwrap();
@@ -9387,8 +9387,8 @@ mod tests {
     #[test]
     fn rollback_save_and_load_restores_exact_future_trajectory() {
         let mut snap = FixtureSnapshot::sample_five_a_side(777);
-        snap.rules.home_controller = SideController::Cpu(CpuDifficulty::Hard);
-        snap.rules.away_controller = SideController::Cpu(CpuDifficulty::Hard);
+        snap.rules.home_controller = SideController::Cpu(CpuDifficulty::WorldClass);
+        snap.rules.away_controller = SideController::Cpu(CpuDifficulty::WorldClass);
 
         let mut sim = MatchSimulation::new(&snap).unwrap();
         for _ in 0..240 {
@@ -9420,8 +9420,8 @@ mod tests {
         let mut snap = FixtureSnapshot::sample_eleven_a_side(99);
         assert_eq!(snap.format, MatchFormat::eleven_a_side());
         assert!(snap.rules.offsides_enabled);
-        snap.rules.home_controller = SideController::Cpu(CpuDifficulty::Normal);
-        snap.rules.away_controller = SideController::Cpu(CpuDifficulty::Normal);
+        snap.rules.home_controller = SideController::Cpu(CpuDifficulty::Professional);
+        snap.rules.away_controller = SideController::Cpu(CpuDifficulty::Professional);
         snap.rules.half_duration_ticks = 300;
 
         let mut sim = MatchSimulation::new(&snap).unwrap();
@@ -12036,8 +12036,8 @@ mod tests {
     fn world_class_cpu_vs_cpu_never_locks_in_midfield_duel_loop() {
         let mut snap = FixtureSnapshot::sample_five_a_side(2);
         snap.rules.half_duration_ticks = 3_600;
-        snap.rules.home_controller = SideController::Cpu(crate::CpuDifficulty::Hard);
-        snap.rules.away_controller = SideController::Cpu(crate::CpuDifficulty::Hard);
+        snap.rules.home_controller = SideController::Cpu(crate::CpuDifficulty::WorldClass);
+        snap.rules.away_controller = SideController::Cpu(crate::CpuDifficulty::WorldClass);
 
         let mut sim = MatchSimulation::new(&snap).unwrap();
         // Verify spectator Manual/MoveAssist ControlSettings on external_inputs NEVER overwrite CPU sides

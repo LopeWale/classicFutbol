@@ -32,8 +32,8 @@ fn idle(sim: &mut MatchSimulation, ticks: u32) {
 /// nearest away player (a turnover) who then counters toward the home goal.
 fn staged_turnover(settle: u32) -> MatchSimulation {
     let mut snap = FixtureSnapshot::sample_eleven_a_side(4_242);
-    snap.rules.home_controller = SideController::Cpu(CpuDifficulty::Normal);
-    snap.rules.away_controller = SideController::Cpu(CpuDifficulty::Normal);
+    snap.rules.home_controller = SideController::Cpu(CpuDifficulty::Professional);
+    snap.rules.away_controller = SideController::Cpu(CpuDifficulty::Professional);
     let mut sim = MatchSimulation::new(&snap).unwrap();
     edit(&mut sim, |st| {
         st.phase = MatchPhase::OpenPlay;
@@ -169,8 +169,8 @@ fn turnover_forwards_sprint_back_and_one_low_dwr_forward_holds_high() {
 fn hash_series_is_identical_over_two_runs() {
     let run = || -> Vec<u64> {
         let mut snap = FixtureSnapshot::sample_eleven_a_side(77);
-        snap.rules.home_controller = SideController::Cpu(CpuDifficulty::Hard);
-        snap.rules.away_controller = SideController::Cpu(CpuDifficulty::Normal);
+        snap.rules.home_controller = SideController::Cpu(CpuDifficulty::WorldClass);
+        snap.rules.away_controller = SideController::Cpu(CpuDifficulty::Professional);
         let mut sim = MatchSimulation::new(&snap).unwrap();
         let mut v = Vec::new();
         for t in 0..3_600 {
@@ -258,8 +258,8 @@ fn stamina_means(st: &MatchState) -> (f64, f64) {
 #[test]
 fn eleven_a_side_ten_minute_match_keeps_stamina_above_800() {
     let mut snap = FixtureSnapshot::sample_eleven_a_side(1);
-    snap.rules.home_controller = SideController::Cpu(CpuDifficulty::Normal);
-    snap.rules.away_controller = SideController::Cpu(CpuDifficulty::Normal);
+    snap.rules.home_controller = SideController::Cpu(CpuDifficulty::Professional);
+    snap.rules.away_controller = SideController::Cpu(CpuDifficulty::Professional);
     snap.rules.half_duration_ticks = 5 * 60 * 60;
     let mut sim = MatchSimulation::new(&snap).unwrap();
     while !sim.is_finished() {
@@ -275,8 +275,8 @@ fn eleven_a_side_ten_minute_match_keeps_stamina_above_800() {
 #[ignore]
 fn eleven_a_side_ninety_minute_stamina_curve() {
     let mut snap = FixtureSnapshot::sample_eleven_a_side(1);
-    snap.rules.home_controller = SideController::Cpu(CpuDifficulty::Normal);
-    snap.rules.away_controller = SideController::Cpu(CpuDifficulty::Normal);
+    snap.rules.home_controller = SideController::Cpu(CpuDifficulty::Professional);
+    snap.rules.away_controller = SideController::Cpu(CpuDifficulty::Professional);
     snap.rules.half_duration_ticks = 45 * 60 * 60;
     let mut sim = MatchSimulation::new(&snap).unwrap();
     let mut marks = vec![10_u32, 45, 90];
