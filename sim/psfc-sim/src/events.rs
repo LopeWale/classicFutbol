@@ -32,6 +32,12 @@ pub enum MatchEventType {
     ShootoutMiss,
     HalfTime,
     FullTime,
+    /// EA FC Rush blue card: the player is sidelined for one minute (sin bin).
+    BlueCard,
+    /// A sin-binned player returns to the pitch.
+    SinBinEnd,
+    /// Law 12: the keeper controlled the ball with his hands for more than 8 seconds; corner kick.
+    KeeperEightSeconds,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,6 +50,11 @@ pub struct MatchEvent {
     pub assist_footballer_id: Option<String>,
     pub pos_mm: (i64, i64),
     pub detail: String,
+    /// The referee's call for `Foul` / `KeeperEightSeconds` events (offence, manner, restart,
+    /// tactical effect, advantage, card). Absent on every other event and in event JSON written
+    /// before it existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call: Option<crate::referee::RefereeCall>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,5 +75,8 @@ pub struct PlayerMatchStats {
     pub fouls_committed: u16,
     pub yellow_cards: u8,
     pub red_cards: u8,
+    /// EA FC Rush blue cards (sin bins).
+    #[serde(default)]
+    pub blue_cards: u8,
     pub ticks_on_pitch: u32,
 }

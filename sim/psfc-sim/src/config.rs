@@ -227,7 +227,9 @@ impl SideController {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RuleSet {
-    /// Duration of one half in 60 Hz ticks (`7200` = 2 min half / 4 min match).
+    /// Duration of one half in 60 Hz ticks (`7200` = 2 min half / 4 min match). The match clock
+    /// always runs `2 * half_duration_ticks`; a single-period rule book (EA FC Rush) plays it as
+    /// one period with no half-time.
     pub half_duration_ticks: u32,
     /// Enabled by default for both 5v5 Rush (Attacking-Third Offside at `±1/3` pitch length) and 11v11 (halfway line).
     pub offsides_enabled: bool,
@@ -236,6 +238,14 @@ pub struct RuleSet {
     pub extra_time_enabled: bool,
     pub home_controller: SideController,
     pub away_controller: SideController,
+    /// Rule book (`docs/referee-and-laws.md`): `Auto` (default, also for RuleSet JSON written
+    /// before it existed) plays EA FC Rush rules in 5-a-side and the IFAB Laws 2026/27 in 11-a-side.
+    #[serde(default)]
+    pub profile: crate::referee::RulesProfileChoice,
+    /// The match referee's foul and card strictness and advantage tendency (default: Average,
+    /// Average, Normal).
+    #[serde(default)]
+    pub referee: crate::referee::RefereeProfile,
 }
 
 impl RuleSet {
@@ -247,6 +257,8 @@ impl RuleSet {
             extra_time_enabled: false,
             home_controller: SideController::Human,
             away_controller: SideController::Cpu(CpuDifficulty::Professional),
+            profile: crate::referee::RulesProfileChoice::Auto,
+            referee: crate::referee::RefereeProfile::default(),
         }
     }
 
@@ -258,6 +270,8 @@ impl RuleSet {
             extra_time_enabled: false,
             home_controller: SideController::Human,
             away_controller: SideController::Cpu(CpuDifficulty::Professional),
+            profile: crate::referee::RulesProfileChoice::Auto,
+            referee: crate::referee::RefereeProfile::default(),
         }
     }
 }

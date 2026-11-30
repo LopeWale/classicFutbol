@@ -12,6 +12,7 @@ pub mod config;
 pub mod events;
 pub mod input;
 pub mod math;
+pub mod referee;
 pub mod rng;
 pub mod sim;
 pub mod snapshot;
@@ -25,6 +26,10 @@ pub use input::{
     BTN_CONTAIN, BTN_FINESSE, BTN_GK_RUSH, BTN_PACE_CONTROL, BTN_SKILL, BTN_TEAMMATE_CONTAIN,
 };
 pub use math::{Fp, Vec2, Vec3};
+pub use referee::{
+    RefereeCall, RefereeProfile, RulesProfile, RulesProfileChoice, Strictness, AdvantageTendency, FUTSAL_LAWS_EDITION,
+    LAWS_EDITION, RUSH_RULES,
+};
 pub use sim::{MatchSimulation, SimError};
 pub use snapshot::{
     sample_arsenal, sample_manchester_united, FixtureSnapshot, PlayerAttributes, PlayerRole,

@@ -422,6 +422,20 @@ pub struct PendingAdvantage {
     pub start_ball_x: Fp,
     pub ticks_left: u8,
     pub pending_yellow: bool,
+    /// Restart if the advantage does not ensue (`referee::RestartAward::code`: `0` direct free
+    /// kick, the only restart before the referee rewrite, `1` indirect, `2` penalty kick).
+    #[serde(default)]
+    pub restart_code: u8,
+    /// The held card is a sending-off (red, or a Rush blue card).
+    #[serde(default)]
+    pub pending_red: bool,
+    /// The held card is only for denying an obvious goal-scoring opportunity: it is waived if the
+    /// advantage ends in a goal (Law 12, 2026/27).
+    #[serde(default)]
+    pub dogso: bool,
+    /// The fouled player (Rush: he takes the free kick or penalty).
+    #[serde(default)]
+    pub victim_idx: u8,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1269,6 +1283,10 @@ pub struct MatchState {
     /// Serialized and hashed: it changes the simulation.
     #[serde(default)]
     pub steer_memory: SteerMemory,
+    /// Referee memory (contact episodes, cards held for the next stoppage, the keeper's 8-second
+    /// count, Rush sin bins). Serialized with defaults and hashed only when non-default.
+    #[serde(default)]
+    pub referee: crate::referee::RefereeState,
     #[serde(skip)]
     pub pending_events: Vec<MatchEvent>,
     pub recorded_events: Vec<MatchEvent>,
@@ -1491,6 +1509,14 @@ impl MatchState {
                 h.i64(pa.start_ball_x.raw());
                 h.u8(pa.ticks_left);
                 h.u8(u8::from(pa.pending_yellow));
+                // Referee-rewrite fields: hashed only when non-default (older states keep their hash).
+                if pa.restart_code != 0 || pa.pending_red || pa.dogso || pa.victim_idx != 0 {
+                    h.u8(0xA7);
+                    h.u8(pa.restart_code);
+                    h.u8(u8::from(pa.pending_red));
+                    h.u8(u8::from(pa.dogso));
+                    h.u8(pa.victim_idx);
+                }
             }
             None => h.u8(0),
         }
@@ -1519,6 +1545,10 @@ impl MatchState {
             mem.hash_into(&mut h);
         }
         self.steer_memory.hash_into(&mut h);
+        if !self.referee.is_default() {
+            h.u8(0x5E);
+            self.referee.hash_into(&mut h);
+        }
 
         // Phase
         match self.phase {
@@ -1803,7 +1833,7 @@ impl MatchState {
     }
 }
 
-struct CanonicalHasher(u64);
+pub(crate) struct CanonicalHasher(u64);
 
 impl CanonicalHasher {
     const OFFSET: u64 = 0xCBF2_9CE4_8422_2325;
@@ -1815,7 +1845,7 @@ impl CanonicalHasher {
     }
 
     #[inline]
-    fn bytes(&mut self, data: &[u8]) {
+    pub(crate) fn bytes(&mut self, data: &[u8]) {
         for &b in data {
             self.0 ^= b as u64;
             self.0 = self.0.wrapping_mul(Self::PRIME);
@@ -1823,32 +1853,32 @@ impl CanonicalHasher {
     }
 
     #[inline]
-    fn u8(&mut self, v: u8) {
+    pub(crate) fn u8(&mut self, v: u8) {
         self.bytes(&[v]);
     }
 
     #[inline]
-    fn u16(&mut self, v: u16) {
+    pub(crate) fn u16(&mut self, v: u16) {
         self.bytes(&v.to_le_bytes());
     }
 
     #[inline]
-    fn u32(&mut self, v: u32) {
+    pub(crate) fn u32(&mut self, v: u32) {
         self.bytes(&v.to_le_bytes());
     }
 
     #[inline]
-    fn i32(&mut self, v: i32) {
+    pub(crate) fn i32(&mut self, v: i32) {
         self.bytes(&v.to_le_bytes());
     }
 
     #[inline]
-    fn u64(&mut self, v: u64) {
+    pub(crate) fn u64(&mut self, v: u64) {
         self.bytes(&v.to_le_bytes());
     }
 
     #[inline]
-    fn i64(&mut self, v: i64) {
+    pub(crate) fn i64(&mut self, v: i64) {
         self.bytes(&v.to_le_bytes());
     }
 
