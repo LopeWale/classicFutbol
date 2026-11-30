@@ -69,8 +69,8 @@ tick and stamped like the team plan (`run_eval`), assigns roles stored in
 | `RUN_DECOY` (max 1) | a forward whose marker (within 3 m, moving with him) would raise a teammate's Control by more than 0.1 if dragged | onside limit, never released |
 | `RUN_CALLED` | `BTN_CALL_RUN` | end-point beyond the line, hold and release, 90 ticks |
 
-Trigger (re-evaluated every 20 ticks): the Schmitt `passer_ready`, no defender within 4.6 m of the
-carrier (1.85 m for a CPU carrier), the runner onside and Control > 0.5 at his 1 s look-ahead
+Trigger (re-evaluated every 20 ticks): the Schmitt `passer_ready`, no defender within 1.85 m of the
+carrier (every carrier since the parity round; a human carrier had 4.6 m, `docs/human-cpu-parity.md`), the runner onside and Control > 0.5 at his 1 s look-ahead
 (position + velocity when faster than 2 m/s). Candidates are runner roles (striker, pivo, winger,
 ala, wide midfielder, or `PlayerRole::Forward`) outside rest defence, considered every round,
 every second or every fourth round for attacking work rates High (>= 67), Medium, Low (< 34)

@@ -48,7 +48,7 @@ the controller decides only where a body's intent comes from.
 | interception 630 vs 465 mm | human bonus (FC 27 Competitive) | reach | one reach, scaled by defensive reading |
 | `step_all_players` `stick_driven` (was `human_driven`) | the stick gets the bounded `human_adjust` avoidance and no AI command filter | intent | **kept**: the stick is the controlled player's intent |
 | input handling in `tick` and `step_all_players` | auto-switch mode (human setting vs `AssistedBall`), input buffer, super-cancel, fake shot, right-stick flick / knock-on, aerial preference for the pressing user, `resolve_kick_aim` and the shot-aim assist (`kicker_is_cpu`), CPU charge targets (`cpu_target_charge`), settings frames | control / assist | **kept**: FIFA's assistance filters only the human's input; the CPU is a virtual user |
-| `ai.rs` team plan and levels | `assign_move_classes` gives the human's controlled player class 1; `side_difficulty` runs a human side at Professional | AI decision (not this area) | reported, not changed (class no longer affects opponent contact) |
+| `ai.rs` team plan and levels | `assign_move_classes` gives the human's controlled player class 1; `side_difficulty` runs a human side at Professional | AI decision (not this area) | reported, not changed here; the plan split was removed in the parity round (`docs/human-cpu-parity.md`), the level kept |
 
 ### Contact
 
@@ -224,6 +224,9 @@ and 3.4 -> 4.7 deg (p95 18.4 -> 19.8 and 26.5 deg: the slide along a body he run
 lateral at most 30 % of his command), 0 reversals.
 
 ### Remaining non-physics causes (not changed here, evidence)
+
+Addressed in the parity round, `docs/human-cpu-parity.md`: causes 1 (team plan), 3 (keeper
+deadlock) and the intent layer of the auto-pilot (4); 2 is FIFA's design and kept.
 
 1. **The team plan treats a human side differently** (`ai.rs` `update_team_plan` / `elect_chaser` /
    `assign_move_classes`, every `cpu_side` branch): on a human side the controlled player is never
