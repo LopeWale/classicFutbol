@@ -1,4 +1,4 @@
-# Body contact and jostling (round 5, Agent Q)
+# Body contact and jostling (round 5, Agent Q; one-body round)
 
 Research: `research_notes/FIFA PES keeper dives and contact/player_contact_and_jostling.md` and the
 synthesis `reports/FIFA PES keeper dives and contact.md` ("Contact is a force-versus-resistance
@@ -9,7 +9,284 @@ in `sim/psfc-sim/src/sim.rs`, `ContactInfo` and the new `PlayerState` fields in 
 the contact-word array in `sim/psfc-wasm/src/lib.rs`. Tests: `sim/psfc-sim/tests/contact.rs`,
 `sim/psfc-sim/tests/avoidance.rs`, `sim::tests::restart_placements_never_overlap`.
 
-## The problem
+## One body for all 22 players (current model)
+
+Source: `reports/Football laws and FIFA engine design.md`, divergence rows 1-5, and its notes
+`research_notes/Football laws and FIFA engine design/fifa_physical_contact_and_referee.md`
+(KQ1-KQ3, KQ6), `fifa_engine_ai_and_player_model.md` (sections 4-5) and
+`fifa_controls_and_difficulty.md`; `reports/FIFA keeper recovery contact and flow.md` (recs 13-20).
+This section supersedes the CPU-only jostle state and the human-only steering-authority rule further
+down, which are kept as history.
+
+FIFA 10-12 runs one simulation fed by two kinds of user. Its Player Impact Engine covers "every
+interaction on the pitch" and "every point of contact on a player's body" (EA, 2011), FIFA 12
+removed FIFA 11's paired lock ("momentum-breaking glitches, where a player gets stuck in a little
+animation cycle against another player", Rutter), attributes act on whoever controls the body
+(Acceleration "is purely about how long it takes a player to reach his top speed", Stamina sets
+"fatigue during a game", EA FIFA 12 attributes guide), and no FIFA 10-12 source describes any
+user/CPU asymmetry in collisions, locomotion or reach. EA keeps three things apart: contact physics
+(every body), physical actions (shield, push-pull: a button for the user, an AI decision for the
+CPU) and steering (the stick for the user, the AI's target for the CPU). The sim now does the same:
+the controller decides only where a body's intent comes from.
+
+### Controller audit (`side_is_cpu`, `is_cpu()`, `human`, `is_controlled`, `controlled_idx`, `is_manual_*`)
+
+| where | branch (before) | kind | now |
+|---|---|---|---|
+| `avoidance.rs` `Body::human`, `resolve_player_separation` jostle gate | jostle lock (60 ticks, 0.58 m, friction 0.4) for CPU pairs only | physics | **removed for everyone**; legacy `jostle_partner` / `jostle_ticks` stay 0 |
+| `avoidance::human_contact_project` (step and separation) | contact velocity projected onto the stick for the human only (forward >= 90 %) | physics | **`contact_project` for every body** onto its own command |
+| `resolve_player_separation` outcome ladder | CPU stumble = `Stumbled` (no steering) 7-21 ticks, CPU fall drops the ball; human stumble 18-60 ticks steering, never floored | physics | **one ladder**: stumble 18-60 ticks with steering for all, fall = `Stumbled` + ball released for all |
+| `Body::balance` | `ai::agility` proxy | physics | `PlayerAttributes::balance()` |
+| shell push-out shares | team-plan class (the human is always class 1) also between opponents | physics | opponents share by effective mass; teammates keep class shares |
+| `stamina_scale` | 1.0 for the human | fatigue | `0.76 + 0.24 x stamina` for every body |
+| `base_accel` vs `avoidance::motion_step` | human 14.4 + 0.095 acc m/s^2 (x1.25 start), CPU off-ball 8.8 + 0.012 acc | locomotion | **one `locomotion_step`** for every outfield body |
+| `ai::limit_turn_rate(.., human)` | human grip x1.6, free below 4.5 m/s; CPU free below 1.2 m/s | locomotion | one grip (the human's) and one threshold |
+| facing: `limit_facing_turn` (AI off-ball) vs `dyn_turn` | different pivots by controller and format | locomotion | one facing model (`limit_facing_turn`) |
+| `human_shield_contact` (`!side_is_cpu`) | FIFA 14 brake and FIFA 13 facing lock for the human only | physics of an action | any body protecting the ball or jockeying in contact |
+| `resolve_tackles` step-in 515 vs 285 mm (`!def_is_cpu`) | manual step-in only for a human side's controlled player | reach | 515 mm active step-in for the controlled player of either side holding Jockey/Contain (the CPU's virtual user presses them); 285 mm passive claim for every other body |
+| stand-tackle boot 640 vs 590 mm | human bonus (FC 27 Competitive) | reach | one boot reach, scaled by Standing Tackle |
+| interception 630 vs 465 mm | human bonus (FC 27 Competitive) | reach | one reach, scaled by defensive reading |
+| `step_all_players` `stick_driven` (was `human_driven`) | the stick gets the bounded `human_adjust` avoidance and no AI command filter | intent | **kept**: the stick is the controlled player's intent |
+| input handling in `tick` and `step_all_players` | auto-switch mode (human setting vs `AssistedBall`), input buffer, super-cancel, fake shot, right-stick flick / knock-on, aerial preference for the pressing user, `resolve_kick_aim` and the shot-aim assist (`kicker_is_cpu`), CPU charge targets (`cpu_target_charge`), settings frames | control / assist | **kept**: FIFA's assistance filters only the human's input; the CPU is a virtual user |
+| `ai.rs` team plan and levels | `assign_move_classes` gives the human's controlled player class 1; `side_difficulty` runs a human side at Professional | AI decision (not this area) | reported, not changed (class no longer affects opponent contact) |
+
+### Contact
+
+- **No lock** for any pair. The shell (0.81 m) and the hard core (0.50 m) are the same for every
+  pair; an open side-by-side contest settles at the shell, shoulders touching.
+- **Non-penetration** (`contact_constrain`) applies to every body in free movement (Normal,
+  Cooldown, Charging), the human included: nobody drives into a body it already touches faster
+  than that body recedes. The FC 26 "slippery" slide is kept.
+- **Steering authority for every body** (`contact_project(cmd, v)`): after the constraint and after
+  the hard-core response (mass-shared closing removal + friction), the velocity's component along
+  the body's own command (`PlayerState::contact_cmd`, transient: its velocity after its own motion
+  limits) is clamped to `[0, |cmd|]` and the lateral component to 30 % of `|cmd|`. Contact can slow
+  any body (a head-on block stops it) but never adds more than 30 % of the command sideways,
+  never reverses it and never pushes it past its own command. The human's old 90 % forward floor let him
+  push through bodies that stopped every CPU body; it is gone with the asymmetry.
+- **One outcome ladder** (torso impact: the core was reached, or a new contact with an empty
+  Balance budget; the loser by inverse effective mass; `closing x share` against
+  `T1 = 2.0 m/s + 20 x resist`, resist from Strength head-on, `balance()` glancing):
+
+| tier | condition | every body |
+|---|---|---|
+| light | closing < 1 m/s, not the loser, or no torso impact | nothing beyond the bounded constraint |
+| stumble | absorbed >= T1, or Balance budget empty at a new contact | velocity x (1 - 20..40 %) once; `contact_stumble_ticks` (24..48) x (1.5 - Agility/100) clamped 18-60; top speed x 0.8 -> 0.6; action stays `Normal`, steering (stick or AI) stays live; a carrier keeps the ball and takes a forced touch 0.3-0.6 m off the line he ran in on |
+| fall | absorbed >= T1 + 2 m/s | `Stumbled` for 24 x (1.5 - Agility/100) ticks clamped 12-36; a carrier releases the ball (FIFA 12: "both or just one of you may end up in a heap") |
+
+  In free movement the non-penetration constraint stops bodies at the shell, so torso impacts come
+  from lunges, slides and pile-ups, as before for CPU bodies.
+- **Shield brake and facing lock** (FIFA 14 / FIFA 13) for any body on protect with the ball or
+  jockeying with an opponent in contact.
+- Effective mass, kinetic shielding, the Balance budget and the forced touch are unchanged.
+
+### Locomotion and fatigue: one model (`avoidance::locomotion_step`, `ai::limit_turn_rate`, `ai::limit_facing_turn`)
+
+FIFA 10-12 locomotion is one warped-animation model fed by a desired direction (GDC 2010, "Animation
+Warping for Responsiveness in FIFA Soccer"); pre-FIFA 14 players "could start and stop on a dime"
+(McHardy) and "were able to change directions almost instantaneously, and were limited to turns
+within 23 degrees" at a sprint (EA, FIFA 14 Precision Movement). The model is the controlled
+player's existing response, unchanged for him, and every CPU body now gets it.
+
+| quantity | value | source / check |
+|---|---|---|
+| top speed | `5.45 + 0.026 pace` m/s, x 1.22 sprint (x 1.205 in 5v5): 7.9 / 8.9 / 9.5 / 9.8 m/s at pace 40 / 70 / 90 / 99 | real professionals peak at 8.36 / 8.81 / 9.71 m/s (10th / 50th / 99th pct, Haugen et al. 2013, n = 628); FIFA 19 test 8.5-9 m/s for a 90/90 player |
+| acceleration | `14.4 + 0.095 acc` m/s^2 (5v5 `17.8 + 0.105 acc`), x 1.25 from rest below 3.2 m/s, x 0.82 running away from the facing: 21.1 m/s^2 (26.3 from rest) at 70 | the controlled player's response since round 4 ("start on a dime"); Acceleration sets time to top speed (EA FIFA 12 guide) |
+| braking / cutting | `base x (1.14 + 0.002 balance)` (1.24 x base at Balance 50, the old human value): 8.9 m/s to rest in about 0.33 s | Balance governs 180-degree stops (FIFA 19 test) |
+| turn limit | lateral grip `17.6 + 0.128 agility` m/s^2 above 4.5 m/s, free below (walk and jog), up to 30 % speed bleed past the cap | the human's old grip; at 8.9 m/s a 23-degree sprint re-aim takes 8 ticks |
+| facing | moving 21.4 -> 11.5 deg/tick (0 -> 8.5 m/s); standing at most 3.5 deg/tick; 4 / 1 deg dead band | the human's 11v11 pivot (his faster 5v5-only pivot is dropped: the format does not change the body); the standing pivot is the AI's anti-twitch pivot (a stick push from rest passes 0.5 m/s within 2 ticks) |
+| fatigue | top speed x `0.76 + 0.24 stamina`, every body | -2.6 % at the 11v11 10-minute stamina of 0.89 (Mohr et al. 2010: -2.6 % repeated sprint after a match); -10 % at the 5v5 floor of 0.58 (-10 % after a peak period, Vigh-Larsen et al. 2025; -11 % in extra time, Mohr et al. 2022) |
+
+Straight sprint from rest, 11v11, Acceleration = Pace (float model of the fixed-point code):
+
+| attributes | 99 % of top | 10 m | 20 m | 30 m |
+|---|---|---|---|---|
+| 40 / 40 | 0.40 s | 1.45 s | 2.72 s | 3.98 s |
+| 70 / 70 | 0.40 s | 1.32 s | 2.43 s | 3.57 s |
+| 90 / 90 | 0.38 s | 1.23 s | 2.28 s | 3.33 s |
+| old CPU off-ball (`motion_step`) 70 / 70 | 1.15 s | 1.63 s | 2.75 s | 3.88 s |
+
+Real professionals: 10 m 1.60 / 1.52 / 1.40 s, 20 m 2.89 / 2.76 / 2.58 s (10th / 50th / 99th pct).
+The model is about 13 % quicker than a median professional over 10-20 m, as FIFA 10-13 was quicker
+than reality (FIFA 14 made "the pace slower and much more realistic", Doskov), and inside the 1.5 s
+time-to-top bound of the keeper-recovery report (rec 18). For a CPU body off the ball the first step
+is 2.7 times quicker and a 10 m burst 0.3 s shorter. A slower high-speed regime (eFootball's
+officially described two-regime shape, gain `2.5 + 0.05 acc` m/s^2 above 7 m/s) was tried: top
+speed in 0.7-1.0 s, but it made the controlled player slower than he has ever been and left AI
+recovery runs behind `ai::estimate_ticks_to_point`, which plans with near-instant acceleration.
+
+The keeper and scripted states (lunges, slides, dives, skill bursts, falls) keep the plain capped
+response toward their scripted velocity, for every controller.
+
+### Steering: what the shared body exposed in the AI's command (`ai::filter_velocity_command`)
+
+The AI command filter is intent, not body (the stick is never filtered). The old CPU off-ball body
+was a heavy low-pass (8.8 m/s^2, a 13 m/s^2 heading cap); on the shared responsive body two things in
+the AI's command showed:
+
+- **Reversal arcs.** The direction spring swept a reversal through 150-170 degrees at nearly full
+  speed (the old motion step hid it by braking any command more than 90 degrees off): wide 3 m/s arcs
+  (`tests/transition.rs`, a forward turning back needed 34 ticks to reach 7 m/s). A sustained
+  reversal (smoothed direction more than 90 degrees off the wanted one, filter already turning
+  toward it) now snaps the command to the wanted direction and the body brakes through zero and
+  re-accelerates, as it does for a reversed stick. One-tick reversals are still absorbed.
+- **Weave.** The AI's target weave passed through (5v5 World Class on the old 0.15 s smoothing:
+  side flips +5 %, Schmitt-band weaving +19 %, flips below 3 m/s +27 %). The direction smoothing
+  time is 0.20 s for off-ball moves (was 0.15 s, and 0.09 s below 2.5 m/s); carrier, receiver and
+  avoidance steering keep 0.09 s. 0.25 s damped the weave further but left forwards late on a
+  turnover (`tests/transition.rs`); switching to the short time for re-targets over 45 degrees
+  overshoots (the spring's rate state carries over). Diagnostic runs (not committed) separate the
+  cause: a 0.4 x acceleration for every body takes 5v5 World Class side flips from 37.9 to 21.8 and
+  Schmitt weaving from 47.5 to 31.7, while freeing the turn below 1.2 m/s instead of 4.5 m/s, or a
+  longer smoothing at low speed only, changes nothing. The weave is the AI's intent seen through a
+  responsive body; it belongs to the AI's targets (`ai.rs` decisions), the filter only damps it.
+
+### Reach: one per action
+
+Reach belongs to the body and the action. FIFA 10-12 has no user reach bonus; FC 27's manual-vs-AI
+reach split applies only to its Competitive mode. Attribute scaling follows FIFA 22 ("Attributes
+determining how far players can reach to intercept") and FC 26 (stand-tackle animations gated by
+Standing Tackle); `sim::defensive_reach_mm(base, attr) = base x (0.82 + 0.002 attr)` (1.0 at 90,
+0.96 at 70, 0.90 at 40) [the 10 % span is an estimate].
+
+| action | base | attribute |
+|---|---|---|
+| active step-in (side's controlled player holding Jockey/Contain, either controller) | 515 mm | Standing Tackle |
+| passive claim (an unshielding carrier dribbles into the body) | 285 mm | none |
+| standing-tackle boot (boot point 0.55 m ahead to ball) | 590 mm | Standing Tackle |
+| interception of a ball not for your team | 465 mm | (tackling + positioning) / 2 |
+| intended receiver / teammate of a pass in flight | 680 / 600 mm | none (role) |
+
+AI teammates still never start a step-in tackle themselves (FIFA 12 Teammate Contain tackles "only
+when the opportunity is right"); that is decision gating, not reach.
+
+### Measured (`psfc-replay analyze`, 3 seeds x 10 min, `--jobs 2`)
+
+Files: `docs/match-analytics-one-body-baseline.{json,md}` and `docs/match-analytics-one-body-parity.{json,md}`
+(after the merge of the five-level difficulty work, `e5c4884`). "Before" for movement, collisions
+and keepers is `docs/match-analytics-r6-difficulty-baseline.json` (the same AI on the old bodies),
+so the table isolates this change; parity is against `docs/match-analytics-r6-baseline-parity.json`
+as the round asks, and against the difficulty work's own autopilot numbers.
+
+**Parity** (`--preset parity`: autopilot-L vs L and its mirror; ratio = human-path side / CPU side,
+both orientations pooled; target about 1.0 +-25 %):
+
+| metric | 5v5 Professional | 5v5 World Class | 11v11 Professional | 11v11 World Class |
+|---|---|---|---|---|
+| shots | 3.70 -> **0.86** | 6.05 -> 0.68 | 6.24 -> 0.64 | 2.60 -> 0.47 |
+| shots on target | 4.19 -> 1.27 | 6.55 -> 0.71 | 5.30 -> 0.70 | 1.85 -> 0.26 |
+| goals | 1.38 -> 0.67 | 3.11 -> 0.44 | 3.00 -> **0.79** | 0.20 -> 0.37 |
+| possession | 1.36 -> 1.34 | 1.43 -> 1.51 | 1.46 -> 1.49 | 1.86 -> 1.43 |
+| tackles won | 3.28 -> 2.80 | 2.90 -> 1.80 | 4.32 -> 1.54 | 2.04 -> 1.56 |
+| contact episodes it initiates | 3.78 -> 4.49 | 3.93 -> 4.04 | 2.34 -> 2.24 | 1.88 -> 2.89 |
+| contact episodes on its own carrier | 0.14 -> 0.13 | 0.20 -> 0.14 | 0.27 -> 0.17 | 0.38 -> 0.16 |
+| contact episodes of its controlled player | 1.06 -> 1.02 | 1.11 -> 1.01 | 1.12 -> 1.01 | 1.05 -> 1.03 |
+
+The same run before the difficulty merge (this change alone on `91f1d7f`): shots 1.32 / 1.56 /
+1.27 / 0.90, on target 1.35 / 1.44 / 1.12 / 0.71, goals 0.96 / 0.46 / 0.70 / 0.36. The baseline
+preset's two autopilot configs: 5v5 World Class shots 41.3 : 9.0 (r6) and 23.7 : 6.3 (difficulty
+work) -> 9.0 : 22.3; 11v11 Professional 25.7 : 2.7 and 14.7 : 4.0 -> 8.0 : 9.0 (0.89), on target
+6.0 : 5.7.
+
+Reading. The physical advantages are gone: the 2.6-6.2 x shot lead of the human path is now 0.5-0.9
+x, and the controlled players of both sides are in contact equally often (1.01-1.03). What remains
+is not physics (`human_and_cpu_bodies_get_identical_physics_in_the_identical_situation` shows the
+bodies bit-identical): see "Remaining non-physics causes" below. Goal counts are 1-7 per side over
+three seeds, too few for a ratio inside +-25 %.
+
+**CPU-versus-CPU and the autopilot configs** (`--preset baseline`, teams mean, old body -> one body):
+
+| metric | 5v5 World Class | 5v5 Professional | 11v11 Professional | 5v5 autopilot-WC | 11v11 autopilot-Pro |
+|---|---|---|---|---|---|
+| collisions.depth.max_cm | 6.03 -> 0 | 1.77 -> 0 | 1.72 -> 0 | 12.2 -> 7.33 | 22.3 -> 0.21 |
+| collisions.depth.ticks_gt5cm_per_10min | 2 -> 0 | 0 -> 0 | 0 -> 0 | 1 -> 0.67 | 2.33 -> 0 |
+| collisions.depth.jostle_pair_ticks_per_10min | 836 -> 0 | 688 -> 0 | 759 -> 0 | 317 -> 0 | 381 -> 0 |
+| move.side_flips_per_player_min | 41.4 -> 36.7 | 38.3 -> 34.6 | 23.0 -> 17.5 | 56.9 -> 54.0 | 33.2 -> 26.4 |
+| move.side_flips_schmitt_per_player_min | 41.9 -> 44.2 | 40.2 -> 43.4 | 34.6 -> 35.8 | 40.3 -> 39.9 | 33.6 -> 33.0 |
+| move.side_flips_speed_lt3_per_player_min | 14.4 -> 14.5 | 12.2 -> 13.4 | 11.6 -> 11.3 | 16.1 -> 15.0 | 13.0 -> 9.9 |
+| move.reversals_per_player_min | 0.01 -> 0.01 | 0.01 -> 0.02 | 0.01 -> 0.01 | 0.03 -> 0.01 | 0.01 -> 0.01 |
+| trans.pct_outfield_behind_ball_at_3s | 62.7 -> 67.2 | 63.4 -> 66.2 | 67.5 -> 74.6 | 58.3 -> 59.5 | 68.7 -> 73.0 |
+| trans.time_to_shape_s | 0.90 -> 0.63 | 0.86 -> 0.74 | 1.23 -> 0.95 | 0.55 -> 0.62 | 0.80 -> 1.13 |
+| trans.forward / mid recovery speed 0-5 s | 6.46 / 6.26 -> 6.36 / 6.31 | 6.38 / 6.31 -> 6.42 / 6.38 | 7.05 / 6.60 -> 7.05 / 6.48 | 6.48 / 6.34 -> 6.39 / 6.44 | 7.07 / 6.47 -> 7.17 / 6.47 |
+| gk.catch_share_pct | 42.8 -> 54.4 | 46.9 -> 31.0 | 50.0 -> 37.8 | 56.8 -> 58.5 | 38.5 -> 48.6 |
+| gk.rebound_goals_conceded | 0.17 -> 0 | 0 -> 0.17 | 0 -> 0 | 0 -> 0 | 0.17 -> 0 |
+| match.shots | 16.8 -> 16.5 | 16.0 -> 17.3 | 5.5 -> 6.8 | 15.0 -> 15.7 | 9.3 -> 8.5 |
+| match.goals | 2.83 -> 1.33 | 1.00 -> 2.67 | 0.67 -> 1.33 | 4.33 -> 6.50 | 4.00 -> 2.67 |
+
+Reading. The deeper overlaps the difficulty work's tighter CPU contain and timed tackles produced
+(5v5 World Class 6 cm, 11v11 autopilot 22 cm) are gone; the one remaining is a 7 cm shell overlap
+(centres 0.73 m, the 0.50 m torso core untouched) in 5v5 autopilot. Raw side flips are 5-24 % lower,
+Schmitt-band weaving 4-8 % higher in the CPU-only configs and 1-2 % lower in the autopilot ones (see
+"Steering"); the share of outfielders goal-side 3 s after a turnover is up in every config. Keeper
+catch share moves both ways on 1-12 saves a match. The controlled player in contact (autopilot side):
+`human.contact.forward_kept_mean` 0.975 -> 0.951 and 0.973 -> 0.941, heading change mean 2.9 -> 3.1
+and 3.4 -> 4.7 deg (p95 18.4 -> 19.8 and 26.5 deg: the slide along a body he runs into head-on,
+lateral at most 30 % of his command), 0 reversals.
+
+### Remaining non-physics causes (not changed here, evidence)
+
+1. **The team plan treats a human side differently** (`ai.rs` `update_team_plan` / `elect_chaser` /
+   `assign_move_classes`, every `cpu_side` branch): on a human side the controlled player is never
+   planned for, so an AI presser is elected besides him and both engage; on a CPU side the
+   controlled player is the presser. With the same AI driving the controlled player (autopilot),
+   the human-path side presses with two bodies. A diagnostic run on `91f1d7f` with the plan's
+   `side_is_cpu` forced true for both sides (not committed) took "contact episodes it initiates"
+   from 2.96 / 3.05 / 3.73 / 4.24 to 1.32 / 1.84 / 1.71 / 2.26 and "contact on its own carrier" from
+   0.20 / 0.16 / 0.16 / 0.19 to 0.51 / 0.24 / 0.58 / 0.27 (11v11 Pro / 11v11 WC / 5v5 Pro / 5v5 WC);
+   shots swung to 0.25 / 0.36 / 0.83 / 0.60, so the plan is not the only remaining cause.
+2. **A human side's AI teammates and keeper play at `HUMAN_SIDE_AI_LEVEL` (Professional)** and only
+   CPU sides carry the level's execution error (`ai::side_ai_level`, `ai::cpu_side_profile`): in the
+   World Class parity configs the autopilot side is a Professional team with a World Class
+   controlled player against a World Class team (shots 0.47-0.68 against 0.64-0.86 at
+   Professional).
+3. **A keeper distribution deadlock on the human path**: a keeper who owns the ball at his feet
+   after a dive (`gk_hold_ticks` 0) while the CPU's virtual user (`ai::generate_cpu_input`, keeper
+   branch) already holds the distribution button never sees a rising edge after the dive (the
+   `gk_human_distribute` branch in `step_all_players` needs one), so he stands with the ball for
+   the rest of the half. Before the difficulty merge it gave 64-98 % "possession" in three autopilot
+   seeds; not emitting the keeper's button during the dive lifecycle removed it (parity shots 0.98 /
+   0.76 in the two baseline autopilot configs, diagnostic, not committed).
+4. **Intent layer** (kept by design, listed for completeness): the autopilot's controlled player is
+   stick-driven (no AI command filter, bounded `human_adjust` avoidance, the right stick read as
+   flicks and switches, the human shot-aim assist), while the CPU's controlled player is
+   AI-filtered with full avoidance.
+
+### Tests
+
+`tests/round5_regressions.rs`: `human_and_cpu_bodies_get_identical_physics_in_the_identical_situation`
+(the same torso impact with the home side on the pad and on the CPU, the pad sending the CPU's own
+frame: position, velocity, contact word, stumble, Balance budget, action and ball bit-identical over
+a stumble, a fall, a glancing and a side contact); `human_controlled_player_keeps_steering_authority_in_contact`
+(two 9 000-tick driven matches: no jostle partner for any of the 10 players, every contact tick
+keeps the command's heading: forward >= 0, lateral <= 30 %, never past the command);
+`controlled_player_steers_out_of_side_contact_immediately` (stick swung away from an opponent held
+0.7 m alongside: the turn is >= 90 % of the free run's on every tick);
+`torso_impact_stumbles_the_human_carrier_without_taking_the_stick`;
+`hard_torso_impact_floors_the_human_carrier_like_any_body`; `stamina_lowers_the_controlled_players_top_speed`
+(0.904 of fresh at stamina 0.6, just above the 5v5 floor); `interception_reach_is_the_same_for_the_human_and_the_cpu`;
+`every_body_is_unpinned_and_its_contact_response_is_projected_onto_its_own_command`.
+`tests/contact.rs::match_contact_state_is_consistent_and_round_trips` asserts that no jostle lock
+opens in 100 s of CPU-versus-CPU World Class play. Changed to the new behaviour: the round-5 human
+tests (exempt from jostle, projection with a 90 % forward floor, never floored) now assert the
+one-body rules; `tests/team_shape.rs` movement-model unit test (one turn limit and facing
+signature); `tests/transition.rs` staging clears a pass the home side had in flight at the staged
+turnover (the quicker settle left one, which made a forward a stale "intended receiver");
+`psfc-replay/tests/round5_metrics.rs` (a match with no overlapping pair-tick at all).
+
+### Not done
+
+- The ladder still fires only on torso impacts (core reached) or an empty Balance budget; a hard
+  head-on block at the shell slows both bodies but does not stumble them. An onset-based ladder
+  (closing speed removed by the non-penetration constraint) is the natural next step if play needs
+  more contact consequences.
+- The non-physics parity causes above belong to the AI and control layers (`ai.rs` decisions,
+  keeper input), outside this area.
+- `host/psfc_host/web/static/wasm/psfc_wasm.wasm` is not rebuilt here (the packed layout and the
+  contact word are unchanged); rebuild it once the round's lanes are merged.
+
+## Round 5 (history below: the problem and the original model)
+
+### The problem
 
 In a replay a shoulder-to-shoulder challenge showed the two torsos passing through each other for
 several frames. Three causes, all in the round-3 push-out:
@@ -30,7 +307,7 @@ several frames. Three causes, all in the round-3 push-out:
 | radius | centre distance | role | source |
 |---|---:|---|---|
 | shell `BODY_RADIUS_MM = 405` | 0.81 m | personal space; avoidance and the default push-out | round 3 |
-| jostle `JOSTLE_RADIUS_MM = 290` | 0.58 m | shell of an open side-by-side jostle pair: the shoulders meet | report, ANSUR II bideltoid 50.9 cm |
+| (jostle `JOSTLE_RADIUS_MM = 290`) | (0.58 m) | removed in the one-body round: no pair is locked any more | - |
 | core `CORE_RADIUS_MM = 250` | 0.50 m | the torso; never penetrated beyond the 1 cm slop | report / note Q3 anthropometry |
 
 ### Per tick (after integration, i.e. on the predicted positions `x + v dt`)
@@ -71,7 +348,11 @@ of 0 to 1 at 16 (0.5 at the old hard step of 8).
 Messi 95 / Kompany 42 in FIFA 17). Strength resists head-on contact, Balance glancing contact
 (`resist = (2 S + B) / 3` head-on, `(S + 2 B) / 3` glancing).
 
-### Jostle state
+### Jostle state (removed in the one-body round)
+
+History: FIFA 12 removed FIFA 11's paired lock for every player, so since the one-body round no
+jostle opens for any pair and the fields below stay 0 (see "One body" above).
+
 
 Opens for a mutually-nearest opponent pair in contact (< 0.82 m) in open play when both move faster
 than `JOSTLE_MIN_SPEED_MM_S = 2000`, their velocities are within 30 deg of parallel and the contact
@@ -93,8 +374,8 @@ stale and point at bodies that have walked away.
 
 ### Outcome ladder
 
-(This is the CPU ladder; the human-controlled player's tiers are in "Human-controlled player: the
-steering-authority rule" below.) Evaluated per body against an opponent on a **torso impact**: a tick on which the hard core (0.50 m)
+(History: this was the CPU ladder of round 5; since the one-body round every body uses the ladder
+in "One body" above, whose stumble keeps steering and whose fall floors any body.) Evaluated per body against an opponent on a **torso impact**: a tick on which the hard core (0.50 m)
 was reached, or a new contact (`in_contact` rising edge) once the Balance budget is empty. Only for
 players in `Normal` in open play, never keepers, and only for the loser (the body whose inverse-mass
 share is >= 0.5). `closing` = max(start-of-tick velocity closing, centre approach rate);
@@ -237,7 +518,11 @@ excluded). Bounds moved: `tests/avoidance.rs` judges jostle pairs against 0.58 m
 sharing in the core; `tests/exclusivity.rs` 11v11 nearest-teammate < 4 m bound 6 % -> 6.5 % (5.9 % ->
 6.2 %).
 
-## Human-controlled player: the steering-authority rule
+## Human-controlled player: the steering-authority rule (history, superseded by "One body")
+
+The projection, ladder and protect rules below were the human-only version; the one-body round
+applies them, with the forward floor removed, to every body.
+
 
 Source: `reports/FIFA keeper recovery contact and flow.md`, "Contact bends facing and speed; the
 stick keeps the heading", "Responsiveness is immediate input…", "Where the round-5 numbers were

@@ -126,10 +126,12 @@ turn instead of the current distance-only `jostleWeight`.
 - `other_is_carrier`: the touching body owns the ball this tick.
 - `yielded_this_tick`: the separation solver (shell or core) moved this body by more than 1 mm this tick
   (also set when not in contact, e.g. the tick a pair separates).
-- Distances the renderer can expect: an open side-by-side jostle settles centres at about 0.58 m
-  (`JOSTLE_RADIUS_MM = 290`) and ramps back to 0.80 m over the 30-tick cooldown when it times out
-  (`avoidance::jostle_pair_dist_mm`); all other contacts at about 0.80 m (shell); torso centres never below 0.49 m
-  (hard core `CORE_RADIUS_MM = 250`, 1 cm slop). Attach the contact pose below about 0.60 m, ease in from 0.8 m.
+- Distances the renderer can expect (one-body round, `docs/body-contact-and-jostling.md` "One body"):
+  no pair is jostle-locked any more (FIFA 12 removed FIFA 11's paired lock for every player), so
+  side-by-side contests, like every other contact, settle at about 0.80 m (shell) for the human and CPU
+  bodies alike; torso centres never below 0.49 m (hard core `CORE_RADIUS_MM = 250`, 1 cm slop), reached only
+  in lunges, slides and pile-ups. The word's bits and meaning are unchanged; ease the contact pose in from
+  0.8 m (the former 0.58 m jostle distance no longer occurs).
 - The contact fields are sim state (the outcome ladder reads last tick's `in_contact`): serialized with
   `serde(default)`, hashed only when non-default.
 
