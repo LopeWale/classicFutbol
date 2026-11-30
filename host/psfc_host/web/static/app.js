@@ -3390,6 +3390,21 @@ function drainLiveMatchEvents(packed) {
     } else if (kind === "red_card") {
       GameAudio.playWhistle(true, pan);
       showGoalBroadcastBanner("RED CARD — SENT OFF!", `${ev.minute}' · ${ev.detail}`, 140);
+    } else if (kind === "blue_card") {
+      // EA FC Rush 5-a-side: one minute in the sin bin.
+      GameAudio.playWhistle(true, pan);
+      showGoalBroadcastBanner("BLUE CARD — SIN BIN", `${ev.minute}' · ${ev.detail}`, 130);
+    } else if (kind === "keeper_eight_seconds") {
+      // Law 12 (2025/26 on): keeper over 8 s with the ball in his hands -> corner kick.
+      GameAudio.playWhistle(true, pan);
+      showGoalBroadcastBanner("8 SECONDS — CORNER KICK", `${ev.minute}' · ${ev.detail}`, 110);
+    } else if (kind === "penalty_kick") {
+      GameAudio.playWhistle(true, pan);
+      showGoalBroadcastBanner("PENALTY!", `${ev.minute}' · ${ev.detail}`, 110);
+    } else if (kind === "advantage") {
+      showGoalBroadcastBanner("ADVANTAGE", `${ev.minute}' · ${ev.detail}`, 60);
+    } else if (kind === "sin_bin_end") {
+      GameAudio.uiConfirm();
     } else if (kind === "substitution") {
       GameAudio.uiConfirm();
       if (wasm.sim_export_teams_json && wasm.sim_export_teams_json() > 2 && currentSnapshot) {
