@@ -181,7 +181,10 @@ The WASM `sim_auto_step` (the host's "sim to end" in the pause menu and the offi
 submit) auto-pilots a human side for the rest of the match. It used World Class whatever the
 person picked; it now plays at the match's CPU level, so a simulated finish is played at the level
 the person set (both sides human: the fixed level). The WASM controller codes follow the menu:
-`0` human, `1..5` Amateur to Legendary.
+`0` human, `1..5` Amateur to Legendary. Since the parity round its frames are tagged as the CPU's
+virtual user's (`RESERVED_VIRTUAL_USER_FLAG`), so the auto-piloted player moves through the CPU's
+own intent layer instead of a person's unfiltered stick, and aims and powers its kicks the way the
+CPU does (`docs/human-cpu-parity.md`).
 
 ## Shot selection and finishing (report row 13)
 

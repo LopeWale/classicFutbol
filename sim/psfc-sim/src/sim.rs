@@ -3504,7 +3504,12 @@ impl MatchSimulation {
                 let mut push_pull_victim: Option<(usize, bool)> = None;
                 let mut new_cpu_charge: Option<u8> = None;
                 let k_pos_snap = self.state.players[s_idx][idx].pos;
-                let init_cpu_pass_dist = if side_is_cpu && has_ball {
+                // The virtual user's planned power for the press it is making (read back by
+                // `ai::generate_cpu_input` to release the button): stored for either side, so the
+                // CPU's virtual user keeps it whether it drives a CPU side or auto-pilots a human
+                // one (`ai::suggest_cpu_input` cannot keep memory of its own). A person's own release
+                // decides his power; the stored plan is never read for him.
+                let init_cpu_pass_dist = if has_ball {
                     let probe_aim = resolve_kick_aim(
                         side_input,
                         true,
@@ -3792,7 +3797,17 @@ impl MatchSimulation {
                                 && matches!(p.action, PlayerActionState::Normal)
                             {
                                 let pressed_kick = side_input.buttons & CHARGE_MASK;
-                                let kick_rising = pressed_kick != 0 && (prev_btns & CHARGE_MASK) == 0;
+                                // A keeper on the ball and free to act (Normal: no charge running,
+                                // not in a dive, get-up or kick cooldown) takes a held charge
+                                // button as a press. It went down while he could not act (he
+                                // gathered the ball at his feet in a dive, or it reached him
+                                // with the button already held), the keeper's counterpart of the
+                                // outfield pre-contact buffer (the FIFA "preload", a press before
+                                // the player can play the ball is honoured when he can). An edge
+                                // alone left a user or the CPU's virtual user who held pass
+                                // through a dive with a keeper who never distributed.
+                                let kick_rising = pressed_kick != 0
+                                    && ((prev_btns & CHARGE_MASK) == 0 || (is_gk && has_ball));
                                 if has_ball {
                                     let skill_rising =
                                         side_input.pressed(BTN_SKILL) && (prev_btns & BTN_SKILL) == 0;
@@ -3825,7 +3840,7 @@ impl MatchSimulation {
                                             side_dual_map,
                                             Vec2::from_bam(p.facing_bam, Fp::ONE),
                                         );
-                                        if side_is_cpu {
+                                        {
                                             let tgt_c = if (single_btn & BTN_SHOOT) != 0 {
                                                 let dx_g = (Fp::from_milli(
                                                     side_attack_sign * pitch_half_len.to_milli(),
@@ -4380,12 +4395,14 @@ impl MatchSimulation {
                         PlayerActionState::Stumbled { .. } => p.vel.scale(Fp::from_milli(820)),
                         _ => move_dir.scale(top_speed),
                     };
-                    // INTENT layer (not physics): where the desired velocity comes from. The user's
+                    // INTENT layer (not physics): where the desired velocity comes from. A person's
                     // stick is the controlled player's intent (bounded avoidance assist, no AI
                     // filter, input latency unchanged); every other body's intent is the AI's
-                    // (full avoidance selection and the AI command filter). Everything below the
-                    // intent (locomotion, fatigue, contact, reach) is one body for all 22.
-                    let stick_driven = is_controlled && !side_is_cpu;
+                    // (full avoidance selection and the AI command filter), and so is the CPU's
+                    // virtual user's, whether it drives a CPU side or a human side (a frame tagged
+                    // `RESERVED_VIRTUAL_USER_FLAG`: the auto-pilot, "sim to end"). Everything below
+                    // the intent (locomotion, fatigue, contact, reach) is one body for all 22.
+                    let stick_driven = is_controlled && !side_is_cpu && !side_input.is_virtual_user_frame();
                     let dbg_desired = desired_vel;
                     // Predictive local avoidance on the DESIRED velocity, before any motion limit:
                     // AI outfielders get the full sampled reciprocal selection, human-controlled

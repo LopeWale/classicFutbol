@@ -23,7 +23,7 @@ tests pass, and a state saved before these fields existed still loads.
 | The ball is owned | None |
 | Keeper committed (`Collect`, `CrossClaim`, `Sweep`, or human `HumanRush`) | None, and `keeper_claim` is set |
 | Our pass is in flight | The intended receiver |
-| Human side | The human-controlled player is never elected. He *counts* as the chaser when his intercept time is within 6 ticks of the best AI teammate's, or when he is closing (on the ball, or running at ≥ 2 m/s toward his intercept point) and no AI teammate is clearly better by the ratio rule. AI teammates then stand off |
+| The controlled player (either side) | A candidate like everyone, with a 6-tick preference (`USER_CHASE_PREF_TICKS`: he wins while about as fast as the best AI teammate), under the same contest gate and hysteresis; as the incumbent he keeps the role while closing (on the ball, or running at ≥ 2 m/s toward his intercept point) unless an AI teammate is clearly better by the ratio rule. AI teammates then stand off. Before the parity round the human-controlled player was never elected but counted as the chaser on the 6-tick or closing rule with no hysteresis, and the CPU's was a candidate with a 4-tick bonus (`docs/human-cpu-parity.md`) |
 | Otherwise | The best intercept time wins (`best_intercept_from_waypoints`, the existing waypoint machinery) |
 
 The election uses these rules:
@@ -35,16 +35,17 @@ The election uses these rules:
   (ratio < 0.8, with K = 500 ms = 30 ticks). Challengers are checked every 8 ticks.
   An invalid incumbent (sent off, ball owned) is replaced at once. Ties go to the lower index.
 - **Ranking costs:** centre-backs pay +14 ticks when the ball is more than 8 m beyond the line (the
-  same rule as the presser ranking). The CPU-controlled player gets −4 ticks, which agrees with the
-  CPU auto-switch.
+  same rule as the presser ranking). The controlled player of either side gets −6 ticks (the
+  CPU's −4-tick bonus became the human rule's 6 ticks in the parity round).
 
 Once elected:
 
 - The chaser runs `chase_intent`: the continuous intercept, and the ball itself once within 1.5 m.
 - Every other outfielder runs his normal tactical intent.
-- On a CPU side the controlled player chases only if he is the elected chaser. Otherwise he follows
+- The CPU's virtual user chases with its controlled player only when he counts as the chaser and
+  the chase passes the same contest gate (`ai::user_chase_contestable`); otherwise he follows
   `outfield_shape_intent` like his AI teammates. The off-ball branch of `generate_cpu_input`
-  implements this, and the old contain/chase movement is now `cpu_engage_move`.
+  implements this, and the contain/chase movement is `cpu_engage_move`.
 
 ### Engager cap
 
@@ -55,8 +56,10 @@ With an opposition carrier:
 
 - The original presser rule is kept: an AI presser is committed only when he is clearly faster than
   the controlled player.
-- When an AI presser is committed, a CPU-controlled player stands off and becomes the cover.
-  Otherwise the controlled player engages himself.
+- When an AI presser is committed, the controlled player's user decides (the CPU's virtual user
+  follows its slot) and the cover is an AI teammate; otherwise the controlled player engages himself.
+  (Before the parity round a CPU-controlled player stood off as the cover; the plan cannot command a
+  person, so neither side's controlled player is planned for now.)
 - The chaser is never the presser.
 - Every non-presser keeps a goal-side gap from the carrier: 2.2 m, or 3 m for the cover. The second
   presser in counter-press, previously exempt, now keeps the gap too.
@@ -118,7 +121,7 @@ player is class 3.
 | Class | Who |
 |---|---|
 | 0 | The ball carrier, the elected chaser (including the human-controlled player when he counts as the chaser), and the keeper while committed to a loose ball |
-| 1 | Engagers: presser, second presser, cover. Also the human-controlled player when he is not class 0 |
+| 1 | Engagers: presser, second presser, cover, teammate-contain mate. (The human-controlled player's class 1 was dropped in the parity round: the controlled player of either side is class 0 with the ball or as the chaser, 2 otherwise) |
 | 2 | Tactical movers: triggered tasks (see the cruise-speed section) |
 | 3 | Idle or cruising to his slot, or yielding. These players yield most |
 
@@ -142,9 +145,9 @@ Other public read-outs: `keeper_committed`, `yield_target` (pure geometry), and 
 | Chaser switch rule | `(best+30)·10 < (inc+30)·8` | ticks | derived from GRF 0.8 ratio, 500 ms |
 | Challenger evaluation period | 8 | ticks | estimate (brief: 6–10) |
 | Contest gate / release margin | 18 / 30 | ticks | agent2d 3 cycles → ticks (derived) / estimate |
-| CPU-controlled ranking bonus | 4 | ticks | estimate |
+| Controlled-player ranking preference (either side) | 6 (was 4 for the CPU only) | ticks | the round-4 human rule's margin |
 | Centre-back hold-line chase cost | +14 when the ball is > 8 m beyond the line | ticks | existing presser rule |
-| Human "closing" | on the ball (≤ 2.5 m) or ≥ 2 m/s toward the intercept | m, m/s | estimate |
+| Controlled player "closing" | on the ball (≤ 2.5 m) or ≥ 2 m/s toward the intercept | m, m/s | estimate |
 | Engagers on the carrier | ≤ 2 (presser or controlled player + cover) | — | GRF hunters cap 2 (official code) |
 | Non-engager gap / cover gap | 2.2 / 3.0 | m | existing anti-swarm |
 | Destination reservation | 6 (5v5: 5) | m | brief; Konami US 8,616,946 gives no value |
