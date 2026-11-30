@@ -100,6 +100,7 @@ chances (FIFA's Long Shot Taker trait).
 | `mark_margin` | 11 | 9 | 8 | 6 | 5 |
 | `mark_dist_mm` | 1725 | 1475 | 1350 | 1100 | 975 |
 | `mark_pull_pm` | -150 | -50 | 0 | 100 | 150 |
+| `teammate_contain_zone_pm` (11v11; 5v5 x 2/3) | 0 | 0 | 0 | 667 | 1000 |
 | `shot_sky_pm` | 360 | 330 | 300 | 250 | 200 |
 | `shot_err_pm` | 1600 | 1300 | 1000 | 750 | 580 |
 | `pass_err_pm` | 2500 | 1700 | 1000 | 750 | 600 |
@@ -130,6 +131,10 @@ What the knobs do:
   flight ("the computer actually starts to move players to intercept for Pro, whereas leaves them
   walking about for Semi"). `lane_block_leash_mm`: how far a zonal holder steps into a passing
   lane. Keeper claim and sweep margins and loose-ball judgement error.
+  `teammate_contain_zone_pm`: from World Class the CPU's virtual user presses Teammate Contain
+  (the second man on the carrier) while its controlled player engages a carrier this close to its
+  own goal (permille of half the pitch length; World Class its own third, Legendary its own half;
+  two thirds of that on the 5v5 pitch, `RUSH_CONTAIN_ZONE_PM`). See "The top of the ladder" below.
 - **Marking and space.** `mark_hold`, `mark_margin`: how long a mark or presser is held.
   `mark_dist_mm`, `mark_pull_pm`: how tight the marker stands and how hard he follows his man away
   from the zone (FIFA 12 Marking slider: "how tightly the defenders mark their opponents").
@@ -184,7 +189,103 @@ the person set (both sides human: the fixed level). The WASM controller codes fo
 `0` human, `1..5` Amateur to Legendary. Since the parity round its frames are tagged as the CPU's
 virtual user's (`RESERVED_VIRTUAL_USER_FLAG`), so the auto-piloted player moves through the CPU's
 own intent layer instead of a person's unfiltered stick, and aims and powers its kicks the way the
-CPU does (`docs/human-cpu-parity.md`).
+CPU does (`docs/human-cpu-parity.md`); its shots go through the side's Shot Assistance, so it tilts
+the stick for its corner the way a person with that assistance would (`ai::virtual_user_shot_stick`),
+and from World Class it calls Teammate Contain as the CPU does.
+
+## The top of the ladder: why Legendary did not beat World Class, and the fix
+
+After the human / CPU parity change (`docs/human-cpu-parity.md`) Legendary drew with World Class in
+both formats (`docs/match-analytics-r6-final-ladder.md`: 5v5 3-0-3, 0.00 goals a match, 49.9% of
+the shots; 11v11 2-0-4, 0.00) and the two levels differed in 1 (5v5) and 4 (11v11) of the 24
+signature metrics. Seeds 1-6 (12 matches per format) gave the same: 5v5 5-1-6, 0.00, 49.4% of the
+shots and 49.8% of the xG; 11v11 4-3-5, +0.17, 52.4% and 51.3%.
+
+### Diagnosis (knock-out runs, Legendary v World Class, seeds 1-6, both orientations)
+
+Each run gave Legendary World Class's values for one group of knobs (12 matches per format; goal
+difference per match and Legendary's shot share):
+
+| Legendary with World Class's ... | 11v11 | 5v5 |
+|---|---|---|
+| nothing (the build) | +0.17, 52.4% | 0.00, 49.4% |
+| reaction (decision interval, counter-press reaction, shape reaction) | +0.58, 52.9% | +0.83, 49.3% |
+| passing and carrying (pass safety, sprint-carry space) | +0.25, 35.0% | +1.25, 49.5% |
+| shot choice (gate, patience, aim) | +0.08, 51.2% | +0.42, 52.8% |
+| defending (contain, tackle timing, line error, interceptions) | -0.25, 47.4% | +0.42, 49.0% |
+| keeper (claim, sweep, judgement, reaction) | identical match | identical match |
+| marking | 0.00, 46.8% | +0.67, 44.4% |
+| execution error | +0.17, 55.9% | +0.67, 51.1% |
+
+1. **Saturated knobs.** At World Class several knobs are already at their end stops: the carrier
+   sees every inventive option (`see_options_pm` 1000), misreads no pass (`pass_read_err_ticks` 0),
+   the keeper has no judgement error and reacts at the human 10-tick floor, and every repertoire
+   switch is on. The keeper's claim and sweep margins (Legendary 3 / 6 ticks against 4 / 7, the
+   commanding sample keeper's claim margin already at its 2-tick clamp) changed no decision in 24
+   matches: with World Class's keeper values Legendary played bit-identical matches (same final
+   hashes).
+2. **Reaction differences below the time that matters.** Legendary decides every 2 ticks against
+   5 (33 against 83 ms), reacts to a turnover in 3 against 6, and its shape low-pass (0.46 against
+   0.33 of the gap a tick) settles within the same two or three ticks. Legendary with World
+   Class's reactions played no worse (table).
+3. **The rest is inside the noise.** Pass safety, shot gate, contain distance, tackle timing,
+   marking and finishing error each moved the result by less than twelve matches' seed noise
+   (about 0.7 goals a match in 5v5 and five points of shot share). No increment carries an edge,
+   and the stricter shot gate makes Legendary shoot less, not better.
+4. **The virtual user's defending was the same at every level.** Since the parity change the
+   CPU's controlled player engages the carrier whenever no AI teammate is committed and covers
+   otherwise, whatever the level, and it never called Teammate Contain. It is the only player who
+   tackles on purpose, so defending intelligence reached the ball only through its contain
+   distance and tackle timing, which saturate: 5v5 tackles won 22.4 against 22.1 per 10 minutes.
+   Faster switching (the CPU's auto-switch hysteresis 1120 -> 400 or 0) did not help (11v11 shot
+   share 43% and 39%). The parity change took away the controlled player's plan role, but the top
+   step was thin before it too: on the PR #30 build 5v5 Legendary v World Class was 5-1-0 on seeds
+   1-3 and +0.67 with 44.9% of the shots on seeds 4-6 (`docs/human-cpu-parity.md`).
+5. **Finishing variance did not decide it either.** In 5v5 Legendary finished better (0.25
+   against 0.21 goals a shot, 8.8 against 7.8 on target a match) but World Class created as much
+   (xG 3.49 against 3.28): the chances, not the finishing, were level.
+
+### The fix: the virtual user calls the second man, as a good user does (defending intelligence)
+
+FIFA's Teammate Contain (FIFA 12's "secondary contain", FC 26's "double contain") is a user's
+button: "'Teammate Contain' allows you to call a teammate to mark the dribbler, but they will only
+launch a tackle when the opportunity is right" ([FIFA 12 PC manual](https://eaassets-a.akamaihd.net/eahelp/manuals/fifa-12-manuals_PC.pdf)).
+Knowing when to press it is the skill: "Secondary contain should be used when you're reading the
+play with your selected defender and you want to close your opponent down with the second man ...
+I like to use it more when the opponent is in my final third" (Ty Walton, [EA Backpage, FIFA 12 Pro
+Tips](https://www.ea.com/en-gb/news/the-backpage-fifa-12-pro-tips)); "When your opponent is about
+to enter the middle third of the pitch ... that's the time to begin applying ball pressure" ([EA
+Backpage, FIFA 13 Defending Tips](https://www.ea.com/en-gb/news/fifa-13-defending-tips-the-backpage));
+"my pressure starts and increases as they get closer to the danger areas" ([EA Backpage, FIFA 14
+How Not To Defend](https://www.ea.com/en-gb/news/fifa-14-tips-how-not-to-defend)). EA counts it as
+CPU intelligence: the FC 26 CPU AI "will know better when and how to defend, press the player,
+stay back, or use double contain" ([EA FC 26 Gameplay Deep Dive](https://www.ea.com/en/games/ea-sports-fc/fc-26/news/pitch-notes-fc26-gameplay-deep-dive)).
+The levels' own descriptions put it at the top: the CPU closes down "far more on Pro" and from
+World Class adds "tighter marking" ([GameFAQs, FIFA 12](https://gamefaqs.gamespot.com/boards/631378-fifa-soccer-12/60648358)),
+and FIFPlay's GK and defending intelligence is 50 / 75 / 90% at Professional / World Class /
+Legendary, while Semi-Pro's CPU "leaves them walking about".
+
+So `generate_cpu_input` (the virtual user, either side) holds `BTN_TEAMMATE_CONTAIN` while its
+controlled player engages the carrier (no AI presser committed) inside the level's zone:
+`teammate_contain_zone_pm`, 0 below World Class, World Class its own third (667 permille of half
+the pitch length from its goal line), Legendary its own half (1000). The sim then does what it
+does for a person: it picks the best-placed teammate, never a back liner who owns a runner ("If
+it's a centre-back then make sure he doesn't already have a man to mark", FIFA 13 Backpage), the
+plan makes him the second engager (no tackle of his own), and his contain stamina ends the call
+after a few seconds. On the 5v5 pitch the zone is two thirds as deep (`RUSH_CONTAIN_ZONE_PM`; World
+Class 14 m, Legendary its own third): the second man is one of four outfielders there, and
+Legendary pressing from halfway in 5v5 won by +0.58 goals a match against +2.75 from its own third
+(against a World Class side that never called contain). Professional never calls it, so the
+person's reference level (`HUMAN_SIDE_AI_LEVEL`, whose AI teammates this does not touch in any
+case: it is the user's button), the parity check's level and every pairing below World Class play
+as before (identical matches). A zone for Professional near its own box was tried (333 permille)
+and made 11v11 Professional v Semi-Pro and World Class v Professional worse (-0.17 and -0.08 goals
+a match over six seeds, against +0.33 and +1.00), so it was dropped. FIFA 13's pressing line for
+Legendary ("just before the edge of the centre circle", 1170 permille) gave 11v11 Legendary v World
+Class -0.17 goals a match over six seeds (+0.42 with its own half), so Legendary keeps its own half.
+
+The virtual user stays a user: it presses a button a person has, and the auto-pilot presses it on a
+human side exactly as the CPU does (`tests/human_cpu_parity.rs::virtual_user_calls_teammate_contain_in_its_danger_zone_from_world_class`).
 
 ## Shot selection and finishing (report row 13)
 
@@ -229,6 +330,70 @@ toward futsal's 35%. Human Rush is far higher scoring ("someone is going to scor
 is human play, not CPU against CPU.
 
 ## Measurements
+
+### The top of the ladder (this change, `docs/match-analytics-ladder-top-*`)
+
+`psfc-replay analyze --preset ladder|levels|parity|baseline --seeds 3 --seed-base 1 --minutes 10
+--jobs 4 --compare docs/match-analytics-r6-final-<preset>.json`; seeds 4-6 run the same way with
+`--seed-base 4` (not saved). Higher level's W-D-L, goal difference per match, shot share and xG
+share, both orientations pooled (6 matches a cell). Before is r6-final (`7d2bcff`).
+
+**5v5** (W-D-L, goal difference per match, shot share, xG share):
+
+| pairing | seeds 1-3 before | seeds 1-3 after | seeds 4-6 before | seeds 4-6 after | seeds 1-6 before | seeds 1-6 after |
+|---|---|---|---|---|---|---|
+| Semi-Pro v Amateur | 4-2-0, +3.67, 61.9%, 69.1% | 4-2-0, +3.67, 61.9%, 69.1% | 6-0-0, +2.50, 62.8%, 68.8% | 6-0-0, +2.50, 62.8%, 68.8% | 10-2-0, +3.08, 62.3%, 69.0% | 10-2-0, +3.08, 62.3%, 69.0% |
+| Professional v Semi-Pro | 3-1-2, +0.17, 55.3%, 55.5% | 3-1-2, +0.17, 55.3%, 55.5% | 4-2-0, +3.50, 57.4%, 61.6% | 4-2-0, +3.50, 57.4%, 61.6% | 7-3-2, +1.83, 56.4%, 58.6% | 7-3-2, +1.83, 56.4%, 58.6% |
+| World Class v Professional | 5-0-1, +2.00, 65.1%, 67.5% | 4-1-1, +1.83, 62.3%, 60.5% | 5-1-0, +2.50, 53.9%, 56.2% | 3-0-3, -0.17, 63.0%, 64.0% | 10-1-1, +2.25, 59.5%, 61.8% | 7-1-4, +0.83, 62.6%, 62.3% |
+| Legendary v World Class | 3-0-3, +0.00, 49.9%, 52.0% | 5-1-0, +1.33, 52.1%, 50.7% | 2-1-3, +0.00, 48.9%, 47.5% | 5-0-1, +1.17, 63.8%, 65.7% | 5-1-6, +0.00, 49.4%, 49.8% | 10-1-1, +1.25, 57.9%, 58.2% |
+| Legendary v Amateur | 6-0-0, +8.50, 57.6%, 68.0% | 6-0-0, +8.00, 67.9%, 76.2% | 6-0-0, +7.17, 62.6%, 73.7% | 6-0-0, +9.50, 71.0%, 82.4% | 12-0-0, +7.83, 60.1%, 70.8% | 12-0-0, +8.75, 69.4%, 79.3% |
+
+**11v11** (W-D-L, goal difference per match, shot share, xG share):
+
+| pairing | seeds 1-3 before | seeds 1-3 after | seeds 4-6 before | seeds 4-6 after | seeds 1-6 before | seeds 1-6 after |
+|---|---|---|---|---|---|---|
+| Semi-Pro v Amateur | 4-1-1, +1.00, 54.5%, 62.0% | 4-1-1, +1.00, 54.5%, 62.0% | 4-2-0, +0.83, 47.3%, 51.9% | 4-2-0, +0.83, 47.3%, 51.9% | 8-3-1, +0.92, 50.9%, 56.9% | 8-3-1, +0.92, 50.9%, 56.9% |
+| Professional v Semi-Pro | 3-2-1, +0.50, 41.8%, 41.5% | 3-2-1, +0.50, 41.8%, 41.5% | 2-1-3, +0.17, 56.7%, 58.0% | 2-1-3, +0.17, 56.7%, 58.0% | 5-3-4, +0.33, 49.2%, 49.7% | 5-3-4, +0.33, 49.2%, 49.7% |
+| World Class v Professional | 3-1-2, +0.00, 46.7%, 50.0% | 4-2-0, +1.17, 62.2%, 64.4% | 3-1-2, +0.67, 56.9%, 58.5% | 4-0-2, +0.83, 60.8%, 68.2% | 6-2-4, +0.33, 51.8%, 54.3% | 8-2-2, +1.00, 61.5%, 66.3% |
+| Legendary v World Class | 2-0-4, +0.00, 56.1%, 54.9% | 4-1-1, +0.67, 66.0%, 71.3% | 2-3-1, +0.33, 48.7%, 47.7% | 2-3-1, +0.17, 53.5%, 47.7% | 4-3-5, +0.17, 52.4%, 51.3% | 6-4-2, +0.42, 59.8%, 59.5% |
+| Legendary v Amateur | 4-0-2, +1.00, 47.0%, 50.4% | 5-0-1, +1.50, 75.6%, 70.9% | 4-2-0, +1.50, 38.9%, 44.7% | 3-3-0, +1.17, 64.1%, 64.9% | 8-2-2, +1.25, 43.0%, 47.5% | 8-3-1, +1.33, 69.8%, 67.9% |
+
+Reading. Legendary now beats World Class in both formats on both seed sets: 5v5 +1.33 and +1.17
+goals a match (10-1-1 over twelve, 57.9% of the shots, 58.2% of the xG), 11v11 +0.67 and +0.17
+(6-4-2, 59.8% and 59.5%). 11v11 World Class v Professional, level before, is +1.17 and +0.83 with
+61-62% of the shots, and Legendary v Amateur in 11v11 now takes 70% of the shots (43% before).
+Pairings with no World Class or Legendary side replay the identical matches (same final hashes).
+Three cells are still on the wrong side, all at six matches: 11v11 Legendary v World Class on
+seeds 4-6 has 47.7% of the xG (three shots a side a match; one match, 1.48 xG against 0.65,
+decides it), 5v5 World Class v Professional on seeds 4-6 is 3-0-3, -0.17 goals while taking 63%
+of the shots and 64% of the xG (it was +2.25 over six seeds before and is +0.83 now: World Class's
+5v5 zone is the short one), and the unchanged 11v11 Professional v Semi-Pro on seeds 1-3 (41.8% /
+41.5%; +0.33 goals, 49.2% / 49.7% over six seeds).
+
+Same-level matches (`docs/match-analytics-ladder-top-levels.md`, per team, seeds 1-3; Amateur to
+Professional are unchanged, the same matches):
+
+| level | format | shots | on target % | goals | fouls | tackles won | counter-press % | shots outside box % |
+|---|---|---|---|---|---|---|---|---|
+| World Class | 5v5 | 17.5 -> 13.2 | 46 -> 61 | 3.8 -> 2.7 | 1.5 -> 1.7 | 22.1 -> 27.8 | 56 -> 56 | 13 -> 20 |
+| Legendary | 5v5 | 15.8 -> 9.3 | 53 -> 77 | 3.0 -> 3.5 | 2.0 -> 2.7 | 20.5 -> 29.4 | 56 -> 61 | 7 -> 4 |
+| World Class | 11v11 | 5.5 -> 6.2 | 61 -> 45 | 0.8 -> 0.8 | 1.8 -> 1.2 | 12.8 -> 11.3 | 56 -> 58 | 0 -> 4 |
+| Legendary | 11v11 | 4.7 -> 5.3 | 51 -> 59 | 1.2 -> 1.2 | 2.5 -> 1.8 | 12.3 -> 16.0 | 59 -> 67 | 0 -> 10 |
+
+World Class to Legendary now differs in 4 of the 24 signature metrics in 5v5 (1 before) and 4 in
+11v11 (4); Professional to World Class in 9 in 5v5 (4). In 5v5 the second man brings World Class
+and Legendary into the shot band (8-12; 13.2 and 9.3, from 17.5 and 15.8), with more of their
+shots on target (61% and 77%, above the 40-50% band, as before at Legendary: FIFA's top levels
+finish "almost automatic[ally]"). Fouls: 5v5 Legendary 2.7 a team (band 0.3-2.0; 2.0 before),
+11v11 Legendary 1.8 (2.5 before), the rest in band. 11v11 shots stay in band (6.2, 5.3).
+
+Movement (`--preset baseline` against r6-final, teams mean): 5v5 and 11v11 Professional are the
+identical matches; 5v5 World Class side flips +0.0%, Schmitt-band weaving +3.6%, flips under 3 m/s
++5.0%, behind the ball 3 s after a turnover -0.3 points; the auto-pilot configs side flips +4.6% and
+-4.4%, Schmitt +3.9% and -2.9%. The 5v5 World Class collision depth maximum went from 0 to 7.4 cm
+(mean of the three seeds' maxima): one 22 cm teammate overlap in one seed (the controlled player
+and the contain mate converging on the carrier), 0.03 ticks a minute over 1 cm; no opponent
+overlap.
 
 ### Round-6 presets against the round-6 baseline
 
@@ -478,6 +643,23 @@ advantage over the CPU shrank but remains (row 5 of the report).
 
 
 ## Not done / follow-ups
+
+- **The ladder still has three cells on the wrong side at six matches** (see "The top of the
+  ladder"): 11v11 Legendary v World Class on seeds 4-6 takes 47.7% of the xG (+0.17 goals, 53.5% of
+  the shots; three shots a side a match, one match decides it), 5v5 World Class v Professional on
+  seeds 4-6 is 3-0-3 (-0.17 goals with 63% of the shots and 64% of the xG), and 11v11 Professional
+  v Semi-Pro (41.8% / 41.5% of the shots / xG on seeds 1-3, unchanged by this work; a Teammate
+  Contain zone for Professional near its box made 11v11 Professional v Semi-Pro and World Class v
+  Professional worse, -0.17 and -0.08 over six seeds, so Professional keeps none). 11v11 Semi-Pro v
+  Amateur takes 47.3% of the shots on seeds 4-6 (unchanged).
+- **The reaction axis does nothing above World Class.** Two-tick decisions, three-tick
+  counter-press reaction and the faster shape low-pass are below the time the actions they gate
+  take (knock-out table above). FIFA's reaction axis (80 -> 90%) would need a reaction the sim
+  models in hundreds of milliseconds (a keeper's or a marker's), and the keeper is already at the
+  human floor; it is left as it is.
+- **11v11 shots at the top are at the bottom of the band.** Two sides that both call the second
+  man shoot less: 11v11 Legendary v World Class takes 3-4 shots a side a match (band 4-7), same-level
+  World Class and Legendary 6.2 and 5.3.
 
 - **5v5 shot volume is still above the band.** Professional-vs-Professional 5v5 takes about 16
   shots per team per 10 minutes (was 27; band 8-12). Almost every 5v5 possession still reaches the

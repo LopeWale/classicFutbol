@@ -182,6 +182,12 @@ side. On seeds 4-6 the same comparison gave raw flips -6 % to +2 % and Schmitt +
   human path and the CPU path picks the same receiver.
 - `virtual_user_frame_moves_the_controlled_player_like_the_cpu`: from the identical state the
   auto-pilot's tagged frame moves the controlled player bit-identically to the CPU path.
+- `auto_piloted_shot_goes_to_the_corner_the_cpu_shot_goes_to` (follow-up): the same shot decision
+  through the CPU path (an exact ray) and the human path (a tilt through Assisted shooting) crosses
+  the goal line within 0.45 m of the chosen corner on both.
+- `virtual_user_calls_teammate_contain_in_its_danger_zone_from_world_class` (follow-up): the
+  virtual user's Teammate Contain by level and carrier position, identical on a CPU side and on an
+  auto-piloted human side.
 
 Changed to the new rules: `tests/round5_regressions.rs::human_and_cpu_bodies_get_identical_physics_in_the_identical_situation`
 strips the virtual-user tag, so the "pad" in it stays a person's pad;
@@ -192,14 +198,86 @@ more (the player who lost the ball now counter-presses as his user decides and w
 every tick of its 40 s instead of once a second (the auto-pilot's players now avoid bodies like the
 CPU's, so a contact is rarer at any one sampled instant).
 
+## Follow-up: the auto-pilot shoots through Shot Assistance like a person
+
+The goals gap above was the auto-pilot's aim. On a human side every shot goes through the side's
+Shot Assistance (`execute_kick`, now the shared `shot_assist_target_y` / `shot_assist_base_dir`): with
+Assisted (the default) a person's stick is a tilt across the goal frame, frame tilt x 0.82 plus the
+stick's own ray x 0.18, and a neutral stick snaps to the far corner. The virtual user pointed the
+CPU's world-space ray at its corner, which the CPU path takes as an exact aim but the human path
+reads as a small tilt: in `tests/human_cpu_parity.rs` the same 7 m shot at the far corner (2.85 m
+off centre) crossed the line 1.88 m off centre.
+
+A person tilts the stick toward the corner. FIFA's own text: Assisted "Shot direction will be
+assisted to always aim towards the goal", Semi "You have to aim toward the target to keep your shots
+on target", Manual "The direction you aim is the direction the shot will go" (in-game text, [FIFPlay
+FIFA 17 Manual Controls](https://www.fifplay.com/fifa-17-manual-controls)); FIFA 11's penalty aim
+works the same way, "The longer you hold the left stick in any particular direction, the farther your
+shot goes" ([FIFA 11 PS3 manual](https://www.sony.com.co/corporate/dms/CO/ps-specs/PS3/JUEGOS/008747-FIFAS11ps3MANemUS_090310.pdf)).
+So `ai::virtual_user_shot_stick` inverts the side's assistance for the virtual user's chosen corner:
+the stick tilt (bisection on the lateral tilt, on each side of the neutral-stick snap) whose
+error-free assisted shot crosses the goal line at the corner; with Manual it is the ray itself, with
+Semi the tilt whose 55 / 45 blend points at it. `generate_cpu_input` uses it only when the side is
+human, i.e. for the frames `suggest_cpu_input` tags `RESERVED_VIRTUAL_USER_FLAG`; a person's stick and
+the CPU path are read exactly as before (every CPU-v-CPU config without a World Class or Legendary
+side replays bit-identically, same final hashes as r6-final). The charge then holds the tilt on the
+left stick, as before.
+
+Test: `auto_piloted_shot_goes_to_the_corner_the_cpu_shot_goes_to` (the same 7 m decision on the CPU
+path and the human path: both within 0.45 m of the corner; the old frame crossed 1 m short).
+
+Measured (`--preset parity`, `docs/match-analytics-ladder-top-parity.{json,md}` against
+`docs/match-analytics-r6-final-parity.json`; ratio human-path side / CPU side, possession = the
+human-path side's share). Professional is changed only by the tilt (it never calls contain);
+World Class also by its Teammate Contain, on both sides.
+
+| metric | 11v11 Pro, seeds 1-3 | 11v11 Pro, seeds 1-6 | 5v5 Pro, seeds 1-3 | 5v5 Pro, seeds 1-6 | 11v11 WC, seeds 1-3 | 5v5 WC, seeds 1-3 |
+|---|---|---|---|---|---|---|
+| shots | 1.50 -> 0.77 | 1.04 -> **1.05** | 1.02 -> 0.71 | 1.04 -> **0.81** | 0.97 -> 1.00 | 1.03 -> 0.75 |
+| shots on target | 1.65 -> 1.24 | 1.16 -> 1.50 | 1.55 -> 1.31 | 1.37 -> 1.37 | 1.38 -> 0.87 | 1.38 -> 1.27 |
+| goals | 1.00 -> 1.12 | 0.56 -> **1.50** | 0.70 -> 2.50 | 0.66 -> **2.35** | 0.22 -> 0.40 | 0.53 -> 1.63 |
+| xG | 1.30 -> 0.57 | 0.91 -> 0.82 | 1.09 -> 0.67 | 1.08 -> 0.77 | 0.88 -> 1.04 | 0.99 -> 0.65 |
+| possession % | 51.7 -> 48.2 | 50.4 -> **49.7** | 50.2 -> 48.1 | 50.4 -> **48.8** | 47.7 -> 47.9 | 49.3 -> 47.9 |
+| tackles won | 0.91 -> 0.88 | 1.10 -> **1.02** | 0.91 -> 1.13 | 0.83 -> **1.03** | 0.91 -> 0.94 | 1.05 -> 0.95 |
+| fouls | 1.25 -> 2.29 | 0.82 -> 1.15 | 0.40 -> 1.83 | 0.50 -> 2.37 | 1.00 -> 0.83 | 1.33 -> 2.17 |
+| contact it initiates | 0.98 -> 0.95 | 1.00 -> **0.94** | 0.97 -> 1.10 | 0.97 -> **1.02** | 1.06 -> 0.92 | 0.95 -> 0.88 |
+| contact on its own carrier | 0.91 -> 0.94 | 0.94 -> **0.89** | 1.02 -> 0.98 | 0.98 -> **0.95** | 0.87 -> 1.08 | 0.91 -> 1.10 |
+
+Goals per shot on target, human-path side against CPU side (six seeds): before 0.20 against
+0.41-0.43 at Professional; now 11v11 Professional 0.40 against 0.40, 5v5 Professional 0.43 against
+0.25, 5v5 World Class 0.39 against 0.38, 11v11 World Class 0.28 against 0.43. The human path's
+on-target shots now score as often as the CPU's (5v5 Professional's CPU side converted unusually few
+in these six seeds); its finishing is still the more accurate (more of its shots on target), because
+a person's kicks carry no CPU execution error by design.
+
+Reading. At Professional over six seeds every constrained measure is inside 25 % of parity: shots
+1.05 and 0.81, tackles won 1.02 and 1.03, contact it initiates 0.94 and 1.02, contact on its own
+carrier 0.89 and 0.95, possession 49.7 % and 48.8 %. On seeds 1-3 alone the 5v5 shot ratio is 0.71
+(11v11 0.77): the human side's goals went from 2.3 to 5.8 a match there, so the CPU side kicks off
+3.5 more times a match and its shots rose from 17.5 to 23.0 while the human side's fell from 17.8 to
+16.3 (seeds 4-6: 0.92). Fouls on the human path rose (5v5 Professional, six seeds: 0.6 -> 1.6 a
+match, the CPU side's 1.2 -> 0.7; a few fouls a match, too few for a stable ratio).
+
+## Follow-up: the virtual user's Teammate Contain
+
+From World Class the virtual user presses Teammate Contain while its controlled player engages the
+carrier near its own goal (`docs/cpu-difficulty-levels.md`, "The top of the ladder"). It is a
+button a person has, so it is the same rule on both sides: the auto-pilot presses it on a human side
+exactly as the CPU does (`virtual_user_calls_teammate_contain_in_its_danger_zone_from_world_class`),
+and the plan already honours it on either side. Professional, the parity check's level, never
+presses it.
+
 ## Not done
 
-- **Assisted shooting for the auto-pilot.** To shoot like a person, the virtual user on a human
-  side would have to invert Shot Assistance (`execute_kick`: frame tilt x 0.82 + ray x 0.18) and
-  tilt the stick toward the corner instead of pointing at it. That is the remaining goals gap.
 - **The virtual user's off-ball memory on the human path.** `suggest_cpu_input` restores the AI
   memory, so the auto-pilot's controlled player has no target smoothing, recovery latch or support
   memory between ticks and his committed runner is released by the pass launch, not 3 ticks before
   it (`run_release`); on a CPU side these persist.
-- The CPU's virtual user never presses Teammate Contain; FC 26's CPU "double contain" is not
-  modelled (the plan honours the button on both sides).
+- The auto-pilot's set pieces (penalties, direct free kicks) still aim the CPU's ray; only open-play
+  shots tilt the stick.
+- **The auto-pilot now out-finishes the CPU** where its shots used to land central: 5v5
+  Professional goals 2.35 x the CPU side's over six seeds (on target 1.37 x), 11v11 1.50 x. Its tilt
+  is exact and a human side's kicks carry no CPU execution error (a person's error is his own
+  stick), so the virtual user on a human side is a perfect aimer. Giving it the level's execution
+  error on a human side too would make the "sim to end" finish like the CPU; that is a choice about
+  what the auto-pilot should be, not made here.
