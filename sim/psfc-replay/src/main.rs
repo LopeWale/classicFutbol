@@ -4,10 +4,11 @@
 //!
 //! Subcommands:
 //! - `psfc-replay verify --snapshot <snapshot.json> --inputs <inputs.json> [--out <result.json>]`
-//! - `psfc-replay analyze [--format 5v5|11v11] [--seeds N] [--minutes M] ...` (CPU-vs-CPU match analytics, see `analytics.rs`)
+//! - `psfc-replay analyze [--format 5v5|11v11] [--seeds N] [--minutes M] [--preset baseline|levels|ladder|parity] ...` (CPU-vs-CPU match analytics, see `analytics.rs`; round-6 summaries in `summary.rs`)
 //! - `psfc-replay simulate-demo [--format 5v5|11v11] [--seed <u64>] [--half-ticks <u32>] [--out-snapshot <f>] [--out-inputs <f>] [--out-result <f>]`
 
 mod analytics;
+mod summary;
 
 use psfc_sim::{
     CpuDifficulty, FixtureSnapshot, InputFrame, MatchEvent, MatchSimulation, PlayerMatchStats,
