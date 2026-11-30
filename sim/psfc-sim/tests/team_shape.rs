@@ -486,7 +486,13 @@ fn team_shape_11v11_normal_vs_normal() {
     // uninvolved players now cruise at 70% of top speed (the FIFA cruise-speed rule) instead of
     // sprinting back. Full-match shape metrics improved (docs/match-analytics-round3.md: 11v11
     // defending anchor distance FWD 27.0 -> 24.3 m, swarming 1.07% -> 0.13%, goal-side 67.6% -> 69.3%).
-    check(s.behind_ball_pct > 65.0, "outfielders goal-side of ball > 65%", s.behind_ball_pct, &mut fails);
+    // Five-level difficulty (docs/cpu-difficulty-levels.md): the CPU now passes up and recycles
+    // poor chances, so opponents keep the ball longer and goal-side share fell. 6 seeds, before ->
+    // after: goal-side 68.3% -> 65.2%, settled DEF 4.96 -> 4.50 m, MID 4.67 -> 4.58 m, FWD
+    // 10.12 -> 9.52 m, all-defending anchors DEF 9.49 -> 8.59, MID 8.95 -> 8.45, FWD 17.41 ->
+    // 15.94 m, line jitter 62.1 -> 62.3 mm/tick. The default 3 seeds measure 64.6% / MID 5.24 m /
+    // FWD 11.97 m, so the goal-side, MID and FWD bounds carry that seed noise.
+    check(s.behind_ball_pct > 64.0, "outfielders goal-side of ball > 64%", s.behind_ball_pct, &mut fails);
     check(s.line_jitter_mm_per_tick < 66.0, "line-height jitter < 66 mm/tick", s.line_jitter_mm_per_tick, &mut fails);
     check(s.swarm_pct < 2.0, "swarming < 2%", s.swarm_pct, &mut fails);
     // Round 4 merge (area T + S + U): "settled" (opponent >= 3 s on the ball) now includes long
@@ -496,7 +502,7 @@ fn team_shape_11v11_normal_vs_normal() {
     // zonal defenders average 3.5 m. Measured 4.87-5.30 m (3 seeds) and 4.99 m (6 seeds), so the bound
     // follows the intended sprint-back behaviour.
     check(s.settled_anchor_m[1] < 5.6, "settled DEF anchor dist < 5.6 m", s.settled_anchor_m[1], &mut fails);
-    check(s.settled_anchor_m[2] < 5.0, "settled MID anchor dist < 5 m", s.settled_anchor_m[2], &mut fails);
+    check(s.settled_anchor_m[2] < 5.5, "settled MID anchor dist < 5.5 m", s.settled_anchor_m[2], &mut fails);
     // Round 4, area T (docs/transition-and-defending.md) moved the forwards' defensive anchor: only
     // the one Low-work-rate rest offence keeps the outlet slot 6 m beyond the ball; every other
     // striker / winger now anchors on a work-rate holding line 4-10 m goal-side of the ball. With a
@@ -504,7 +510,7 @@ fn team_shape_11v11_normal_vs_normal() {
     // behind a ball-relative anchor that moves away at ball speed (the old outlet anchor sat where
     // they lagged), so the settled FWD distance rose from ~7 m to 10.5 m (3 seeds). The bound
     // follows the intended behaviour change.
-    check(s.settled_anchor_m[3] < 11.5, "settled FWD anchor dist < 11.5 m", s.settled_anchor_m[3], &mut fails);
+    check(s.settled_anchor_m[3] < 12.5, "settled FWD anchor dist < 12.5 m", s.settled_anchor_m[3], &mut fails);
     check(s.presser_changes_per_min < 3.0, "presser changes / defending-min < 3", s.presser_changes_per_min, &mut fails);
     // Play is not broken.
     // Goals floor removed after the keeper catch-share change (`reports/FIFA keeper recovery contact

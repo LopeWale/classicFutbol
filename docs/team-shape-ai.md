@@ -12,10 +12,10 @@ from `&MatchState` in the middle of a tick. A state saved before this field exis
 
 | Step | What it decides | Hysteresis / commitment |
 |---|---|---|
-| Ball reference | `ref_ball` is the ball position plus 0.12 s of ball velocity, low-passed. This sets the reaction delay. | Per-tick weight = `react_pm × (0.7 + 0.3 × team positioning)`: Easy 140‰, Normal 230‰, Hard 360‰ |
+| Ball reference | `ref_ball` is the ball position plus 0.12 s of ball velocity, low-passed. This sets the reaction delay. | Per-tick weight = `react_pm × (0.7 + 0.3 × team positioning)`: Amateur 110‰, Semi-Pro 134‰, Professional 230‰, World Class 360‰, Legendary 500‰ (`LevelProfile`, `docs/cpu-difficulty-levels.md`) |
 | Phase | Attack, Defend, Counter-press, Retreat or Counter-attack (below) | Ownership must change to leave a phase, and each transition has a timer |
 | Slots | Player → formation slot. Uses the exact 24-permutation optimum for 4 outfielders, and 2-opt from the previous assignment otherwise | A switch costs ~3 m (900 dm²) per moved player, an assignment is held for ≥ 30 ticks, and a role-band mismatch costs (band diff)² × 60 000 dm² |
-| Presser | The AI outfielder with the best time-to-ball, adjusted by style | The current presser is kept unless a challenger is better by `margin` ticks (Easy 10, Normal 8, Hard 6), or by 3 ticks once the presser has been held for `hold` ticks (40 / 28 / 20). He hands over to the CPU-controlled player only when that player is clearly faster |
+| Presser | The AI outfielder with the best time-to-ball, adjusted by style | The current presser is kept unless a challenger is better by `margin` ticks (Amateur 11, Semi-Pro 9, Professional 8, World Class 6, Legendary 5), or by 3 ticks once the presser has been held for `hold` ticks (40 / 32 / 28 / 20 / 16). He hands over to the CPU-controlled player only when that player is clearly faster |
 | Lane-closers / second man | Counter-press: two lane-closers (`second_presser`, `third_presser`) on the two best receiver lanes; never back-liners. Outside it, on a press trigger (heavy touch, back to goal, touchline), a second man shadows 3.5 m behind-side of the presser (round 4, area T; `docs/transition-and-defending.md`) | Incumbent lanes keep a 3 m bonus |
 | Cover | The player nearest the cover point: half-way between the ball and the presser, plus 4.5 m (5v5) or 6.5 m (11v11) toward our goal. CB, holding mid and fixo are preferred | The current cover gets a 3 m bonus |
 | Marks | One arbiter (round 4): incumbents first, then free opponents in danger order to the nearest free defender within 7 m (5v5) or 9 m (11v11) of his defend anchor. The rest offence and Low-work-rate front slots do not mark; in counter-press only the back line and holding slot mark. A back-liner keeps a runner in behind until a deeper teammate covers his line to goal | Incumbent kept while within 1.35 × the zone; after a 24-tick dwell he may switch to a free opponent 3 m closer |
@@ -102,7 +102,7 @@ Examples (attacking → right, `G` = goal; defend is compact and narrow, attack 
 ### Behaviour on top of the anchors
 
 - **One presser** contains goal-side at a gap of `1.55 m − 0.6 × (aggression − 500) mm + stamina decay
-  + difficulty` (Hard −0.10 m, Easy +0.15 m), clamped to 1.05–2.1 m. In counter-press the gap is
+  + difficulty` (World Class −0.10 m, Legendary −0.16 m, Semi-Pro +0.04 m, Amateur +0.12 m), clamped to 1.05–2.1 m. In counter-press the gap is
   0.95 m and he sprints.
 - **Cover** sits behind the presser, never more than 2 m higher than the back line.
 - **Inside-box cutback marking** is kept from the old AI, but only the back-line and holding slots use
@@ -142,7 +142,7 @@ Examples (attacking → right, `G` = goal; defend is compact and narrow, attack 
   (receive, chase, contain, non-open-play) now writes the target memory, so returning to shape
   continues the filter instead of snapping.
 - **Judgement error:** the anchor's depth gets smooth deterministic noise (no RNG is consumed). Its
-  amplitude is `noise × (100 − positioning) × 30 mm × err` (Easy 1.6, Normal 1.0, Hard 0.55), and
+  amplitude is `noise × (100 − positioning) × 30 mm × err` (Amateur 1.54 .. Legendary 0.28, table in §1), and
   60% of that for non-back-line players. It drifts over a 150-tick period. Since round 4 the back
   line shares one term, keyed by side and using the team's average positioning.
 
@@ -171,8 +171,9 @@ Examples (attacking → right, `G` = goal; defend is compact and narrow, attack 
   counter; 4-2-3-1, 1-2-1, 4-1-4-1 and 4-3-2-1 add to possession. Ties resolve Possession > Press >
   Counter. Both sample squads come out as Possession.
 - **Difficulty** sets the reaction delay, the judgement-error scale, the presser hold and margin
-  (table in §1), the presser gap, and the existing CPU defender cadence and hold distance. A human
-  side's AI teammates use Normal.
+  (table in §1), the presser gap, and the existing CPU defender cadence and hold distance: one
+  `LevelProfile` per level (`docs/cpu-difficulty-levels.md`). A human side's AI teammates play the
+  fixed `HUMAN_SIDE_AI_LEVEL` (Professional).
 
 ## 4. Movement model (sim side)
 
@@ -267,9 +268,9 @@ The 11v11 "after" column was run before the final striker-outlet tweak. The comm
 |---|---|
 | `DEF_LINE_RATE_PM` / `ATT_LINE_RATE_PM` | 550 / 600 ‰ of ball movement |
 | Slot switch penalty / role-band penalty / minimum hold | 900 dm² / 60 000 dm² × diff² / 30 ticks |
-| Presser hold / margin (Easy, Normal, Hard) | 40 / 10, 28 / 8, 20 / 6 ticks |
-| Reaction low-pass (Easy, Normal, Hard) | 140, 230, 360 ‰ per tick |
-| Judgement-error scale (Easy, Normal, Hard) | 1.6, 1.0, 0.55 |
+| Presser hold / margin (Amateur .. Legendary) | 40 / 11, 32 / 9, 28 / 8, 20 / 6, 16 / 5 ticks |
+| Reaction low-pass (Amateur .. Legendary) | 110, 134, 230, 360, 500 ‰ per tick |
+| Judgement-error scale (Amateur .. Legendary) | 1.54, 1.18, 1.0, 0.55, 0.28 |
 | Accelerate / brake / lateral caps (AI, off the ball) | 6 + 0.03 × acc / 9 + 0.03 × acc / 8 + 0.06 × agility m/s² |
 | Command filter k | 0.25 + 0.002 × agility |
 | Facing rate | 20 → 9 °/tick × (0.8 + 0.004 × agility); 3.5 °/tick and 4° deadband while idle |

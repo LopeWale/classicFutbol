@@ -85,10 +85,15 @@ const DURATION_OPTIONS = [
   { ticks: 14400, label: "4 MIN HALVES" },
   { ticks: 1800, label: "30 SEC QUICK" },
 ];
+// FIFA 10-12's five CPU difficulty levels. `name` is the sim's `CpuDifficulty` variant (the old
+// Easy / Normal / Hard strings still load as Amateur / Professional / WorldClass); `code` matches
+// the WASM `decode_controller` controller code (0 = Human).
 const DIFF_OPTIONS = [
-  { code: 1, name: "Easy", label: "AMATEUR" },
-  { code: 2, name: "Normal", label: "PROFESSIONAL" },
-  { code: 3, name: "Hard", label: "WORLD CLASS" },
+  { code: 1, name: "Amateur", label: "AMATEUR" },
+  { code: 2, name: "SemiPro", label: "SEMI-PRO" },
+  { code: 3, name: "Professional", label: "PROFESSIONAL" },
+  { code: 4, name: "WorldClass", label: "WORLD CLASS" },
+  { code: 5, name: "Legendary", label: "LEGENDARY" },
 ];
 const AUTO_SWITCH_STORAGE_KEY = "psfc_auto_switch_mode_v1";
 const AUTO_SWITCH_OPTIONS = [
@@ -395,7 +400,7 @@ let pmAwayClub = "arsenal";
 let pmSideIdx = 0; // 0 = P1 Home vs CPU, 1 = CPU vs P1 Away, 2 = 2P Couch, 3 = CPU Spectate
 let pmFmtIdx = 0; // 0 = 5v5, 1 = 11v11
 let pmDurIdx = 1; // 2 min default
-let pmDiffIdx = 1; // Professional (Normal)
+let pmDiffIdx = 2; // Professional
 let controlProfile = (() => {
   try {
     const raw = localStorage.getItem(CONTROL_PROFILE_STORAGE_KEY);
@@ -2387,8 +2392,8 @@ async function startAttractBackgroundMatch() {
           away_club_id: "man-utd",
           format_name: "5v5",
           half_duration_ticks: 14400,
-          home_controller: { kind: "Cpu", difficulty: "Hard" },
-          away_controller: { kind: "Cpu", difficulty: "Hard" },
+          home_controller: { kind: "Cpu", difficulty: "WorldClass" },
+          away_controller: { kind: "Cpu", difficulty: "WorldClass" },
           seed: seedLo,
         }),
       });
@@ -2413,8 +2418,8 @@ async function startAttractBackgroundMatch() {
       "5v5",
       seedLo,
       14400,
-      { kind: "Cpu", difficulty: "Hard" },
-      { kind: "Cpu", difficulty: "Hard" },
+      { kind: "Cpu", difficulty: "WorldClass" },
+      { kind: "Cpu", difficulty: "WorldClass" },
       "man-utd",
       "arsenal"
     );

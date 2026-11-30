@@ -4922,7 +4922,15 @@ impl MatchSimulation {
                     11
                 };
             let err_mult = Fp::ONE + turn_penalty + sprint_penalty + wide_angle_penalty + overcharge_err;
-            let max_err_mm = Fp::from_milli(base_err_mm).mul(err_mult).to_milli().max(30);
+            // CPU difficulty scales the CPU's own finishing error (1000 for a human kick).
+            let max_err_mm = (Fp::from_milli(base_err_mm).mul(err_mult).to_milli()
+                * crate::ai::cpu_shot_error_pm(
+                    &self.state,
+                    side,
+                    kicker_pos.dist(Vec2::new(opp_goal_x, Fp::ZERO)).to_milli(),
+                )
+                / 1_000)
+                .max(30);
             let err_y = self.state.rng.range_milli(-max_err_mm, max_err_mm);
 
             let (dir_xy, target_y) = match shot_assist {
@@ -5059,6 +5067,18 @@ impl MatchSimulation {
                 }
             };
 
+            // CPU difficulty: the CPU's share of mis-hit shots climbs about 2.6 m over the normal
+            // flight by the goal line (a pad user's over-the-bar misses come from his power bar).
+            let sky_pm = crate::ai::cpu_shot_sky_pm(&self.state, side) * err_mult.to_milli() / 1_000;
+            let vz = if sky_pm > 0
+                && !is_chip_shot
+                && !is_aerial_finish
+                && i64::from(self.state.rng.range_i32(0, 999)) < sky_pm
+            {
+                vz + Fp::from_milli(2_600).div(dx_goal.div(speed.max(Fp::from_int(8))).max(Fp::from_milli(150)))
+            } else {
+                vz
+            };
             let flight_t = dx_goal.div(speed.max(Fp::from_int(8)));
             let est_goal_z = launch_z
                 + vz.mul(flight_t)
@@ -5392,7 +5412,10 @@ impl MatchSimulation {
         } else {
             ((102_i64 - kicker_attrs.passing as i64).max(3)) * if is_driven { 5 } else { 3 }
         };
-        let eff_pass_err = Fp::from_milli(base_pass_err).mul(blind_turn_mult).to_milli();
+        // CPU difficulty scales the CPU's own pass error (1000 for a human kick).
+        let eff_pass_err = Fp::from_milli(base_pass_err).mul(blind_turn_mult).to_milli()
+            * crate::ai::cpu_pass_error_pm(&self.state, side)
+            / 1_000;
         let lateral_err = self.state.rng.range_milli(-eff_pass_err, eff_pass_err);
         let dir = (delta + Vec2::new(-delta.y, delta.x).normalize_or_zero().scale(lateral_err))
             .normalize_or_zero();
@@ -5401,6 +5424,14 @@ impl MatchSimulation {
             dist
         } else {
             pref_dist
+        };
+        // CPU difficulty: the CPU's pass pace error (a human's comes from his own power bar).
+        let pace_pm = crate::ai::cpu_pass_pace_error_pm(&self.state, side);
+        let solver_dist = if pace_pm > 0 {
+            let e = i64::from(self.state.rng.range_i32(-(pace_pm as i32), pace_pm as i32));
+            solver_dist.mul(Fp::from_milli(1_000 + e))
+        } else {
+            solver_dist
         };
         let launch_z = self.state.ball.pos.z.max(Fp::ZERO);
         let mut pass_spin_side = lane_avoid_spin;
@@ -7918,7 +7949,8 @@ impl MatchSimulation {
         } else {
             Fp::ZERO
         };
-        let soft_trap_limit = Fp::from_milli(11_200 + drib_attr * 52)
+        // CPU difficulty: a low-level CPU side's receivers take heavier first touches.
+        let soft_trap_limit = Fp::from_milli(11_200 + drib_attr * 52 + crate::ai::cpu_touch_adjust_mm_s(&self.state, side))
             + face_align.mul(Fp::from_milli(2_200))
             + team_pass_bonus
             - sprint_trap_pen;

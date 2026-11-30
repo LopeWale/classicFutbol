@@ -123,7 +123,7 @@ def default_ruleset(
         "fouls_enabled": True,
         "extra_time_enabled": extra_time_enabled,
         "home_controller": home_controller or {"kind": "Human"},
-        "away_controller": away_controller or {"kind": "Cpu", "difficulty": "Normal"},
+        "away_controller": away_controller or {"kind": "Cpu", "difficulty": "Professional"},
     }
 
 
