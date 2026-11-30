@@ -218,6 +218,8 @@ fn a_keeper_holding_the_ball_is_never_tackled_and_a_hard_charge_on_him_is_a_foul
         give_ball(st, HOME, 0, 300);
         st.ball.gk_hold_ticks = 300;
         st.ball.pos.z = Fp::from_milli(1_150);
+        // He has had the ball for a second.
+        st.referee.gk_control_ticks = 60;
         place(st, AWAY, 9, -h + 6_800, 0, -6_000, 0);
         st.players[AWAY][9].facing_bam = 32_768;
         neutral(st, AWAY, 9);

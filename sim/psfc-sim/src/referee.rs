@@ -72,6 +72,10 @@ pub const PATH_CUT_CARELESS: i64 = 6_500;
 /// A challenge on the keeper needs the challenger moving into him at this speed (mm/s): brushing
 /// past a keeper is not a challenge.
 pub const KEEPER_CHALLENGE_MM_S: i64 = 5_000;
+/// ... and only once the keeper has held the ball this long (ticks): an attacker still going for
+/// the ball as the keeper takes it is not challenging a keeper in control; after a third of a
+/// second he could have pulled out ("acts without precaution", Law 12 careless).
+pub const KEEPER_SETTLED_TICKS: u16 = 20;
 /// Tackle that takes the man before the ball: base force by kind, plus the closing speed share.
 pub const TACKLE_BASE_STANDING: i64 = 2_000;
 pub const TACKLE_BASE_SLIDE: i64 = 3_000;
@@ -87,7 +91,7 @@ pub const TACKLE_EXCESSIVE: i64 = 9_500;
 pub const FOLLOW_THROUGH_CARELESS: i64 = 7_000;
 pub const FOLLOW_THROUGH_RECKLESS: i64 = 9_000;
 /// Sustained one-sided push off the ball: ticks of pushing with the victim driven off his line.
-pub const PUSH_SUSTAIN_TICKS: u16 = 60;
+pub const PUSH_SUSTAIN_TICKS: u16 = 90;
 pub const PUSH_INTO_MM_S: i64 = 1_500;
 /// Lateral deflection (mm/s, away from the pusher, beyond the victim's own line) or a brake to
 /// 55% of his onset speed counts as driven off his line; only for a victim who was running.
@@ -965,6 +969,7 @@ pub fn scan_contacts(st: &MatchState, pre: &PreTick, prev: &[ContactEpisode], di
                     if onset
                         && k_idx == 0
                         && keeper_holds(st, k_side)
+                        && st.referee.gk_control_ticks >= KEEPER_SETTLED_TICKS
                         && o_into >= KEEPER_CHALLENGE_MM_S
                         && o_into > k_into
                         && !incidental_mover(&st.players[o_side.index()][o_idx].action)
