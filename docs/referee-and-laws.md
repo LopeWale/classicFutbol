@@ -54,13 +54,13 @@ The force index is the impact speed in mm/s, times the bearing weight, times the
 
 | Kind | careless | reckless | excessive force |
 |---|---:|---:|---:|
-| contest (challenge for the ball) | 10 000 | 12 000 | 15 000 |
-| on the man with the ball | 9 000 | 11 000 | 14 000 |
-| off the ball, into the back | 9 000 | 11 200 | 14 000 |
-| path cut (runner's speed) | 6 500 | 11 200 | 14 000 |
+| contest (challenge for the ball) | 10 000 | 12 700 | 15 700 |
+| on the man with the ball | 9 000 | 11 700 | 14 700 |
+| off the ball, into the back | 9 000 | 11 800 | 14 700 |
+| path cut (runner's speed) | 6 500 | 11 800 | 14 700 |
 | sustained push | always careless | | |
 
-In speed terms, a careless charge into the back of the carrier needs 6.4 m/s of relative speed with neutral attributes, and the same from the side needs 9 m/s, which in practice never happens. A side-to-side shoulder duel for the ball plays on, as in IFAB's fair-charge FAQ.
+In speed terms, a careless charge into the back of the carrier needs 6.4 m/s of relative speed with neutral attributes, a reckless one 8.4 m/s and excessive force 10.5 m/s. The same from the side needs 9 m/s, which in practice never happens. A side-to-side shoulder duel for the ball plays on, as in IFAB's fair-charge FAQ.
 
 **Tackles** (`resolve_tackles` → `judge_tackle`, once per tackle). The two random rolls (18-82% and 30% − tackling/5) and the 14% push-pull roll are gone.
 
@@ -90,7 +90,7 @@ This follows FIFA 14's 140 referees, each rated Lenient / Average / Strict for c
 
 ## Keeper release timing
 
-No `ai.rs` change was needed. A caught ball is held for 105 ticks (1.75 s) after the keeper is on his feet, and the count does not run during a dive. When it runs out, `step_ball` distributes automatically for both CPU and human keepers. The structural maximum is a full dive and get-up (96 + 90 ticks) plus 105 ticks, 4.85 s, inside both the old six-second and the eight-second rule. Measured over 6 seeds × 5 baseline configurations, the longest hold was 3.2 s and no `KeeperEightSeconds` event fired. The test `cpu_keepers_release_well_inside_eight_seconds` asserts at most 6 s.
+No `ai.rs` change was needed. A caught ball is held for 105 ticks (1.75 s) after the keeper is on his feet, and the count does not run during a dive. When it runs out, `step_ball` distributes automatically for both CPU and human keepers. The structural maximum is a full dive and get-up (96 + 90 ticks) plus 105 ticks, 4.85 s, inside both the old six-second and the eight-second rule. Measured over 6 seeds × 5 baseline configurations at every stage of this branch, the longest hold was 3.2 s and no `KeeperEightSeconds` event fired. The test `cpu_keepers_release_well_inside_eight_seconds` asserts at most 6 s.
 
 ## Calibration band and measured rates
 
@@ -100,19 +100,29 @@ Bands per team per 10-minute match are the round-6 reference bands (`sim/psfc-re
 - Yellows 0.05-0.37 (5v5 0.40): the foul band over 5.4-6.8 fouls per yellow.
 - Reds at most 0.1.
 
-Measured per team per 10-minute match, values home / away, 3 seeds from seed 1. The comparison is with the round-6 difficulty work merged (the timed CPU tackles change how many challenges reach the referee). Before is `docs/match-analytics-r6-difficulty-baseline.json` and `-levels.json`: the same AI, no referee.
+Measured per team per 10-minute match, values home / away, 3 seeds from seed 1, on the final branch (difficulty levels and the one-body physics merged; the referee was recalibrated after each merge). "Before" is the same AI and physics with no referee: `docs/match-analytics-one-body-baseline.json`, and for the levels preset the branch head `1b5b163` run with the same command.
 
 | config (`--preset baseline`) | fouls before → after | yellows after | penalties after | ball in play % of ticks |
 |---|---|---|---|---|
-| 5v5 World Class v World Class | 0.67 / 0.33 → 2.67 / 1.00 | 0.33 / 0 | 0 / 0 | 92.7 → 94.2 |
-| 5v5 Professional v Professional | 0 / 0 → 1.33 / 0.67 | 0.33 / 0 | 0.33 / 0.33 | 95.3 → 94.4 |
-| 11v11 Professional v Professional | 0 / 0 → 2.00 / 1.33 | 0.33 / 0 | 0 / 0 | 97.3 → 96.0 |
-| 5v5 autopilot-World Class v World Class | 1.67 / 0.67 → 3.00 / 1.33 | 0.33 / 0.33 | 0.33 / 0 | 89.4 → 88.8 |
-| 11v11 autopilot-Professional v Professional | 0 / 0 → 1.00 / 0.33 | 0.33 / 0.33 | 0 / 0 | 91.0 → 92.4 |
+| 5v5 World Class v World Class | 0 / 0 → 1.00 / 0.67 | 0 / 0 | 0 / 0.67 | 95.6 → 94.1 |
+| 5v5 Professional v Professional | 0 / 0 → 1.00 / 0.33 | 0 / 0 | 0 / 0 | 93.4 → 92.3 |
+| 11v11 Professional v Professional | 0 / 0 → 1.33 / 1.67 | 0 / 0.33 | 0 / 0.33 | 96.7 → 97.7 |
+| 5v5 autopilot-World Class v World Class | 1.00 / 0.33 → 2.33 / 2.00 | 0.33 / 0.67 (+0.67 blue, away) | 0 / 0 | 86.6 → 89.8 |
+| 11v11 autopilot-Professional v Professional | 0 / 0.33 → 1.67 / 2.00 | 0.33 / 0.33 | 0 / 0.33 | 93.6 → 95.3 |
 
-Across all five levels in both formats (`--preset levels`, 20 CPU sides), fouls per side went from 0.15 to **1.35** (range 0-2.67), yellows from 0.017 to **0.20**, reds stayed at 0. 18 of the 20 sides are inside the foul band on 3 seeds. Over 6 seeds with `tests/referee.rs`'s `referee_measure`, the three CPU-vs-CPU baseline configurations give **1.17-2.00 fouls (mean 1.47) and 0-0.17 yellows per side**, about 10 fouls per yellow (real football 5.4-6.8) and no reds. The keeper's longest hold was 3.2 s, and there was no 8-second offence. Before the difficulty merge (at `11c87ab`'s AI) the same harness gave 0.50-1.50 fouls (mean 1.2) and 0-0.33 yellows per side.
+Across all five levels in both formats (`--preset levels`, 20 CPU sides), fouls per side went from 0.02 to **1.10** (range 0.33-3.0), yellows from 0 to **0.17**, reds stayed at 0. Ball in play moved by 2.3 points or less, and goals and shots are unchanged within seed noise. 18 of the 20 sides are inside the foul band on 3 seeds. The two above it are Semi-Pro 5v5 away (2.33) and World Class 11v11 home (3.0, with 1.0 yellows). The World Class side's timed tackles reach the referee more often: CPU foul frequency comes from AI tackle choice, as in FIFA.
 
-**Most contact stays fair.** The CPU-vs-CPU baseline matches have 104-112 contact episodes per 10 minutes (both teams, `contact.episodes_per_10min`), and the referee calls 2.0-3.7 fouls in them: **97-98% of contact episodes are judged fair** (shoulder duels, shielding, side-by-side jostles). Of the 53 CPU-vs-CPU fouls over 6 seeds, 47% are charges or tackles, 34% holding or pushing and 19% impeding. 43 were careless, 5 reckless and none excessive; the other 5 were holding, a second-list offence judged without a manner. Goals, shots, shots on target and pass completion are unchanged within seed noise.
+Over 6 seeds with `tests/referee.rs`'s `referee_measure`, the three CPU-vs-CPU baseline configurations give **0.50-1.67 fouls (mean 0.86) and 0-0.50 (mean 0.11) yellows per side**, about 8 fouls per yellow (real football 5.4-6.8), and no reds. The keeper's longest hold was 2.7 s, and there was no 8-second offence. The rates at each stage, from the same harness:
+
+| stage | fouls per CPU side (mean) | yellows per CPU side (mean) |
+|---|---|---|
+| `11c87ab` AI and physics | 0.50-1.50 (1.2) | 0-0.33 (0.19) |
+| + difficulty levels (timed CPU tackles) | 1.17-2.00 (1.47) | 0-0.17 (0.14) |
+| + one-body physics (no jostle lock, faster CPU acceleration) | 0.33-1.67 (0.97) before the card lines moved; 0.50-1.67 (0.86) after | 0.31 before, 0.11 after |
+
+The one-body merge removed every holding and pushing foul (there is no jostle lock left to push through). Its faster CPU acceleration made charges into the back harder, so the reckless and excessive-force lines were raised about 6% to bring fouls per yellow back from about 3 to about 8.
+
+**Most contact stays fair.** The CPU-vs-CPU baseline matches have 114-121 contact episodes per 10 minutes (both teams, `contact.episodes_per_10min`), and the referee calls 1.3-3.0 fouls in them: **97.5-99% of contact episodes are judged fair** (shoulder duels, shielding, side-by-side contests). Of the 31 CPU-vs-CPU fouls over 6 seeds, 65% are charges or tackles, 32% impeding with contact and 3% challenges on a keeper holding the ball. 27 were careless, 4 reckless and none excessive.
 
 ## Limits
 
@@ -121,4 +131,4 @@ Across all five levels in both formats (`--preset levels`, 20 CPU sides), fouls 
 - The 2026/27 one-minute off-field rule for injured players does not apply (no injuries).
 - No dropped ball and no handball.
 - The sim cannot see shirt pulls or arms, so holding is judged only on the push-and-pull action.
-- The auto-piloted (human-path) side commits about twice the CPU side's fouls because it runs into opponents 2-4 times as often (`contact.initiated` in the round-6 parity table). The referee is the same function for both; the difference is in the human-path physics and reach (report rows 1-4, physics lane).
+- In 5v5 the auto-piloted (human-path) side still commits more fouls than the CPU side over 6 seeds (3.3 against 1.2), mostly tackles. The referee is the same function for both, so the difference comes from the human-path decisions the parity work is splitting out.
