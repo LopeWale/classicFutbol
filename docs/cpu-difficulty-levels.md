@@ -227,7 +227,106 @@ is human play, not CPU against CPU.
 
 ## Measurements
 
-CPU against CPU, `psfc-replay analyze`, 10-minute matches, seeds 1-3, every pairing in both orientations (each table row aggregates both). Per team, per 10-minute match unless stated. "Before" is commit 11c87ab plus the metric commit c691ee8 (no sim change); "after" is this branch. The baseline preset after this change is stored as `docs/match-analytics-difficulty.json` (and `.md`) for later `--compare` runs. Where an 11v11 row shows 12 matches, seeds 4-6 were added because one goal a match cannot separate neighbours in six.
+### Round-6 presets against the round-6 baseline
+
+The coordinator's round-6 tooling (`psfc-replay analyze --preset levels|ladder|baseline|parity`,
+3 seeds x 10 minutes, both orientations in the ladder) measured the starting commit 11c87ab in
+`docs/match-analytics-r6-baseline-*.json`. The same presets on this branch are in
+`docs/match-analytics-r6-difficulty-*.json` (each `.md` carries the `--compare` table against the
+baseline). Goal difference and shares are per match from the higher level's side.
+
+### Ladder (round-6 `ladder` preset)
+
+**5v5**, higher level's point of view, 3 seeds x both orientations (6 matches):
+
+| pairing | before: W-D-L, goal diff, shot share, xG share | after: W-D-L, goal diff, shot share, xG share |
+|---|---|---|
+| Semi-Pro v Amateur | 3-0-3, +0.00, 50%, 50% | **5-1-0, +2.50, 52%, 63%** |
+| Professional v Semi-Pro | 0-0-6, -5.33, 43%, 39% | **5-0-1, +1.50, 55%, 56%** |
+| World Class v Professional | 3-2-1, +0.83, 52%, 53% | **4-0-2, +1.00, 56%, 60%** |
+| Legendary v World Class | 3-0-3, +0.00, 50%, 50% | **5-1-0, +1.67, 56%, 58%** |
+| Legendary v Amateur | 0-0-6, -6.00, 44%, 38% | **6-0-0, +5.33, 65%, 77%** |
+
+**11v11**, higher level's point of view, 3 seeds x both orientations (6 matches):
+
+| pairing | before: W-D-L, goal diff, shot share, xG share | after: W-D-L, goal diff, shot share, xG share |
+|---|---|---|
+| Semi-Pro v Amateur | 3-0-3, +0.00, 50%, 50% | **1-2-3, -0.17, 50%, 52%** |
+| Professional v Semi-Pro | 0-0-6, -3.00, 17%, 17% | **4-0-2, +0.83, 52%, 52%** |
+| World Class v Professional | 2-4-0, +0.33, 48%, 49% | **2-1-3, +0.17, 46%, 51%** |
+| Legendary v World Class | 1-4-1, +0.00, 50%, 50% | **2-3-1, +0.17, 61%, 60%** |
+| Legendary v Amateur | 1-0-5, -3.00, 19%, 17% | **4-1-1, +1.00, 74%, 78%** |
+
+At three seeds every 5v5 pairing has the right sign on goals, shot share and xG share, and
+Legendary dominates Amateur in both formats. 11v11 averages about one goal a match, so six matches
+cannot separate neighbours: Semi-Pro v Amateur (-0.17 goals) and World Class v Professional (46%
+shot share) miss at seeds 1-3. Over seeds 1-6 every 11v11 pairing has the right sign on all three:
+
+| pairing (11v11) | matches | goals | W-D-L | goal diff per match | shot share | xG share |
+|---|---:|---:|---:|---:|---:|---:|
+| Semi-Pro v Amateur | 12 | 15-10 | 5-3-4 | +0.42 | 53% | 54% |
+| Professional v Semi-Pro | 12 | 19-11 | 7-1-4 | +0.67 | 54% | 54% |
+| World Class v Professional | 12 | 16-11 | 6-1-5 | +0.42 | 55% | 64% |
+| Legendary v World Class | 12 | 9-6 | 4-6-2 | +0.25 | 55% | 53% |
+| Legendary v Amateur | 12 | 20-6 | 9-2-1 | +1.17 | 76% | 80% |
+
+### Same-level matches (round-6 `levels` preset)
+
+**5v5, before (11c87ab)**, same level both sides, per team:
+
+| level | goals | shots | on target % | shots outside box % | xG per shot | keeper save % | pass % | through % | lofted % | tackles won | interceptions | closing down s | counter-press % | shot after high turnover % |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Amateur | 16.33 | 38.1 | 83 | 40 | 0.172 | 49 | 92.0 | 0.0 | 1.6 | 4.0 | 8.5 | 0.57 | 31 | 98 |
+| Semi-Pro | 16.33 | 38.1 | 83 | 40 | 0.172 | 49 | 92.0 | 0.0 | 1.6 | 4.0 | 8.5 | 0.57 | 31 | 98 |
+| Professional | 1.33 | 27.2 | 79 | 56 | 0.142 | 94 | 87.1 | 46.6 | 13.7 | 1.5 | 12.7 | 0.48 | 34 | 63 |
+| World Class | 1.83 | 25.5 | 84 | 67 | 0.132 | 92 | 87.8 | 43.2 | 11.3 | 5.2 | 11.8 | 0.37 | 30 | 82 |
+| Legendary | 1.83 | 25.5 | 84 | 67 | 0.132 | 92 | 87.8 | 43.2 | 11.3 | 5.2 | 11.8 | 0.37 | 30 | 82 |
+
+**5v5, after**, same level both sides, per team:
+
+| level | goals | shots | on target % | shots outside box % | xG per shot | keeper save % | pass % | through % | lofted % | tackles won | interceptions | closing down s | counter-press % | shot after high turnover % |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Amateur | 1.83 | 18.5 | 36 | 57 | 0.157 | 72 | 80.4 | 18.1 | 9.3 | 2.3 | 15.8 | 0.51 | 23 | 75 |
+| Semi-Pro | 2.50 | 16.0 | 53 | 33 | 0.196 | 69 | 85.4 | 37.9 | 8.7 | 11.0 | 16.8 | 0.37 | 40 | 48 |
+| Professional | 1.00 | 16.0 | 46 | 43 | 0.180 | 86 | 84.4 | 39.3 | 12.0 | 8.7 | 21.3 | 0.34 | 45 | 42 |
+| World Class | 2.83 | 16.8 | 65 | 27 | 0.200 | 73 | 88.7 | 41.4 | 8.9 | 12.3 | 13.3 | 0.35 | 42 | 48 |
+| Legendary | 3.17 | 15.5 | 72 | 14 | 0.213 | 72 | 86.9 | 39.1 | 11.3 | 14.5 | 16.8 | 0.38 | 44 | 40 |
+
+**11v11, before (11c87ab)**, same level both sides, per team:
+
+| level | goals | shots | on target % | shots outside box % | xG per shot | keeper save % | pass % | through % | lofted % | tackles won | interceptions | closing down s | counter-press % | shot after high turnover % |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Amateur | 4.83 | 22.8 | 78 | 27 | 0.115 | 73 | 91.1 | 0.0 | 0.4 | 4.3 | 10.2 | 0.57 | 37 | 81 |
+| Semi-Pro | 4.83 | 22.8 | 78 | 27 | 0.115 | 73 | 91.1 | 0.0 | 0.4 | 4.3 | 10.2 | 0.57 | 37 | 81 |
+| Professional | 0.50 | 11.3 | 65 | 58 | 0.080 | 93 | 78.8 | 38.0 | 26.5 | 2.5 | 22.3 | 0.38 | 40 | 41 |
+| World Class | 0.17 | 9.0 | 65 | 60 | 0.071 | 96 | 78.3 | 32.4 | 23.9 | 5.5 | 21.3 | 0.45 | 46 | 35 |
+| Legendary | 0.17 | 9.0 | 65 | 60 | 0.071 | 96 | 78.3 | 32.4 | 23.9 | 5.5 | 21.3 | 0.45 | 46 | 35 |
+
+**11v11, after**, same level both sides, per team:
+
+| level | goals | shots | on target % | shots outside box % | xG per shot | keeper save % | pass % | through % | lofted % | tackles won | interceptions | closing down s | counter-press % | shot after high turnover % |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Amateur | 1.83 | 11.0 | 49 | 11 | 0.149 | 66 | 81.9 | 23.5 | 15.1 | 1.8 | 13.8 | 0.45 | 21 | 54 |
+| Semi-Pro | 1.17 | 9.7 | 43 | 4 | 0.168 | 70 | 77.5 | 35.9 | 25.5 | 4.2 | 22.8 | 0.44 | 39 | 28 |
+| Professional | 0.67 | 5.5 | 46 | 6 | 0.163 | 75 | 78.5 | 36.4 | 24.1 | 9.2 | 26.0 | 0.33 | 48 | 34 |
+| World Class | 0.50 | 4.8 | 47 | 6 | 0.175 | 79 | 76.5 | 31.5 | 25.0 | 11.3 | 25.8 | 0.34 | 58 | 16 |
+| Legendary | 0.33 | 6.2 | 53 | 0 | 0.174 | 89 | 77.3 | 34.6 | 24.3 | 11.7 | 28.0 | 0.34 | 53 | 18 |
+
+What moves with the level in the same-level tables (round-6 metrics): tackles won (5v5 2.3 to
+14.5, 11v11 1.8 to 11.7), closing-down time (0.51 to 0.34-0.38 s in 5v5, 0.45 to 0.33-0.34 s in
+11v11), counter-press share (5v5 23% to 42-45%, 11v11 21% to 53-58%), keeper save share (11v11
+66% to 89%), on-target share (5v5 36% to 72%), xG per shot (5v5 0.157 to 0.213, 11v11 0.149 to
+0.174) and the share of shots from outside the box (5v5 57% to 14%, 11v11 11% to 0%); 11v11
+interceptions rise from 13.8 to 26-28. Pass completion rises in 5v5 (80% to 87-89%) but not in
+11v11 (82% at Amateur, 77-79% above it): the higher levels play two to three times the through
+and lofted share, and their opponents intercept better. The share of high turnovers that become a
+shot within 10 s falls with the level in equal matches (11v11 54% at Amateur, 16-18% at World
+Class and Legendary), because the better defence on the other side recovers too.
+
+### Earlier measurements (this branch's own runs)
+
+
+CPU against CPU, `psfc-replay analyze`, 10-minute matches, seeds 1-3, every pairing in both orientations (each table row aggregates both). Per team, per 10-minute match unless stated. "Before" is commit 11c87ab plus the metric commit c691ee8 (no sim change); "after" is this branch. The baseline preset after this change is `docs/match-analytics-r6-difficulty-baseline.json`. Where an 11v11 row shows 12 matches, seeds 4-6 were added because one goal a match cannot separate neighbours in six.
 
 ### Ladder, 5v5: each level against the one below it
 
@@ -392,8 +491,23 @@ advantage over the CPU shrank but remains (row 5 of the report).
   own top levels are described as near-automatic finishers ("the AI has a 100% scoring and passing
   rate" on World Class, FIFA 12; Legendary 50-62% shot accuracy in a FIFA 17 CPU-versus-CPU test).
 - **11v11 adjacent levels are close in three seeds.** 11v11 scores about one goal a match, so six
-  matches cannot separate neighbours on goals; the rows above with more than six matches add seeds
-  4-6. Legendary against Amateur and every 5v5 pairing separate clearly.
+  matches cannot separate neighbours on goals: at the round-6 preset's seeds 1-3 Semi-Pro v
+  Amateur is -0.17 goals and World Class v Professional has 46% of the shots; over seeds 1-6 all
+  five pairings have the right sign on goals, shot share and xG share. Legendary against Amateur
+  and every 5v5 pairing separate clearly at three seeds.
+- **Punishment after errors does not rise with the level.** In equal matches a high level's share
+  of high turnovers turned into shots falls (above); the coordinator's baseline found the same.
+  A FIFA-based fix was tried: in the counter-attack window after winning the ball, a level takes a
+  chance at the gate without patience with probability 0 / 0 / 0.35 / 0.70 / 0.90 (FIFA 12: on
+  World Class "if you make a mistake and the CPU catches you out, they score approx 2 times out
+  of 3"), with Semi-Pro's inventive passes cut back. On the same 3-seed ladder it flipped 5v5 World
+  Class v Professional to -0.67 goals and three 11v11 pairings to the wrong sign, so it was
+  reverted; it needs the counter-attack phase to carry more of the attack first.
+- **11v11 shots from outside the box are now below the band** (0-11% against 20-35%; 5v5 14-57%
+  against 10-25%). The gate puts a 20-25 m central shot (xG 0.04-0.06) below every level's gate
+  except for 80+ shooters. The keeper report's recommendation 23 (long shots for good long-range
+  shooters or when there is no forward pass) is the next step; it adds shots, which 5v5 cannot
+  afford until its volume falls.
 - **The human side's own kicks carry no CPU error, by design** (a person's error comes from his
   stick, power bar and assistance). The auto-piloted human side in the baseline preset therefore
   finishes more accurately than a CPU side at the same level; the larger human/CPU gap (report
