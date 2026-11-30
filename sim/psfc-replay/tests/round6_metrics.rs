@@ -123,4 +123,22 @@ fn round6_metrics_and_summaries_are_reported_and_job_independent() {
         assert!(md.contains(h), "md missing {h}");
     }
     assert!(md.contains("**shot.xg / xg_per_10min / xg_per_shot**"), "xG definition in md");
+
+    // `summarize` recomputes the same summaries from saved reports; inputs merge by config id.
+    let merged = tmp("round6_summarized.json");
+    let status = Command::new(env!("CARGO_BIN_EXE_psfc-replay"))
+        .arg("summarize")
+        .arg("--json")
+        .arg(&j1)
+        .arg("--json")
+        .arg(&j2)
+        .arg("--out-json")
+        .arg(&merged)
+        .stdout(std::process::Stdio::null())
+        .status()
+        .expect("run psfc-replay summarize");
+    assert!(status.success(), "psfc-replay summarize failed");
+    let m = read_json(&merged);
+    assert_eq!(m["reports"].as_array().map(Vec::len), Some(1));
+    assert_eq!(m["summary"], a["summary"]);
 }

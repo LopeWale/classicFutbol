@@ -12,4 +12,5 @@ path = "src/main.rs"
 [dependencies]
 psfc-sim = { path = "../psfc-sim" }
 serde.workspace = true
-serde_json.workspace = true
+# float_roundtrip: reports re-read by `--compare` / `summarize` keep every f64 bit-exact.
+serde_json = { workspace = true, features = ["float_roundtrip"] }

@@ -3845,11 +3845,30 @@ pub fn render_markdown(report: &AnalysisReport, include_definitions: bool) -> St
     out
 }
 
-/// Before/after table for every report id present in both.
+/// A config id written before the five difficulty levels (`easy` / `normal` / `hard`) in the
+/// current labels (`amateur` / `professional` / `world_class`, as `CpuDifficulty` deserializes
+/// them), so older baselines still pair with current runs.
+fn current_id(id: &str) -> String {
+    let mut s = id.to_string();
+    for (old, new) in [("easy", "amateur"), ("normal", "professional"), ("hard", "world_class")] {
+        s = s
+            .replace(&format!("_{old}_"), &format!("_{new}_"))
+            .replace(&format!("-{old}_"), &format!("-{new}_"));
+    }
+    s
+}
+
+/// Before/after table for every report id present in both (older `easy`/`normal`/`hard` ids
+/// pair with their current labels).
 pub fn render_compare(before: &AnalysisReport, after: &AnalysisReport) -> String {
     let mut out = String::new();
     for a in &after.reports {
-        let Some(b) = before.reports.iter().find(|b| b.id == a.id) else {
+        let Some(b) = before
+            .reports
+            .iter()
+            .find(|b| b.id == a.id)
+            .or_else(|| before.reports.iter().find(|b| current_id(&b.id) == a.id))
+        else {
             let _ = writeln!(out, "## {} (no baseline with id `{}`)\n", a.label, a.id);
             continue;
         };
@@ -3887,6 +3906,75 @@ pub const USAGE: &str =
 (easy|normal|hard also accepted) [--home-controller cpu|autopilot] [--away-controller cpu|autopilot] \
 [--preset baseline|levels|ladder|parity (or a comma-separated list)] [--jobs N=cores] \
 [--json <path>] [--md <path>] [--per-seed] [--compare <baseline.json>]";
+
+pub const SUMMARIZE_USAGE: &str =
+    "psfc-replay summarize --json <report.json> [--json <more.json> ...] [--out-json <path>] [--md <path>]";
+
+/// `psfc-replay summarize`: recomputes the round-6 summaries (and refreshes the definitions) of
+/// one or more saved `analyze --json` reports, merged by config id, without re-running matches.
+/// The inputs must carry per-seed data (every `--json` report does).
+pub fn run_summarize(args: &[String]) -> Result<(), String> {
+    let (mut inputs, mut out_json, mut md_path) = (Vec::new(), None, None);
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        let v = || args.get(i + 1).cloned().ok_or_else(|| format!("missing {a} value"));
+        match a {
+            "--json" => inputs.push(v()?),
+            "--out-json" => out_json = Some(v()?),
+            "--md" => md_path = Some(v()?),
+            "--help" | "-h" => {
+                println!("{SUMMARIZE_USAGE}");
+                return Ok(());
+            }
+            o => return Err(format!("unknown argument '{o}'\n{SUMMARIZE_USAGE}")),
+        }
+        i += 2;
+    }
+    let mut merged: Option<AnalysisReport> = None;
+    for p in &inputs {
+        let raw = fs::read_to_string(p).map_err(|e| format!("failed to read '{p}': {e}"))?;
+        let r: AnalysisReport =
+            serde_json::from_str(&raw).map_err(|e| format!("invalid report JSON '{p}': {e}"))?;
+        match merged.as_mut() {
+            None => merged = Some(r),
+            Some(m) => {
+                for c in r.reports {
+                    if !m.reports.iter().any(|x| x.id == c.id) {
+                        m.reports.push(c);
+                    }
+                }
+                m.preset = match (m.preset.take(), r.preset) {
+                    (Some(a), Some(b)) => Some(format!("{a},{b}")),
+                    (a, b) => a.or(b),
+                };
+                m.wall_time_s = match (m.wall_time_s, r.wall_time_s) {
+                    (Some(a), Some(b)) => Some(a + b),
+                    (a, b) => a.or(b),
+                };
+            }
+        }
+    }
+    let mut report = merged.ok_or_else(|| format!("summarize needs at least one --json input\n{SUMMARIZE_USAGE}"))?;
+    report.summary = Some(crate::summary::summarize(&report.reports));
+    report.definitions = metric_definitions();
+    if let Some(p) = &out_json {
+        let s = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
+        fs::write(p, s).map_err(|e| format!("failed to write '{p}': {e}"))?;
+    }
+    let mut md_report = report.clone();
+    for r in &mut md_report.reports {
+        r.per_seed.clear();
+    }
+    if let Some(p) = &md_path {
+        let md = format!("# Match analytics\n\n{}", render_markdown(&md_report, true));
+        fs::write(p, md).map_err(|e| format!("failed to write '{p}': {e}"))?;
+    }
+    if let Some(s) = &report.summary {
+        println!("{}", crate::summary::render_summaries(s));
+    }
+    Ok(())
+}
 
 pub fn run_analyze(args: &[String]) -> Result<(), String> {
     let started = std::time::Instant::now();
@@ -4402,6 +4490,32 @@ mod tests {
             };
             matches(&full) || suffix.is_some_and(|s| matches(&format!("{full}{s}")))
         })
+    }
+
+    #[test]
+    fn report_floats_round_trip_bit_exact() {
+        // `--compare` and `summarize` re-read saved reports: every f64 must come back unchanged.
+        for v in [4.040_810_234_566_076_5e-8_f64, 0.1 + 0.2, 1.0 / 3.0, 87.812_345_678_901_23] {
+            let s = serde_json::to_string(&v).expect("serialize");
+            let back: f64 = serde_json::from_str(&s).expect("parse");
+            assert_eq!(back.to_bits(), v.to_bits(), "{s}");
+        }
+    }
+
+    #[test]
+    fn legacy_ids_pair_with_current_labels() {
+        assert_eq!(
+            current_id("5v5_autopilot-hard_vs_hard_10min_3x1"),
+            "5v5_autopilot-world_class_vs_world_class_10min_3x1"
+        );
+        assert_eq!(
+            current_id("11v11_normal_vs_easy_10min_3x1"),
+            "11v11_professional_vs_amateur_10min_3x1"
+        );
+        assert_eq!(
+            current_id("5v5_world_class_vs_legendary_10min_3x1"),
+            "5v5_world_class_vs_legendary_10min_3x1"
+        );
     }
 
     #[test]

@@ -87,6 +87,10 @@ pub struct LevelDistinctness {
     pub identical_levels: Vec<[String; 2]>,
     pub metrics: Vec<LevelMetric>,
     pub distinguishable_count: usize,
+    /// Per adjacent level step (levels[i] -> levels[i + 1]): signature metrics whose step is at
+    /// least DISTINCT_Z standard errors of the two levels' seed-to-seed noise.
+    #[serde(default)]
+    pub step_distinct_counts: Vec<usize>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -104,6 +108,23 @@ pub struct LevelMetric {
     /// spread / (seed_sd * sqrt(2 / seeds)): the spread in standard errors of a difference of means.
     pub z: Option<f64>,
     pub distinguishable: bool,
+    /// z of each adjacent step (level i + 1 minus level i) against the two levels' pooled noise.
+    #[serde(default)]
+    pub step_z: Vec<Option<f64>>,
+    #[serde(default)]
+    pub step_distinct: Vec<bool>,
+}
+
+/// z of a difference of two level means against the pooled within-level sample variances
+/// `vars` (n seeds per level), and whether it is distinguishable (|z| >= DISTINCT_Z; with zero
+/// noise, any non-zero difference).
+fn diff_z(diff: Option<f64>, vars: &[f64], n: f64) -> (Option<f64>, bool) {
+    let se = mean(vars).map(|v| v.sqrt() * (2.0 / n).sqrt());
+    match (diff, se) {
+        (Some(d), Some(se)) if se > 1e-12 => (Some(d / se), (d / se).abs() >= DISTINCT_Z),
+        (Some(d), Some(_)) => (None, d.abs() > 1e-9),
+        _ => (None, false),
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -358,16 +379,17 @@ fn level_distinctness(reports: &[ConfigReport]) -> Vec<LevelDistinctness> {
                 };
                 let vars: Vec<f64> = per_seed.iter().filter_map(|v| sample_var(v)).collect();
                 let seed_sd = mean(&vars).map(f64::sqrt);
-                let se = seed_sd.map(|sd| sd * (2.0 / n).sqrt());
-                let z = match (spread, se) {
-                    (Some(sp), Some(se)) if se > 1e-12 => Some(sp / se),
-                    _ => None,
-                };
-                let distinguishable = match (spread, se, z) {
-                    (_, _, Some(z)) => z.abs() >= DISTINCT_Z,
-                    (Some(sp), Some(_), None) => sp.abs() > 1e-9,
-                    _ => false,
-                };
+                let (z, distinguishable) = diff_z(spread, &vars, n);
+                let (step_z, step_distinct): (Vec<Option<f64>>, Vec<bool>) = (0..rs.len() - 1)
+                    .map(|i| {
+                        let d = per_level[i].zip(per_level[i + 1]).map(|(a, b)| b - a);
+                        let v: Vec<f64> = [&per_seed[i], &per_seed[i + 1]]
+                            .iter()
+                            .filter_map(|v| sample_var(v))
+                            .collect();
+                        diff_z(d, &v, n)
+                    })
+                    .unzip();
                 LevelMetric {
                     metric: k.to_string(),
                     trend: trend(&per_level),
@@ -376,10 +398,15 @@ fn level_distinctness(reports: &[ConfigReport]) -> Vec<LevelDistinctness> {
                     seed_sd,
                     z,
                     distinguishable,
+                    step_z,
+                    step_distinct,
                 }
             })
             .collect();
         let distinguishable_count = metrics.iter().filter(|m| m.distinguishable).count();
+        let step_distinct_counts = (0..levels.len() - 1)
+            .map(|i| metrics.iter().filter(|m| m.step_distinct[i]).count())
+            .collect();
         out.push(LevelDistinctness {
             format,
             minutes,
@@ -389,6 +416,7 @@ fn level_distinctness(reports: &[ConfigReport]) -> Vec<LevelDistinctness> {
             identical_levels,
             metrics,
             distinguishable_count,
+            step_distinct_counts,
         });
     }
     out
@@ -635,13 +663,27 @@ pub fn render_summaries(s: &Summaries) -> String {
             l.distinguishable_count,
             l.metrics.len()
         );
+        let steps: Vec<String> = l
+            .step_distinct_counts
+            .iter()
+            .enumerate()
+            .map(|(i, c)| format!("{} -> {}: **{c}**", l.levels[i], l.levels[i + 1]))
+            .collect();
+        let _ = writeln!(
+            out,
+            "Adjacent levels, signature metrics that differ by >= {DISTINCT_Z} standard errors of the two levels' seed noise: {}.\n",
+            steps.join(", ")
+        );
         let mut hdr = "| metric |".to_string();
         let mut sep = "|---|".to_string();
         for lv in &l.levels {
             let _ = write!(hdr, " {lv} |");
             sep.push_str("---:|");
         }
-        let _ = writeln!(out, "{hdr} trend | top - bottom | seed SD | z | distinct |\n{sep}---|---:|---:|---:|---|");
+        let _ = writeln!(
+            out,
+            "{hdr} trend | top - bottom | seed SD | z | distinct | adjacent-step z |\n{sep}---|---:|---:|---:|---|---|"
+        );
         for m in &l.metrics {
             let mut row = format!("| {} |", m.metric);
             for v in &m.per_level {
@@ -649,12 +691,25 @@ pub fn render_summaries(s: &Summaries) -> String {
             }
             let _ = writeln!(
                 out,
-                "{row} {} | {} | {} | {} | {} |",
+                "{row} {} | {} | {} | {} | {} | {} |",
                 m.trend,
                 signed(m.spread),
                 opt(m.seed_sd),
                 m.z.map_or_else(|| "n/a".to_string(), |z| format!("{z:+.1}")),
-                if m.distinguishable { "**yes**" } else { "no" }
+                if m.distinguishable { "**yes**" } else { "no" },
+                m.step_z
+                    .iter()
+                    .zip(&m.step_distinct)
+                    .map(|(z, d)| {
+                        let v = z.map_or_else(|| "n/a".to_string(), |z| format!("{z:+.1}"));
+                        if *d {
+                            format!("**{v}**")
+                        } else {
+                            v
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" / ")
             );
         }
         out.push('\n');
@@ -925,6 +980,10 @@ mod tests {
         assert!((m.spread.unwrap() - 8.0).abs() < 1e-9);
         // Within-level sample SD of (b+0.1, b+0.2) is 0.0707; z = 8 / (0.0707 * 1) >> 2.
         assert!(m.distinguishable && m.z.unwrap() > 50.0);
+        // Amateur -> semi_pro is no step; every other step is many standard errors.
+        assert_eq!(m.step_distinct, [false, true, true, true]);
+        assert_eq!(m.step_z[0], Some(0.0));
+        assert_eq!(l.step_distinct_counts[0], 0);
         let shots = l.metrics.iter().find(|m| m.metric == "shot.per_10min").expect("row");
         assert!(!shots.distinguishable && shots.trend == "incomplete");
 
