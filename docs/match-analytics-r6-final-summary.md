@@ -85,3 +85,38 @@ auto-pilot configs reach 15 cm (8-11 cm before).
 - Auto-pilot shooting (goals ratio 0.5-0.7 at equal shots and xG).
 - 5v5 shot volume about 1.5x the band; 11v11 pass completion at Professional and up a few points under it.
 - Not modelled: injuries, the handball option, Rush's running penalty.
+
+## Update: the top of the ladder and the auto-pilot
+
+After this summary was written, two more changes landed (`docs/cpu-difficulty-levels.md`, "The top of
+the ladder"; `docs/human-cpu-parity.md`, the two follow-ups): from World Class the CPU's virtual user
+calls Teammate Contain near its own goal (World Class its own third, Legendary its own half; two
+thirds of that in 5v5), and the auto-pilot shoots through Shot Assistance like a person, carrying the
+human side's AI execution error. Levels below World Class replay identically. Ladder, seeds 1-3
+(`docs/match-analytics-ladder-top-ladder.md`; seeds 4-6 in `docs/cpu-difficulty-levels.md`):
+
+| pairing | 5v5 r6-final | 5v5 now | 11v11 r6-final | 11v11 now |
+|---|---|---|---|---|
+| Semi-Pro v Amateur | 4-2-0, +3.67 | 4-2-0, +3.67 | 4-1-1, +1.00 | 4-1-1, +1.00 |
+| Professional v Semi-Pro | 3-1-2, +0.17 | 3-1-2, +0.17 | 3-2-1, +0.50 | 3-2-1, +0.50 |
+| World Class v Professional | 5-0-1, +2.00 | 4-1-1, +1.83 | 3-1-2, 0.00 | **4-2-0, +1.17** |
+| Legendary v World Class | 3-0-3, 0.00 | **5-1-0, +1.33** | 2-0-4, 0.00 | **4-1-1, +0.67** |
+| Legendary v Amateur | 6-0-0, +8.50 | 6-0-0, +8.00 | 4-0-2, +1.00 | 5-0-1, +1.50 |
+
+Over seeds 1-6 Legendary v World Class is 10-1-1 (+1.25 goals a match) in 5v5 and 6-4-2 (+0.42) in
+11v11, and every pairing is ahead on goal difference. Still thin at six matches: 5v5 World Class v
+Professional on seeds 4-6 (-0.17 goals with 63 % of the shots), 11v11 Professional v Semi-Pro's shot
+share on seeds 1-3 (41.8 %). World Class to Legendary now differs in 4 of 24 signature metrics in both
+formats (5v5 was 1); Professional to World Class in 5v5 in 9 (was 4).
+
+Same-level CPU vs CPU, per team: 5v5 shots World Class 13.2 and Legendary 9.3 (from 17.5 and 15.8;
+Legendary now in the 8-12 band), on target 61 % and 77 % (above the 40-50 % band); 11v11 shots 6.2
+and 5.3 (in band). Fouls: 5v5 Legendary 2.7 per team (above the 2.0 band edge), 11v11 Legendary 1.8.
+
+Parity at Professional (human-path side / CPU side): 11v11 over 12 seeds shots 1.14, goals 0.79,
+xG 0.99, possession 50.1 %, tackles won 0.96, contact 0.95 / 0.95; 5v5 over six seeds shots 1.10,
+goals 1.05, xG 1.10, possession 49.7 %, tackles won 1.04, contact 0.99 / 1.15.
+
+Open: 5v5 shot volume at Amateur to Professional (about 18 per team, 1.5x the band) and the 5v5 World
+Class and Legendary on-target share; the auto-pilot's set pieces still aim the CPU's ray; the
+auto-pilot keeps no off-ball memory between ticks.

@@ -268,6 +268,40 @@ exactly as the CPU does (`virtual_user_calls_teammate_contain_in_its_danger_zone
 and the plan already honours it on either side. Professional, the parity check's level, never
 presses it.
 
+## The auto-pilot's execution error
+
+With its Shot Assistance tilt exact and no execution error, the auto-pilot out-finished the CPU
+(goals 2.35 x in 5v5 Professional and 1.50 x in 11v11, six seeds), so "sim to end" would have
+tilted every match toward the human side. FIFA's CPU AI is "the virtual user controlling the team"
+(EA FC 26); its execution error is the virtual user's, whichever side it drives. So a kick or touch
+made from a frame tagged `RESERVED_VIRTUAL_USER_FLAG` on a human side now carries the execution error
+of the human side's AI level (`HUMAN_SIDE_AI_LEVEL`, Professional): `ai::execution_profile`, read by
+`MatchSimulation::execution_profile` from the tick's input frame (`virtual_user_frame`, derived from
+the inputs each tick, not match state). A person's kicks (untagged) still carry none, and a CPU side
+carries its own level as before. Every CPU-v-CPU config replays with the same final hashes as the
+ladder-top run (`docs/match-analytics-autopilot-error-baseline.md`). Test:
+`ai::difficulty_tests::human_side_ai_plays_the_fixed_level_and_carries_no_cpu_execution_error`.
+
+Measured (`docs/match-analytics-autopilot-error-parity.{json,md}`, seeds 1-3, compared with the
+ladder-top parity; seeds 4-6 and, for 11v11 Professional, seeds 7-12 run separately and pooled by
+match). Ratio human-path side / CPU side, possession = the human-path side's share:
+
+| metric | 11v11 Pro, seeds 1-3 | 11v11 Pro, seeds 1-12 | 5v5 Pro, seeds 1-3 | 5v5 Pro, seeds 1-6 | 11v11 WC, seeds 1-3 | 5v5 WC, seeds 1-3 |
+|---|---|---|---|---|---|---|
+| shots | 0.77 -> 1.19 | **1.14** | 0.71 -> 1.11 | **1.10** | 1.00 -> 0.81 | 0.75 -> 0.88 |
+| shots on target | 1.24 -> 1.22 | **1.22** | 1.31 -> 1.00 | **1.09** | 0.87 -> 0.81 | 1.27 -> 0.85 |
+| goals | 1.12 -> 0.80 | **0.79** | 2.50 -> 0.88 | **1.05** | 0.40 -> 0.60 | 1.63 -> 0.85 |
+| xG | 0.57 -> 1.10 | **0.99** | 0.67 -> 1.11 | **1.10** | 1.04 -> 0.68 | 0.65 -> 0.81 |
+| possession % | 48.2 -> 50.9 | **50.1** | 48.1 -> 49.6 | **49.7** | 47.9 -> 49.2 | 47.9 -> 48.1 |
+| tackles won | 0.88 -> 1.16 | **0.96** | 1.13 -> 0.88 | **1.04** | 0.94 -> 1.06 | 0.95 -> 0.99 |
+| contact it initiates | 0.95 -> 0.97 | **0.95** | 1.10 -> 1.05 | **0.99** | 0.92 -> 0.88 | 0.88 -> 0.98 |
+| contact on its own carrier | 0.94 -> 1.01 | **0.95** | 0.98 -> 1.12 | **1.15** | 1.08 -> 1.32 | 1.10 -> 1.09 |
+
+Reading. At Professional every measure is inside 25 % of parity, goals included: the auto-pilot now
+plays the CPU's own game on the human code path. 11v11 goals alone swing with the seeds (0.55 on
+seeds 1-6, 1.05 on seeds 7-12: 1-2 goals a side a match). The World Class columns pit the human
+side's Professional AI and auto-pilot against a World Class CPU, so values under 1 are the design.
+
 ## Not done
 
 - **The virtual user's off-ball memory on the human path.** `suggest_cpu_input` restores the AI
