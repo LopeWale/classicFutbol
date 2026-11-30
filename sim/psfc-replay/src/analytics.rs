@@ -246,12 +246,21 @@ const GK_HOLD_EIGHT_S: f64 = 8.0;
 /// Pass kinds of `pass.*` by the passer's `recent_kick_kind` on the launch tick (1 / 2 / 3).
 const PASS_KINDS: [&str; 3] = ["ground", "through", "lofted"];
 /// Foul kinds of `ref.fouls.<kind>_per_10min`, always emitted (0 when absent); see [`foul_kind`].
-const FOUL_KINDS: [&str; 3] = ["challenge", "double_touch", "other"];
+const FOUL_KINDS: [&str; 5] = ["challenge", "holding_pushing", "impeding", "double_touch", "other"];
 
-/// Foul kind for `ref.fouls.<kind>_per_10min`. The `Foul` event carries no kind field yet, so this
-/// reads the detail text the sim writes; when `MatchEventType` or the event gains foul kinds, map
-/// them here and add the name to [`FOUL_KINDS`] (and its definition).
+/// Foul kind for `ref.fouls.<kind>_per_10min`: from the referee's call on the event (the offence),
+/// else (restart infringements, events written before the referee carried a call) from the detail
+/// text the sim writes. Add any new name to [`FOUL_KINDS`] (and its definition).
 fn foul_kind(ev: &psfc_sim::MatchEvent) -> &'static str {
+    use psfc_sim::referee::Offence;
+    if let Some(c) = &ev.call {
+        return match c.offence {
+            Offence::Tackle | Offence::SlideTackle | Offence::Charge | Offence::ChallengeOnKeeper => "challenge",
+            Offence::Holding | Offence::Push => "holding_pushing",
+            Offence::ImpedingWithContact | Offence::Impeding => "impeding",
+            Offence::KeeperHandlingTime => "other",
+        };
+    }
     let d = ev.detail.to_ascii_lowercase();
     if d.contains("double-touch") || d.contains("double touch") {
         "double_touch"
@@ -346,6 +355,8 @@ struct R6Side {
     foul_kinds: BTreeMap<&'static str, u64>,
     yellows: u64,
     reds: u64,
+    blues: u64,
+    keeper_8s: u64,
     pens_awarded: u64,
     pens_conceded: u64,
     advantages: u64,
@@ -1421,6 +1432,8 @@ pub fn analyze_seed(cfg: &AnalyzeConfig, seed: u64) -> Result<SeedReport, String
                 }
                 MatchEventType::YellowCard => r6[s].yellows += 1,
                 MatchEventType::RedCard => r6[s].reds += 1,
+                MatchEventType::BlueCard => r6[s].blues += 1,
+                MatchEventType::KeeperEightSeconds => r6[s].keeper_8s += 1,
                 MatchEventType::PenaltyKick => {
                     r6[s].pens_awarded += 1;
                     r6[o].pens_conceded += 1;
@@ -3257,6 +3270,8 @@ pub fn analyze_seed(cfg: &AnalyzeConfig, seed: u64) -> Result<SeedReport, String
         ins(m, "ref.red_cards", r.reds as f64);
         ins(m, "ref.yellow_cards_per_10min", per10(r.yellows));
         ins(m, "ref.red_cards_per_10min", per10(r.reds));
+        ins(m, "ref.blue_cards", r.blues as f64);
+        ins(m, "ref.keeper_8s", r.keeper_8s as f64);
         if r.yellows > 0 {
             ins(m, "ref.fouls_per_yellow", r.fouls as f64 / r.yellows as f64);
         }
@@ -3635,7 +3650,8 @@ pub fn metric_definitions() -> BTreeMap<String, String> {
         ("punish.shots_within_10s_per_10min / goals_within_10s_per_10min", "Round 6. The side's Shot events / goals inside an open punishing window (general.high_turnover), per 10 open-play minutes: chances made from errors in the opponent's build-up."),
         ("punish.shot_pct_of_high_turnovers / goal_pct_of_high_turnovers", "Round 6. % of high turnovers whose window contains at least one shot / goal by the side ('how often chances after a defensive error are converted')."),
         ("ref.fouls / ref.fouls_per_10min", "Round 6. MatchEventType::Foul events whose team is this side (the offending side), per match and per 10 open-play minutes. Counts every Foul event (match.fouls counts PlayerMatchStats.fouls_committed, which the sim increments only for challenge fouls)."),
-        ("ref.fouls.<kind>_per_10min", "Round 6. Foul events by kind (foul_kind in analytics.rs, from the event detail until events carry a kind): challenge ('Foul by ...': tackles, slides and body checks penalised by handle_foul), double_touch (restart double-touch infringement), other (any other Foul detail; new referee offences land here until foul_kind maps them)."),
+        ("ref.fouls.<kind>_per_10min", "Round 6. Foul events by kind (foul_kind in analytics.rs): from the referee's call on the event when it has one (MatchEvent::call.offence): challenge (tackle, sliding tackle, charge, challenge on a keeper holding the ball), holding_pushing (holding, sustained push), impeding (impeding with or without contact); otherwise from the detail text: double_touch (restart double-touch infringement), challenge ('Foul by ...' without a call), other."),
+        ("ref.blue_cards / keeper_8s", "MatchEventType::BlueCard events (EA FC Rush sin bins) received by this side, and MatchEventType::KeeperEightSeconds events whose team is this side (its keeper held the ball over 8 s; the corner goes to the opponents), per match."),
         ("ref.yellow_cards / red_cards (+ _per_10min)", "Round 6. MatchEventType::YellowCard / RedCard events of the side (second yellows emit both), per match and per 10 open-play minutes."),
         ("ref.fouls_per_yellow", "Round 6. ref.fouls / ref.yellow_cards; omitted without a yellow card."),
         ("ref.penalties_awarded / penalties_conceded", "Round 6. MatchEventType::PenaltyKick events whose team is this side (awarded) / the opponent (conceded), per match."),
