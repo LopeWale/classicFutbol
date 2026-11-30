@@ -2388,10 +2388,15 @@ fn measure_free_space_ahead(
 /// state). Inside `tick` that is wanted, once per tick per CPU side; outside it the writes would
 /// not be reproduced by a replay of the recorded inputs, so this wrapper snapshots and restores the
 /// AI memory around the call and leaves `state_hash` unchanged.
+///
+/// The frame is tagged [`crate::input::RESERVED_VIRTUAL_USER_FLAG`]: it is the CPU's virtual user,
+/// not a person's pad, so the sim drives its controlled player through the virtual user's intent
+/// layer (the AI command filter and full avoidance), as on a CPU side (`docs/human-cpu-parity.md`).
 pub fn suggest_cpu_input(state: &MatchState, side: TeamSide, difficulty: CpuDifficulty) -> InputFrame {
     let saved = state.ai_memory.borrow().clone();
-    let frame = generate_cpu_input(state, side, difficulty);
+    let mut frame = generate_cpu_input(state, side, difficulty);
     *state.ai_memory.borrow_mut() = saved;
+    frame.reserved |= crate::input::RESERVED_VIRTUAL_USER_FLAG;
     frame
 }
 
@@ -2689,17 +2694,19 @@ pub fn generate_cpu_input(
         } else {
             Vec2::new(Fp::from_int(attack_sign as i32), Fp::ZERO)
         };
-        let base_glide = if me.vel.len() > Fp::from_milli(450) {
-            me.vel.normalize_or_zero()
-        } else {
-            hold_aim
-        };
-        let glide_dir = evade_stride(base_glide);
+        // The virtual user aims the way a pad user does: the left stick holds the aim while the
+        // bar fills and at the release. A person aims passes and shots with the left stick, which
+        // `step_all_players` re-reads every tick of the charge and at the release (Pass Receiver
+        // Lock "Late": "you retain the flexibility to adjust your passing direction until just
+        // before kicking the ball"). The CPU path reads the aim from the frame's aim vector first,
+        // the human path (a person, or this generator auto-piloting his side) from the left stick,
+        // so both carry the same aim. Steering the charge glide away from the nearest opponent
+        // with the left stick instead aimed the auto-pilot's passes and shots along that glide.
         let hold_btns = if finesse { button | BTN_FINESSE } else { button };
         if ticks >= charge_units_to_ticks(target_charge, button) {
-            return vec_and_buttons_to_input(glide_dir, hold_aim, 0);
+            return vec_and_buttons_to_input(hold_aim, hold_aim, 0);
         } else {
-            return vec_and_buttons_to_input(glide_dir, hold_aim, hold_btns);
+            return vec_and_buttons_to_input(hold_aim, hold_aim, hold_btns);
         }
     }
 
@@ -3174,23 +3181,37 @@ pub fn generate_cpu_input(
     }
 
     // --- OFF-BALL CPU PLAYER ---
-    // Exclusivity layer: the CPU-controlled player is an ordinary member of the team plan. He chases a
-    // loose ball only as the elected chaser and closes a carrier only as the committed presser (or when
-    // nobody is); otherwise he follows his tactical slot like the AI teammates (no third engager).
+    // The virtual user decides for its controlled player the way a person does, reading the team
+    // plan, which never plans for him (either side, `update_team_plan` 3b): he chases a loose ball
+    // when he counts as the chaser, and closes the carrier unless an AI teammate is committed as
+    // the presser; otherwise he follows his tactical slot like the AI teammates (no third engager).
     update_team_plan(state, side);
-    let (plan_presser, plan_cover) = {
-        let mems = state.ai_memory.borrow();
-        let m = &mems[side_idx];
-        (m.presser, m.cover)
-    };
+    let plan_presser = state.ai_memory.borrow()[side_idx].presser;
     let opp_owns_ball = state.ball.owner.is_some_and(|(os, _)| os != side);
     let engage = match state.ball.owner {
-        None => elected_chaser(state, side) == Some(ctrl_idx),
+        None => elected_chaser(state, side) == Some(ctrl_idx) && user_chase_contestable(state, side, ctrl_idx),
         Some((os, _)) if os == side => false,
-        Some(_) => plan_presser as usize == ctrl_idx || (plan_presser == AI_NONE && plan_cover as usize != ctrl_idx),
+        Some(_) => plan_presser == AI_NONE,
     };
+    // With an AI teammate committed on the carrier, the virtual user stands off goal-side of him as
+    // the cover, as a person drops off when a teammate presses (the plan reads him there and elects
+    // no AI cover; `update_team_plan` 4).
+    let covering = opp_owns_ball && plan_presser != AI_NONE && state.teammate_contain_idx[side_idx] != Some(ctrl_idx);
     let (move_dir, mut buttons) = if engage {
         cpu_engage_move(state, side, difficulty, me, ctrl_idx, is_5v5, own_goal_x)
+    } else if covering {
+        let ctx = ShapeCtx::new(state, side);
+        let pt = cover_point(&ctx, state.ball.pos.xy(), state.players[side_idx][plan_presser as usize].pos);
+        let to = pt - me.pos;
+        let d = to.len();
+        let mv = if d > Fp::from_milli(900) {
+            to.normalize_or_zero()
+        } else if d <= Fp::from_milli(150) {
+            Vec2::ZERO
+        } else {
+            to.normalize_or_zero().scale(d.div(Fp::from_milli(900)))
+        };
+        (mv, if d > Fp::from_milli(4_000) { BTN_SPRINT } else { 0 })
     } else {
         let intent = outfield_shape_intent(state, side, ctrl_idx);
         let mut b = 0_u16;
@@ -4311,7 +4332,13 @@ fn update_team_plan(state: &MatchState, side: TeamSide) {
     }
 
     // 3b. Exclusivity layer: elect the one loose-ball chaser (agent2d margins + GRF ratio hysteresis).
-    let cpu_side = side_is_cpu(state, side);
+    //     The controlled player is the user's (the person's pad or the CPU's virtual user), on both
+    //     sides alike: the team plan gives him no role (presser, second man, cover, marks), it plans
+    //     around him, and on a loose ball the AI teammates defer to him while he is about as fast
+    //     as the best of them. FIFA runs one AI-teammate logic for the non-controlled players of
+    //     both teams; the CPU AI is "the virtual user controlling the team you're playing against"
+    //     (EA FC 26), which drives its active player the way a person does
+    //     (docs/human-cpu-parity.md).
     // Same role cost as the presser ranking: centre-backs hold the line instead of chasing a ball
     // far in front of it.
     let chase_role_cost: Vec<u32> = {
@@ -4324,22 +4351,25 @@ fn update_team_plan(state: &MatchState, side: TeamSide) {
             })
             .collect()
     };
-    elect_chaser(state, side, mem, controlled, cpu_side, &chase_role_cost);
+    elect_chaser(state, side, mem, controlled, &chase_role_cost);
     let chaser = mem.chaser;
     // On a loose ball the elected chaser (or the committed keeper) is the only player going to the
     // ball, so there is no presser on it: the presser role is for a carrier.
     let loose_exclusive = state.ball.owner.is_none() && (chaser != 0 || mem.keeper_claim);
 
     // 4. One presser, the counter-press lane-closers (or the second man on a press trigger) and one
-    //    cover, with hysteresis. As before, an AI presser is committed only when clearly faster than
-    //    the controlled player; when one is, a CPU-controlled player stands off (cover / mark / slot)
-    //    so at most two players engage. The chaser is never the presser, and a human-controlled
-    //    player is never planned for. The human's teammate-contain mate is the second engager: he is
-    //    excluded from every election and the AI presser is demoted to cover while contain is held.
+    //    cover, with hysteresis. An AI presser is committed only when clearly faster than the
+    //    controlled player (whose user, person or virtual, decides for himself whether to engage).
+    //    The chaser is never the presser, and the controlled player is never planned for. The
+    //    teammate-contain mate (the user's Teammate Contain / secondary contain button, either side)
+    //    is the second engager: he is excluded from every election and the AI presser is demoted to
+    //    cover while contain is held (FIFA 12: without the button "the other centre-back is
+    //    automatically tracking the run of his strike partner"; holding it "your other centre-back
+    //    comes across to help out", EA Backpage, "Slow Down. Win More").
     let opp_owns = owner_ours == Some(false);
     let defensive = is_defensive_phase(phase) && owner_ours != Some(true);
     let def_blk = defend_block(&ctx, state, ref_ball, false);
-    let contain = (!cpu_side && opp_owns)
+    let contain = opp_owns
         .then(|| state.teammate_contain_idx[side.index()])
         .flatten()
         .filter(|&c| c > 0 && c < n && c != controlled && !players[c].sent_off);
@@ -4521,13 +4551,22 @@ fn update_team_plan(state: &MatchState, side: TeamSide) {
         } else {
             ball_xy
         };
-        let own_goal = ctx.world(0, 0);
-        let depth = Fp::from_milli(if is_5v5 { 4_500 } else { 6_500 });
-        let cover_pt = ball_xy.lerp(pressing_pos, Fp::HALF) + (own_goal - ball_xy).normalize_or_zero().scale(depth);
+        let cover_pt = cover_point(&ctx, ball_xy, pressing_pos);
+        // The plan reads the controlled player like an AI teammate reads a user's player: when an
+        // AI teammate presses and the controlled player already stands at the cover point, he is
+        // the cover, whoever drives him, and no AI teammate leaves his job for it.
+        let user_covers = new_presser != AI_NONE
+            && controlled > 0
+            && controlled < n
+            && !players[controlled].sent_off
+            && players[controlled].pos.dist(cover_pt) <= Fp::from_milli(USER_COVER_MM);
         let mut best: Option<(i64, usize)> = None;
         for (i, cand) in players.iter().enumerate().skip(1) {
+            if user_covers {
+                break;
+            }
             if cand.sent_off
-                || (i == controlled && (!cpu_side || new_presser == AI_NONE))
+                || i == controlled
                 || i as u8 == chaser
                 || i as u8 == new_presser
                 || i as u8 == new_second
@@ -4552,20 +4591,6 @@ fn update_team_plan(state: &MatchState, side: TeamSide) {
         new_cover = best.map_or(AI_NONE, |(_, i)| i as u8);
         if demoted != AI_NONE {
             new_cover = demoted;
-        }
-        // A CPU-controlled player standing off an AI presser is the cover (the second engager),
-        // so standing off never pulls an extra AI player out of the shape.
-        if cpu_side
-            && new_presser != AI_NONE
-            && controlled > 0
-            && controlled < n
-            && !players[controlled].sent_off
-            && controlled as u8 != new_presser
-            && controlled as u8 != new_second
-            && controlled as u8 != new_third
-            && controlled as u8 != chaser
-        {
-            new_cover = controlled as u8;
         }
     }
     if new_cover != mem.cover {
@@ -4601,7 +4626,7 @@ fn update_team_plan(state: &MatchState, side: TeamSide) {
                 && slot.is_some()
                 && phase_ok
                 && !p.sent_off
-                && (i != controlled || (cpu_side && new_presser != AI_NONE))
+                && i != controlled
                 && i as u8 != chaser
                 && i as u8 != new_presser
                 && i as u8 != new_cover
@@ -4704,8 +4729,20 @@ fn update_team_plan(state: &MatchState, side: TeamSide) {
     }
     mem.mark_of = new_mark;
     mem.mark_ticks = new_ticks;
-    assign_move_classes(state, side, mem, controlled, cpu_side);
+    assign_move_classes(state, side, mem);
     mem.plan_tick = tick.wrapping_add(1);
+}
+
+/// A controlled player within this distance of the cover point while an AI teammate presses is
+/// the cover (no AI cover is elected) [estimate: about one stride beyond the 2.2 m engager gap].
+const USER_COVER_MM: i64 = 3_000;
+
+/// The cover point behind whoever presses: halfway between the ball and the presser, 4.5 m (5v5)
+/// or 6.5 m (11v11) toward our goal.
+fn cover_point(ctx: &ShapeCtx, ball_xy: Vec2, pressing_pos: Vec2) -> Vec2 {
+    let own_goal = ctx.world(0, 0);
+    let depth = Fp::from_milli(if ctx.is_5v5 { 4_500 } else { 6_500 });
+    ball_xy.lerp(pressing_pos, Fp::HALF) + (own_goal - ball_xy).normalize_or_zero().scale(depth)
 }
 
 /// The best (up to two) receiver lanes from opponent carrier `ci` for the counter-press closers:
@@ -4801,19 +4838,12 @@ const CHASER_RATIO_K: u32 = 30;
 const CHASE_CONTEST_TICKS: u32 = 18;
 /// An incumbent chaser keeps the ball until the opponent is clearly first by this many ticks.
 const CHASE_RELEASE_TICKS: u32 = 30;
-/// Tick bonus for the CPU-controlled player in chaser / presser ranking (agrees with auto-switch).
-const CPU_CTRL_CHASE_BONUS: u32 = 4;
+/// Chaser-ranking preference for the controlled player of either side (ticks): his user counts as
+/// the chaser while about as fast as the best AI teammate (the round-4 human rule's 6 ticks; the
+/// CPU's old bonus was 4).
+const USER_CHASE_PREF_TICKS: u32 = 6;
 /// Off-ball cruise speed of an uninvolved (class 3) player: 70% of top (sprint) speed.
 const CRUISE_TOP_SPEED_PM: i64 = 700;
-
-#[inline]
-fn side_is_cpu(state: &MatchState, side: TeamSide) -> bool {
-    let ctrl = match side {
-        TeamSide::Home => state.rules.home_controller,
-        TeamSide::Away => state.rules.away_controller,
-    };
-    ctrl.is_cpu()
-}
 
 /// The keeper is committed to a loose ball (Collect / CrossClaim / Sweep, or a human-held rush).
 pub fn keeper_committed(state: &MatchState, side: TeamSide) -> bool {
@@ -4841,8 +4871,9 @@ fn human_closing(p: &PlayerState, intercept: Vec2, ball: Vec2) -> bool {
 ///
 /// - Ball owned, or the keeper committed to it: no chaser (`keeper_claim` records the second case).
 /// - Our own pass in flight: the intended receiver is the chaser.
-/// - Human side: the human-controlled player is never elected but counts as the chaser while he is
-///   about as fast as the best AI teammate, or closing and not clearly beaten (GRF ratio rule).
+/// - The controlled player (either side: his user is the person's pad or the CPU's virtual user)
+///   is a candidate with a `USER_CHASE_PREF_TICKS` preference (about as fast as the best AI
+///   teammate), and keeps the role while he is closing and not clearly beaten (GRF ratio rule).
 /// - Otherwise the best intercept time wins if contested (agent2d: `t <= 18` or `t < opp + 18`
 ///   ticks); the incumbent keeps the role unless a challenger is clearly better (ratio < 0.8,
 ///   checked every `CHASER_EVAL_PERIOD` ticks) or the opponent is first by `CHASE_RELEASE_TICKS`.
@@ -4851,7 +4882,6 @@ fn elect_chaser(
     side: TeamSide,
     mem: &mut TeamAiMemory,
     controlled: usize,
-    cpu_side: bool,
     role_cost: &[u32],
 ) {
     let players = &state.players[side.index()];
@@ -4877,7 +4907,7 @@ fn elect_chaser(
             chosen = r as u8;
             chosen_pt = best_intercept_from_waypoints(&players[r], &waypoints, is_5v5, false).0;
         } else {
-            let human = !cpu_side && controlled > 0 && controlled < n && !players[controlled].sent_off;
+            let user = controlled > 0 && controlled < n && !players[controlled].sent_off;
             // Interception read (defending intelligence): on an opponent's pass in flight the level
             // sets how readily a defender steps in to cut it out (FIFA 12: from Professional "the
             // computer actually starts to move players to intercept ... whereas leaves them walking
@@ -4888,17 +4918,23 @@ fn elect_chaser(
             } else {
                 CHASE_CONTEST_TICKS
             };
-            // Candidate AI outfielders: (ranking cost, index, raw ticks).
+            // Candidates: every outfielder, the controlled player (either side) with the user's
+            // `USER_CHASE_PREF_TICKS` preference (the old human rule "about as fast as the best AI
+            // teammate"), under the same contest gate and GRF hysteresis as everyone, so the role
+            // does not follow the auto-switch back and forth.
             let mut best: Option<(u32, usize)> = None;
+            let mut best_ai: Option<u32> = None;
             let mut inc_cost: Option<u32> = None;
             for (i, p) in players.iter().enumerate().skip(1) {
-                if p.sent_off || (human && i == controlled) {
+                if p.sent_off {
                     continue;
                 }
                 let t = best_intercept_from_waypoints(p, &waypoints, is_5v5, false).1;
                 let mut c = t + role_cost.get(i).copied().unwrap_or(0);
-                if cpu_side && i == controlled {
-                    c = c.saturating_sub(CPU_CTRL_CHASE_BONUS);
+                if user && i == controlled {
+                    c = c.saturating_sub(USER_CHASE_PREF_TICKS);
+                } else if best_ai.is_none_or(|bc| c < bc) {
+                    best_ai = Some(c);
                 }
                 if best.is_none_or(|(bc, _)| c < bc) {
                     best = Some((c, i));
@@ -4913,18 +4949,19 @@ fn elect_chaser(
                     opp_best = opp_best.min(best_intercept_from_waypoints(op, &waypoints, is_5v5, oi == 0).1);
                 }
             }
-            let human_chaser = human && {
+            let due = mem.chaser_eval_tick == 0
+                || tick.wrapping_sub(mem.chaser_eval_tick.wrapping_sub(1)) >= CHASER_EVAL_PERIOD;
+            // A controlled player who holds the role and is visibly going for the ball (closing)
+            // keeps it unless an AI teammate is clearly better: his user is acting on it.
+            let user_keeps = user && prev as usize == controlled && {
                 let hp = &players[controlled];
                 let (h_pt, h_t) = best_intercept_from_waypoints(hp, &waypoints, is_5v5, false);
-                let best_ai = best.map_or(u32::MAX / 4, |(c, _)| c);
-                h_t <= best_ai + 6 || (human_closing(hp, h_pt, ball_xy) && !clearly_better(best_ai, h_t))
+                human_closing(hp, h_pt, ball_xy) && !clearly_better(best_ai.unwrap_or(u32::MAX / 4), h_t)
             };
-            if human_chaser {
+            if user_keeps {
                 chosen = controlled as u8;
                 chosen_pt = smooth_ball_intercept(&players[controlled], &waypoints, is_5v5);
             } else if let Some((best_c, best_i)) = best {
-                let due = mem.chaser_eval_tick == 0
-                    || tick.wrapping_sub(mem.chaser_eval_tick.wrapping_sub(1)) >= CHASER_EVAL_PERIOD;
                 chosen = match inc_cost {
                     Some(ic) if ic > CHASE_CONTEST_TICKS && ic >= opp_best + CHASE_RELEASE_TICKS => 0,
                     Some(ic) => {
@@ -4966,9 +5003,11 @@ fn elect_chaser(
 
 /// Baseline movement priority class per player for this tick (refined per player by
 /// `outfield_shape_intent`): 0 = carrier / elected chaser / committed or ball-holding keeper,
-/// 1 = presser, lane-closers / second man, cover, the human's contain mate and the human-controlled
-/// player, 2 = everyone else.
-fn assign_move_classes(state: &MatchState, side: TeamSide, mem: &mut TeamAiMemory, controlled: usize, cpu_side: bool) {
+/// 1 = presser, lane-closers / second man, cover and the teammate-contain mate, 2 = everyone else.
+/// The controlled player of either side has no class of his own: 0 with the ball or as the chaser,
+/// 2 otherwise (the human's round-4 class 1, applied to the CPU's controlled player too, made his
+/// AI teammates yield to him and raised CPU-versus-CPU side flips by 7-13 % in 5v5).
+fn assign_move_classes(state: &MatchState, side: TeamSide, mem: &mut TeamAiMemory) {
     let n = state.players[side.index()].len();
     for i in 0..n {
         let c = if state.ball.owner == Some((side, i)) || (i != 0 && i as u8 == mem.chaser) {
@@ -4980,7 +5019,6 @@ fn assign_move_classes(state: &MatchState, side: TeamSide, mem: &mut TeamAiMemor
             || i as u8 == mem.third_presser
             || i as u8 == mem.contain_mate
             || i as u8 == mem.cover
-            || (!cpu_side && i == controlled)
         {
             1
         } else {
@@ -4996,8 +5034,41 @@ fn plan_is_fresh(state: &MatchState, m: &TeamAiMemory) -> bool {
         && (m.plan_tick == state.tick.wrapping_add(1) || m.plan_tick == state.tick)
 }
 
-/// The one outfielder elected to chase the loose ball for `side` (the human-controlled player when
-/// he is the one closing on it), or `None` (ball owned, keeper committed, or nobody contests it).
+/// The CPU's virtual user goes for a loose ball with its controlled player only when the chase is
+/// one it can contest, by the same agent2d gate the plan applies to an AI chaser (`t <= 18` or
+/// `t < t_opp + contest` ticks, the level's interception read on an opponent's pass), and keeps an
+/// incumbent chase until the opponent is first by `CHASE_RELEASE_TICKS`. The plan lets the
+/// controlled player of either side count as the chaser without that gate, because a person
+/// decides for himself; the virtual user decides like a sensible one.
+fn user_chase_contestable(state: &MatchState, side: TeamSide, idx: usize) -> bool {
+    let is_5v5 = state.format.players_per_side <= 6;
+    let waypoints = sample_ball_3d_waypoints(state);
+    let t = best_intercept_from_waypoints(&state.players[side.index()][idx], &waypoints, is_5v5, false).1;
+    let mut opp_best = u32::MAX / 4;
+    for (oi, op) in state.players[side.opponent().index()].iter().enumerate() {
+        if !op.sent_off {
+            opp_best = opp_best.min(best_intercept_from_waypoints(op, &waypoints, is_5v5, oi == 0).1);
+        }
+    }
+    let opp_pass = state.ball.pass_in_flight.as_ref().is_some_and(|pf| pf.team != side);
+    let contest = if opp_pass {
+        level_profile(side_ai_level(state, side)).intercept_contest_ticks
+    } else {
+        CHASE_CONTEST_TICKS
+    };
+    let incumbent = state.ai_memory.try_borrow().is_ok_and(|m| {
+        let m = &m[side.index()];
+        m.chaser as usize == idx && m.chaser_ticks > 0
+    });
+    if incumbent {
+        !(t > CHASE_CONTEST_TICKS && t >= opp_best + CHASE_RELEASE_TICKS)
+    } else {
+        t <= CHASE_CONTEST_TICKS || t < opp_best + contest
+    }
+}
+
+/// The one outfielder elected to chase the loose ball for `side` (the controlled player of either
+/// side when he counts as the chaser), or `None` (ball owned, keeper committed, or nobody contests it).
 pub fn elected_chaser(state: &MatchState, side: TeamSide) -> Option<usize> {
     if state.ball.owner.is_some() || keeper_committed(state, side) {
         return None;
@@ -5011,7 +5082,7 @@ pub fn elected_chaser(state: &MatchState, side: TeamSide) -> Option<usize> {
 ///
 /// - `0`: the ball carrier, the elected chaser, or the keeper while committed to a loose ball;
 ///   never yields to teammates.
-/// - `1`: an engager (presser, second presser, cover) or the human-controlled player.
+/// - `1`: an engager (presser, second presser, cover, teammate-contain mate).
 /// - `2`: a tactical mover (recovery run, reserved attacking run, marking, far from his slot).
 /// - `3`: idle, cruising to his slot, or yielding (most yielding).
 ///
@@ -5660,10 +5731,14 @@ pub const RUN_COMMIT_TICKS: u32 = 60;
 const RUN_MAX_TICKS: u32 = 240;
 /// Commitment of a called run (ticks): the existing 1.5 s `BTN_CALL_RUN` burst.
 pub const RUN_CALLED_TICKS: u32 = 90;
-/// Carrier pressure gate of the run trigger (m): no defender within 4.6 m [peer-reviewed]; for the
-/// CPU carrier the sim's 1.85 m "tight" radius [audit].
-const RUN_PRESSURE_RADIUS: Fp = Fp::from_milli(4_600);
-const RUN_PRESSURE_RADIUS_CPU: Fp = Fp::from_milli(1_850);
+/// Carrier pressure gate of the run trigger (m): no defender within the sim's 1.85 m "tight"
+/// radius [audit]. One value for every carrier: the run is the AI teammates' read of the carrier's
+/// situation, and FIFA runs one AI-teammate logic for both teams, so whether a person or the CPU's
+/// virtual user has the ball does not enter it. The human carrier's 4.6 m gate (the analytics
+/// "under pressure" radius) made a person's teammates run in behind far less than the CPU's; 1.85 m
+/// is the value every CPU-versus-CPU measurement and the difficulty calibration were made with
+/// (`docs/human-cpu-parity.md`).
+const RUN_PRESSURE_RADIUS: Fp = Fp::from_milli(1_850);
 /// Run trigger: the runner's 1 s look-ahead point must have Control above 0.5 [estimate].
 const RUN_CONTROL_MIN: Fp = Fp::HALF;
 /// Look-ahead horizon (s) and the speed above which it is used (m/s) [peer-reviewed].
@@ -5797,13 +5872,12 @@ fn run_end_point(state: &MatchState, side: TeamSide, p: &PlayerState, c: Vec2, d
     best
 }
 
-/// Is the human or CPU carrier of `side` under no more than moderate pressure?
+/// Is the carrier of `side` (whoever controls him) free of tight pressure?
 fn carrier_unpressured(state: &MatchState, side: TeamSide, c: Vec2) -> bool {
-    let r = if side_is_cpu(state, side) { RUN_PRESSURE_RADIUS_CPU } else { RUN_PRESSURE_RADIUS };
     state.players[side.opponent().index()]
         .iter()
         .filter(|o| !o.sent_off)
-        .all(|o| o.pos.dist(c) > r)
+        .all(|o| o.pos.dist(c) > RUN_PRESSURE_RADIUS)
 }
 
 /// The team's run arbiter (round 4): one decision per team per tick, computed lazily by the first

@@ -30,6 +30,12 @@ pub const RESERVED_SETTINGS_FLAG: u16 = 0x4000;
 /// Normal gameplay `reserved` bit `11` (`0x0800`): client emits context-separated Attack/Defense maps
 /// (`BTN_FINESSE` / `BTN_PACE_CONTROL` explicitly separated from defensive `BTN_JOCKEY`).
 pub const RESERVED_DUAL_MAP_FLAG: u16 = 0x0800;
+/// Normal gameplay `reserved` bit `10` (`0x0400`): the frame comes from the CPU's virtual user
+/// driving a human side (`ai::suggest_cpu_input`: the auto-pilot, the WASM "sim to end"), not from a
+/// person's pad. Its controlled player's movement intent then goes through the virtual user's own
+/// layer (the AI command filter and full avoidance), exactly as on a CPU side; a person's stick is
+/// never filtered. Recorded with the frame, so replays reproduce it.
+pub const RESERVED_VIRTUAL_USER_FLAG: u16 = 0x0400;
 
 /// Legacy single-scale power-bar resolution (`22` ticks = 367 ms). AI planning tables, set-piece
 /// default deliveries and `ai::desired_pass_charge_ticks` are expressed in these "charge units";
@@ -305,6 +311,13 @@ impl InputFrame {
     pub const fn is_dual_map_frame(self) -> bool {
         (self.reserved & (RESERVED_SUB_FLAG | RESERVED_SETTINGS_FLAG)) == 0
             && (self.reserved & RESERVED_DUAL_MAP_FLAG) != 0
+    }
+
+    /// `true` for a gameplay frame tagged [`RESERVED_VIRTUAL_USER_FLAG`] (the CPU's virtual user).
+    #[inline]
+    pub const fn is_virtual_user_frame(self) -> bool {
+        (self.reserved & (RESERVED_SUB_FLAG | RESERVED_SETTINGS_FLAG)) == 0
+            && (self.reserved & RESERVED_VIRTUAL_USER_FLAG) != 0
     }
 
     #[inline]

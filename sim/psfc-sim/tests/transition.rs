@@ -115,11 +115,14 @@ fn turnover_forwards_sprint_back_and_one_low_dwr_forward_holds_high() {
     let mut level = vec![false; fwd.len()];
     let mut d_first = vec![f64::NAN; fwd.len()];
     let mut d_min = vec![f64::MAX; fwd.len()];
+    let mut back_speed = vec![0.0_f64; fwd.len()];
+    let mut regained = false;
     let mut rest_seen: Option<usize> = None;
     for t in 0..360 {
         idle(&mut sim, 1);
         let st = sim.state();
         if st.ball.owner.is_some_and(|(s, _)| s == TeamSide::Home) || !matches!(st.phase, MatchPhase::OpenPlay) {
+            regained = st.ball.owner.is_some_and(|(s, _)| s == TeamSide::Home);
             break;
         }
         let rest = st.ai_memory.borrow()[HOME].rest_offence as usize;
@@ -138,6 +141,8 @@ fn turnover_forwards_sprint_back_and_one_low_dwr_forward_holds_high() {
                 d_first[k] = d;
             }
             d_min[k] = d_min[k].min(d);
+            // Speed toward the home goal (home attacks +x in the first half).
+            back_speed[k] = -f(p.vel.x);
             if d <= 0.0 {
                 level[k] = true;
             }
@@ -156,11 +161,18 @@ fn turnover_forwards_sprint_back_and_one_low_dwr_forward_holds_high() {
             // Level with the ball, or at least 10 m (or 70%) of the deficit recovered before the
             // episode ended. The 70% clause is a round-4 merge change: a runner now jogs while a
             // loose ball (a pass in flight) is within 25 m, which is the exclusivity stand-off.
+            // Parity round: the controlled player who lost the ball now counter-presses as his
+            // user decides (`docs/human-cpu-parity.md`) and can win it back before a forward has
+            // closed the gap; an episode that ends in that regain passes while the forward is
+            // still sprinting back (>= 7 m/s toward his goal) at the regain.
             assert!(
-                level[k] || d_min[k] < d_first[k] - 10.0_f64.min(0.7 * d_first[k]),
-                "forward {i} recovered only {:.1} m of {:.1} m",
+                level[k]
+                    || d_min[k] < d_first[k] - 10.0_f64.min(0.7 * d_first[k])
+                    || (regained && back_speed[k] >= 7.0),
+                "forward {i} recovered only {:.1} m of {:.1} m (regained {regained}, back at {:.1} m/s)",
                 d_first[k] - d_min[k],
-                d_first[k]
+                d_first[k],
+                back_speed[k]
             );
         }
     }
