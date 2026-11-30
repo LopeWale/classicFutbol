@@ -98,6 +98,80 @@ pub fn defensive_reach_mm(base_mm: i64, attr: u8) -> i64 {
     base_mm * (820 + 2 * i64::from(attr.min(99))) / 1_000
 }
 
+/// Shot Assistance's goal-frame target: the lateral `y` on the goal line that a shot aimed
+/// `aim_norm` (unit) from `kicker_pos` is assisted toward (`execute_kick`). A person's stick is
+/// read as a tilt across the goal frame (frame tilt x 0.82 + the stick's ray x 0.18; a neutral stick
+/// snaps to the far corner away from the keeper); the CPU's aim is already an exact world-space ray
+/// at its corner. `ai::virtual_user_shot_stick` inverts this for the CPU's virtual user on a human
+/// side, so it tilts the stick the way a person with Assisted shooting would.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn shot_assist_target_y(
+    aim_norm: Vec2,
+    kicker_pos: Vec2,
+    attack_sign: i64,
+    opp_goal_x: Fp,
+    goal_half_w: Fp,
+    opp_gk_y: Fp,
+    finesse: bool,
+    kicker_is_cpu: bool,
+) -> Fp {
+    let aim_toward_goal = aim_norm.x.mul(Fp::from_int(attack_sign as i32));
+    let dx_goal = (opp_goal_x - kicker_pos.x).abs().max(Fp::from_milli(1_500));
+    if aim_toward_goal < Fp::from_milli(-450) {
+        let wide_sign = if aim_norm.y >= Fp::ZERO { Fp::ONE } else { Fp::NEG_ONE };
+        return wide_sign.mul(goal_half_w.mul(Fp::from_milli(1_380)));
+    }
+    let frame_reach = if finesse { Fp::from_milli(875) } else { Fp::from_milli(840) };
+    let eff_ax = aim_toward_goal.max(Fp::from_milli(420));
+    let ray_y = (kicker_pos.y + dx_goal.mul(aim_norm.y).div(eff_ax))
+        .clamp(-goal_half_w.mul(Fp::from_milli(890)), goal_half_w.mul(Fp::from_milli(890)));
+    if kicker_is_cpu {
+        // CPU `aim_norm` is already an exact world-space ray toward the open corner!
+        ray_y
+    } else if aim_norm.y.abs() < Fp::from_milli(160) && aim_toward_goal > Fp::from_milli(250) {
+        // Neutral stick: snap to the far corner away from the GK. If the GK is centred, pick the
+        // far post across the shooter's body (opposite the shooter's lateral offset).
+        let ref_y = if opp_gk_y.abs() > Fp::from_milli(320) {
+            opp_gk_y
+        } else if kicker_pos.y.abs() > Fp::from_milli(600) {
+            kicker_pos.y
+        } else {
+            opp_gk_y - kicker_pos.y
+        };
+        let away_sign = if ref_y >= Fp::ZERO { Fp::NEG_ONE } else { Fp::ONE };
+        away_sign.mul(goal_half_w.mul(Fp::from_milli(660)))
+    } else {
+        let frame_y = aim_norm.y.clamp(Fp::NEG_ONE, Fp::ONE).mul(goal_half_w.mul(frame_reach));
+        (frame_y.mul(Fp::from_milli(820)) + ray_y.mul(Fp::from_milli(180)))
+            .clamp(-goal_half_w.mul(Fp::from_milli(885)), goal_half_w.mul(Fp::from_milli(885)))
+    }
+}
+
+/// Shot Assistance's error-free shot direction for `assist` (`execute_kick`): Manual the aim
+/// itself, Semi the aim blended 55 / 45 with the assisted direction, Assisted the direction to the
+/// goal-frame target `assisted_target_y`.
+pub(crate) fn shot_assist_base_dir(
+    aim_norm: Vec2,
+    kicker_pos: Vec2,
+    attack_sign: i64,
+    opp_goal_x: Fp,
+    assisted_target_y: Fp,
+    assist: AssistLevel,
+) -> Vec2 {
+    let assisted_dir = (Vec2::new(opp_goal_x, assisted_target_y) - kicker_pos).normalize_or_zero();
+    match assist {
+        AssistLevel::Manual => aim_norm,
+        AssistLevel::Semi => {
+            if aim_norm.x.mul(Fp::from_int(attack_sign as i32)) > Fp::from_milli(150) {
+                (aim_norm.scale(Fp::from_milli(550)) + assisted_dir.scale(Fp::from_milli(450))).normalize_or_zero()
+            } else {
+                aim_norm
+            }
+        }
+        AssistLevel::Assisted => assisted_dir,
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct SimError(pub String);
 
@@ -4868,65 +4942,22 @@ impl MatchSimulation {
             // FIFA 10-12 had no low-driven shot: a tap is a placed finish. Low Driven is only the explicit
             // FC-style double-tap latch (`BufferedAction::low_driven`).
             let is_low_driven = !is_chip_shot && low_driven;
-            let aim_toward_goal = aim_norm.x.mul(Fp::from_int(attack_sign as i32));
             let dx_goal = (opp_goal_x - kicker_pos.x).abs().max(Fp::from_milli(1_500));
             let opp_gk_y = self.state.players[side.opponent().index()][0].pos.y;
 
             // 1. Compute both RawVector (`aim_norm`) and Goal-Frame TargetVector (`assisted_target_y`)
-            let assisted_target_y = if aim_toward_goal < Fp::from_milli(-450) {
-                let wide_sign = if aim_norm.y >= Fp::ZERO { Fp::ONE } else { Fp::NEG_ONE };
-                wide_sign.mul(goal_half_w.mul(Fp::from_milli(1_380)))
-            } else {
-                let frame_reach = if finesse {
-                    Fp::from_milli(875)
-                } else {
-                    Fp::from_milli(840)
-                };
-                let eff_ax = aim_toward_goal.max(Fp::from_milli(420));
-                let ray_y = (kicker_pos.y + dx_goal.mul(aim_norm.y).div(eff_ax)).clamp(
-                    -goal_half_w.mul(Fp::from_milli(890)),
-                    goal_half_w.mul(Fp::from_milli(890)),
-                );
-                if kicker_is_cpu {
-                    // CPU `aim_norm` is already an exact world-space ray toward the open corner!
-                    ray_y
-                } else if aim_norm.y.abs() < Fp::from_milli(160) && aim_toward_goal > Fp::from_milli(250) {
-                    // Neutral stick: snap to the far corner away from the GK. If the GK is centred, pick the
-                    // far post across the shooter's body (opposite the shooter's lateral offset).
-                    let ref_y = if opp_gk_y.abs() > Fp::from_milli(320) {
-                        opp_gk_y
-                    } else if kicker_pos.y.abs() > Fp::from_milli(600) {
-                        kicker_pos.y
-                    } else {
-                        opp_gk_y - kicker_pos.y
-                    };
-                    let away_sign = if ref_y >= Fp::ZERO { Fp::NEG_ONE } else { Fp::ONE };
-                    away_sign.mul(goal_half_w.mul(Fp::from_milli(660)))
-                } else {
-                    let frame_y = aim_norm
-                        .y
-                        .clamp(Fp::NEG_ONE, Fp::ONE)
-                        .mul(goal_half_w.mul(frame_reach));
-                    (frame_y.mul(Fp::from_milli(820)) + ray_y.mul(Fp::from_milli(180))).clamp(
-                        -goal_half_w.mul(Fp::from_milli(885)),
-                        goal_half_w.mul(Fp::from_milli(885)),
-                    )
-                }
-            };
-
-            let assisted_dir = (Vec2::new(opp_goal_x, assisted_target_y) - kicker_pos).normalize_or_zero();
-            let blended_base_dir = match shot_assist {
-                AssistLevel::Manual => aim_norm,
-                AssistLevel::Semi => {
-                    if aim_toward_goal > Fp::from_milli(150) {
-                        (aim_norm.scale(Fp::from_milli(550)) + assisted_dir.scale(Fp::from_milli(450)))
-                            .normalize_or_zero()
-                    } else {
-                        aim_norm
-                    }
-                }
-                AssistLevel::Assisted => assisted_dir,
-            };
+            let assisted_target_y = shot_assist_target_y(
+                aim_norm,
+                kicker_pos,
+                attack_sign,
+                opp_goal_x,
+                goal_half_w,
+                opp_gk_y,
+                finesse,
+                kicker_is_cpu,
+            );
+            let blended_base_dir =
+                shot_assist_base_dir(aim_norm, kicker_pos, attack_sign, opp_goal_x, assisted_target_y, shot_assist);
 
             // 2. FIFA 22 / FC 25 Situational Shot Accuracy: body angle, sprint speed, overcharge & wide-byline angle penalty!
             let body_cos = pre_kick_heading.dot(blended_base_dir);

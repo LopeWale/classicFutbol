@@ -106,6 +106,11 @@ pub struct LevelProfile {
     /// Marker's distance (mm) from his man, and the extra permille pull toward the man.
     pub mark_dist_mm: i64,
     pub mark_pull_pm: i64,
+    /// The virtual user's Teammate Contain (FIFA 12 "secondary contain", FC 26 CPU "double
+    /// contain"): while its controlled player engages the carrier within this share (permille of
+    /// half the pitch length) of its own goal line, it holds the button and an AI teammate closes
+    /// the carrier down as the second man. 0: never.
+    pub teammate_contain_zone_pm: i64,
     // --- Execution ---
     /// CPU shot and pass error multipliers (permille of the attribute-based error), power-bar
     /// timing error (charge units) and first-touch tolerance change (mm/s) for the CPU side.
@@ -169,6 +174,7 @@ pub const LEVEL_PROFILES: [LevelProfile; 5] = [
         mark_margin: 11,
         mark_dist_mm: 1_725,
         mark_pull_pm: -150,
+        teammate_contain_zone_pm: 0,
         shot_sky_pm: 360,
         shot_err_pm: 1600,
         pass_err_pm: 2500,
@@ -215,6 +221,7 @@ pub const LEVEL_PROFILES: [LevelProfile; 5] = [
         mark_margin: 9,
         mark_dist_mm: 1_475,
         mark_pull_pm: -50,
+        teammate_contain_zone_pm: 0,
         shot_sky_pm: 330,
         shot_err_pm: 1300,
         pass_err_pm: 1700,
@@ -261,6 +268,7 @@ pub const LEVEL_PROFILES: [LevelProfile; 5] = [
         mark_margin: 8,
         mark_dist_mm: 1_350,
         mark_pull_pm: 0,
+        teammate_contain_zone_pm: 0,
         shot_sky_pm: 300,
         shot_err_pm: 1000,
         pass_err_pm: 1000,
@@ -307,6 +315,7 @@ pub const LEVEL_PROFILES: [LevelProfile; 5] = [
         mark_margin: 6,
         mark_dist_mm: 1_100,
         mark_pull_pm: 100,
+        teammate_contain_zone_pm: 667,
         shot_sky_pm: 250,
         shot_err_pm: 750,
         pass_err_pm: 750,
@@ -356,6 +365,7 @@ pub const LEVEL_PROFILES: [LevelProfile; 5] = [
         mark_margin: 5,
         mark_dist_mm: 975,
         mark_pull_pm: 150,
+        teammate_contain_zone_pm: 1_000,
         shot_sky_pm: 200,
         shot_err_pm: 580,
         pass_err_pm: 600,
@@ -367,6 +377,14 @@ pub const LEVEL_PROFILES: [LevelProfile; 5] = [
 
 /// Perception change per Vision point above / below 70 (permille of `see_options_pm`).
 pub const VISION_SEE_PM_PER_POINT: i64 = 12;
+
+/// The Teammate Contain zone on the 5v5 (Rush) pitch, permille of the 11v11 zone: two thirds as
+/// deep. The second man is one of four outfielders there, not one of ten (the counter-press asks 2
+/// behind the ball in 5v5 against 4 in 11v11, `CP_BEHIND_MIN`), so a good user calls him later; on
+/// the 63.7 m pitch the 11v11 zones (own third, own half) would start 21 m and 32 m out. Measured
+/// (Legendary against a World Class side that never calls contain, 12 matches): the own half as
+/// the 5v5 zone +0.58 goals a match, the own third +2.75 [sim-calibrated].
+pub const RUSH_CONTAIN_ZONE_PM: i64 = 667;
 
 /// The level profile for `d`.
 #[inline]
@@ -2382,6 +2400,82 @@ fn measure_free_space_ahead(
     free
 }
 
+/// The stick the CPU's virtual user holds to put a shot from `kicker_pos` at `target_y` on the goal
+/// line when it drives a human side, whose shots go through that side's Shot Assistance like a
+/// person's (`execute_kick`). Assisted reads a person's stick as a tilt across the goal frame
+/// (frame tilt x 0.82 + the stick's ray x 0.18), so the world-space ray at the corner that the CPU
+/// path aims (and that `execute_kick` takes as the CPU's exact aim) lands near the centre on the
+/// human path: from 12 m a ray at the far corner reads as a target about 1.1 m off centre instead
+/// of 2.85 m. A person with Assisted shooting tilts the stick toward the corner instead ("Shot
+/// direction will be assisted to always aim towards the goal", FIFA 17 in-game text; Semi: "You
+/// have to aim toward the target", FIFPlay), so the virtual user inverts the side's assistance for
+/// its corner: the tilt whose assisted, error-free shot crosses the goal line at `target_y`
+/// (Manual: the ray itself). The goal-line crossing rises with the stick's lateral tilt on each
+/// side of the neutral-stick snap, so each branch is solved by bisection on the tilt (permille);
+/// the result keeps the stick toward the goal.
+pub fn virtual_user_shot_stick(state: &MatchState, side: TeamSide, kicker_pos: Vec2, target_y: Fp, finesse: bool) -> Vec2 {
+    let attack_sign = side.attack_sign(state.second_half_swapped());
+    let opp_goal_x = Fp::from_milli(attack_sign * state.format.half_length().to_milli());
+    let goal_half_w = state.format.goal_half_width();
+    let opp_gk_y = state.players[side.opponent().index()][0].pos.y;
+    let assist = state.control_settings[side.index()].shot_assist;
+    let dx_goal = (opp_goal_x - kicker_pos.x).abs().max(Fp::from_milli(1_500));
+    let stick = |sy_pm: i64| -> Vec2 {
+        let sy = Fp::from_milli(sy_pm);
+        let sx = (Fp::ONE - sy.mul(sy)).max(Fp::ZERO).sqrt();
+        Vec2::new(sx.mul(Fp::from_int(attack_sign as i32)), sy)
+    };
+    // Error-free goal-line crossing (mm) of a shot with the stick tilted `sy_pm`.
+    let crossing = |sy_pm: i64| -> i64 {
+        let aim = stick(sy_pm);
+        let ty = crate::sim::shot_assist_target_y(
+            aim,
+            kicker_pos,
+            attack_sign,
+            opp_goal_x,
+            goal_half_w,
+            opp_gk_y,
+            finesse,
+            false,
+        );
+        if assist == crate::input::AssistLevel::Assisted {
+            return ty.to_milli();
+        }
+        let d = crate::sim::shot_assist_base_dir(aim, kicker_pos, attack_sign, opp_goal_x, ty, assist);
+        let toward = d.x.mul(Fp::from_int(attack_sign as i32));
+        if toward > Fp::from_milli(120) {
+            (kicker_pos.y + dx_goal.mul(d.y).div(toward)).to_milli()
+        } else if d.y >= Fp::ZERO {
+            i64::MAX / 4
+        } else {
+            -i64::MAX / 4
+        }
+    };
+    let goal = target_y.to_milli();
+    // The smallest tilt in `lo..=hi` whose crossing reaches the target (the crossing is
+    // non-decreasing in the tilt on each branch), and its lower neighbour.
+    let solve = |lo: i64, hi: i64| -> [i64; 2] {
+        let (mut a, mut b) = (lo, hi);
+        while a < b {
+            let m = a + (b - a) / 2;
+            if crossing(m) >= goal {
+                b = m;
+            } else {
+                a = m + 1;
+            }
+        }
+        [a, (a - 1).max(lo)]
+    };
+    let [p0, p1] = solve(161, 1_000);
+    let [n0, n1] = solve(-1_000, -161);
+    let [c0, c1] = solve(-160, 160);
+    let best = [p0, p1, n0, n1, c0, c1, 0]
+        .into_iter()
+        .min_by_key(|&s| ((crossing(s) - goal).abs(), s.abs()))
+        .unwrap_or(0);
+    stick(best)
+}
+
 /// Side-effect-free variant of [`generate_cpu_input`] for callers OUTSIDE `MatchSimulation::tick`
 /// (auto-pilot of a human side, HUD suggestions, tools). `generate_cpu_input` runs the team plan and
 /// the shape intent for the controlled player, which write into `MatchState::ai_memory` (hashed
@@ -2805,6 +2899,14 @@ pub fn generate_cpu_input(
                     } else {
                         BTN_SHOOT
                     };
+                    // On a human side (the auto-pilot, the "sim to end") the shot goes through the
+                    // side's Shot Assistance like a person's: tilt the stick for the corner as a
+                    // person with that assistance would, instead of pointing a ray at it.
+                    let aim = if cpu_side_profile(state, side).is_none() {
+                        virtual_user_shot_stick(state, side, me.pos, shot_target.y, (shot_btns & BTN_FINESSE) != 0)
+                    } else {
+                        aim
+                    };
                     return vec_and_buttons_to_input(aim, aim, shot_btns);
                 }
             }
@@ -3224,6 +3326,26 @@ pub fn generate_cpu_input(
         (intent.move_dir, b)
     };
     let my_dist = me.pos.dist(state.ball.pos.xy());
+    // Teammate Contain (defending intelligence): the virtual user closes the carrier down with a
+    // second man while its controlled player engages him in the danger zone, as a good user does
+    // ("Secondary contain should be used when you're reading the play with your selected defender
+    // and you want to close your opponent down with the second man ... more when the opponent is
+    // in my final third", FIFA 12 pro tips; the FC 26 CPU AI "will know better when and how to
+    // defend, press the player, stay back, or use double contain"). The level sets how far from
+    // goal it starts (`teammate_contain_zone_pm`); the sim picks the mate and never pulls a back
+    // liner off a runner he owns, and the mate's contain stamina limits how long it can be held.
+    let contain_zone_pm = if is_5v5 {
+        lp.teammate_contain_zone_pm * RUSH_CONTAIN_ZONE_PM / 1_000
+    } else {
+        lp.teammate_contain_zone_pm
+    };
+    if engage
+        && opp_owns_ball
+        && contain_zone_pm > 0
+        && (state.ball.pos.x - own_goal_x).abs() < half_len.mul(Fp::from_milli(contain_zone_pm))
+    {
+        buttons |= crate::input::BTN_TEAMMATE_CONTAIN;
+    }
 
     // Tackle timing: difficulty sets the base cadence/reach, the defender's `tackling` sets how
     // often he commits (confident tacklers pick the moment sooner) and how rash he is (a low
@@ -7791,6 +7913,7 @@ mod difficulty_tests {
         // Marking: tighter, longer-held.
         monotone("mark_dist_mm", k(|p| p.mark_dist_mm), false);
         monotone("mark_hold", k(|p| i64::from(p.mark_hold)), false);
+        monotone("teammate_contain_zone_pm", k(|p| p.teammate_contain_zone_pm), true);
         // Execution error falls with level.
         monotone("shot_err_pm", k(|p| p.shot_err_pm), false);
         monotone("shot_sky_pm", k(|p| p.shot_sky_pm), false);

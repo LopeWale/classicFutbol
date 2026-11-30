@@ -404,9 +404,13 @@ struct Metrics {
     poss_nn_sum: f64,
     poss_nn_n: u64,
     poss_nn_lt4: u64,
+    /// Side-ticks defending a carrier without Teammate Contain held, and the swarm counts on them.
     defending_ticks: u64,
     swarm_ticks: u64,
     three_engager_ticks: u64,
+    /// Side-ticks defending a carrier with Teammate Contain held, and those with >= 3 engagers.
+    contain_ticks: u64,
+    contain_three_engager_ticks: u64,
     /// Teammate pairs closer than 0.9 m (body contact proxy), summed over open-play ticks.
     mate_contact_pair_ticks: u64,
     goals: u32,
@@ -426,6 +430,9 @@ struct Summary {
     loose_pct: f64,
     swarm_pct: f64,
     three_engager_pct: f64,
+    /// Share of defending ticks with Teammate Contain held, and of those with >= 3 engagers.
+    contain_pct: f64,
+    contain_three_engager_pct: f64,
     mate_contacts_per_min: f64,
     goals_per_match: f64,
     shots_per_match: f64,
@@ -557,14 +564,25 @@ fn run_match(snap: &FixtureSnapshot, m: &mut Metrics, check_election: bool) {
                 }
                 Some((os, oi)) => {
                     let carrier = st.players[os.index()][oi].pos;
-                    m.defending_ticks += 1;
                     let near16 = outs.iter().filter(|&&i| f(st.players[s][i].pos.dist(carrier)) <= 1.6).count();
                     let near3 = outs.iter().filter(|&&i| f(st.players[s][i].pos.dist(carrier)) <= 3.0).count();
-                    if near16 >= 2 {
-                        m.swarm_ticks += 1;
-                    }
-                    if near3 >= 3 {
-                        m.three_engager_ticks += 1;
+                    // With Teammate Contain held (a user's button; from World Class the CPU's
+                    // virtual user presses it near its goal) the second engager is the rule, so
+                    // the swarm metrics count the ticks without it, and the ticks with it are
+                    // counted on their own (FIFA's "one second man": never a third).
+                    if st.teammate_contain_idx[s].is_some() {
+                        m.contain_ticks += 1;
+                        if near3 >= 3 {
+                            m.contain_three_engager_ticks += 1;
+                        }
+                    } else {
+                        m.defending_ticks += 1;
+                        if near16 >= 2 {
+                            m.swarm_ticks += 1;
+                        }
+                        if near3 >= 3 {
+                            m.three_engager_ticks += 1;
+                        }
                     }
                 }
                 None => {}
@@ -598,6 +616,8 @@ fn summarize(label: &str, m: &Metrics) -> Summary {
         loose_pct: 100.0 * m.loose_ticks as f64 / (m.open_ticks.max(1) as f64),
         swarm_pct: 100.0 * m.swarm_ticks as f64 / (m.defending_ticks.max(1) as f64),
         three_engager_pct: 100.0 * m.three_engager_ticks as f64 / (m.defending_ticks.max(1) as f64),
+        contain_pct: 100.0 * m.contain_ticks as f64 / ((m.defending_ticks + m.contain_ticks).max(1) as f64),
+        contain_three_engager_pct: 100.0 * m.contain_three_engager_ticks as f64 / (m.contain_ticks.max(1) as f64),
         mate_contacts_per_min: m.mate_contact_pair_ticks as f64 / open_min,
         goals_per_match: f64::from(m.goals) / matches,
         shots_per_match: f64::from(m.shots) / matches,
@@ -612,6 +632,10 @@ fn summarize(label: &str, m: &Metrics) -> Summary {
     println!(
         "nearest-teammate in possession: mean {:.2} m, < 4 m {:.1}% | swarming (>=2 within 1.6 m) {:.2}% | >=3 within 3 m {:.2}% | teammate pairs < 0.9 m / min {:.1}",
         s.poss_nn_mean_m, s.poss_nn_lt4_pct, s.swarm_pct, s.three_engager_pct, s.mate_contacts_per_min
+    );
+    println!(
+        "Teammate Contain held {:.2}% of defending ticks, >= 3 within 3 m on {:.2}% of those",
+        s.contain_pct, s.contain_three_engager_pct
     );
     println!(
         "goals / match {:.2} | shots / match {:.2} | passes / match {:.0} ({:.0}% completed)",
@@ -667,6 +691,12 @@ fn exclusivity_metrics_5v5_hard() {
     check(s.mate_contacts_per_min < 80.0, "teammate pairs < 0.9 m / min < 80", s.mate_contacts_per_min, &mut fails);
     check(s.swarm_pct < 1.0, "swarming < 1%", s.swarm_pct, &mut fails);
     check(s.three_engager_pct < 0.5, ">= 3 defenders within 3 m of the carrier < 0.5%", s.three_engager_pct, &mut fails);
+    // From World Class the CPU's virtual user calls Teammate Contain near its goal
+    // (`LevelProfile::teammate_contain_zone_pm`), so two engagers on those ticks are the rule and
+    // the swarm bounds above count the ticks without it (with it counted in, swarming measured
+    // 2.24% and three engagers 1.07%). With it held a third defender within 3 m stays rare: 6.6%
+    // of those ticks measured (the demoted presser or a lane closer passing by).
+    check(s.contain_three_engager_pct < 10.0, ">= 3 within 3 m while Teammate Contain is held < 10%", s.contain_three_engager_pct, &mut fails);
     check((8.5..13.5).contains(&s.poss_nn_mean_m), "nearest-teammate mean in possession 8.5-13.5 m", s.poss_nn_mean_m, &mut fails);
     // Nearest teammate under 4 m in possession: 17.1% at the pre-exclusivity base, 11.9% after
     // round 3, 14.9% after round 4 (5v5 attacking support brings the ala and pivo closer, and the

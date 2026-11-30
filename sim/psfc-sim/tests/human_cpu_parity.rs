@@ -286,3 +286,111 @@ fn virtual_user_frame_moves_the_controlled_player_like_the_cpu() {
         assert_eq!(a.vel, b.vel, "tick {t}: the controlled player's velocity differs");
     }
 }
+
+/// Where the shot `sim` has just launched crosses the HOME side's target goal line (mm), from the
+/// ball's launch direction (before swerve and dip), or `None` if no HOME shot has been launched.
+fn shot_crossing_mm(sim: &MatchSimulation) -> Option<i64> {
+    let st = sim.state();
+    if st.ball.owner.is_some() || st.ball.shot_launched_tick == 0 || st.ball.last_touch_team != Some(TeamSide::Home) {
+        return None;
+    }
+    let sign = TeamSide::Home.attack_sign(st.second_half_swapped());
+    let goal_x = Fp::from_milli(sign * st.format.half_length().to_milli());
+    let (p, v) = (st.ball.pos.xy(), st.ball.vel.xy());
+    let toward = v.x.mul(Fp::from_int(sign as i32));
+    (toward > Fp::ZERO).then(|| (p.y + (goal_x - p.x).abs().mul(v.y).div(toward)).to_milli())
+}
+
+/// The auto-pilot (the CPU's virtual user on a human side) shoots through the side's Shot
+/// Assistance like a person: it tilts the stick so that the assisted shot goes to the corner it
+/// picked, the corner the same decision on the CPU path shoots at. Its old frame pointed the CPU's
+/// world-space ray at the corner, which Shot Assistance reads as a person's tilt across the goal
+/// frame, and put the shot about a metre nearer the middle of the goal.
+#[test]
+fn auto_piloted_shot_goes_to_the_corner_the_cpu_shot_goes_to() {
+    let place = |st: &mut MatchState| {
+        let sign = TeamSide::Home.attack_sign(st.second_half_swapped());
+        let gx = st.format.half_length().to_milli() * sign;
+        let pos = [(gx - sign * 7_000, 1_500), (-6_000, 6_000), (-6_000, -6_000), (-14_000, 0)];
+        for (i, &(x, y)) in pos.iter().enumerate() {
+            st.players[HOME][i + 1].pos = Vec2::from_milli(x, y);
+            st.players[HOME][i + 1].facing_bam = Vec2::new(Fp::from_int(sign as i32), Fp::ZERO).to_bam();
+            st.players[HOME][i + 1].attributes.shooting = 99;
+        }
+        // Their keeper set off-centre on the shooter's side; every defender far from the play.
+        st.players[AWAY][0].pos = Vec2::from_milli(gx - sign * 600, 900);
+        for i in 1..st.players[AWAY].len() {
+            st.players[AWAY][i].pos = Vec2::from_milli(-gx * 6 / 10, -9_000 + i as i64 * 4_500);
+        }
+        st.ball.pos = Vec3::from_milli(gx - sign * 6_700, 1_500, 0);
+        st.ball.owner = Some((TeamSide::Home, 1));
+        st.controlled_idx = [1, 1];
+    };
+    let probe = sim_with(SideController::Cpu(PRO), SideController::Cpu(PRO), place);
+    let st = probe.state();
+    // The Professional corner away from the keeper (`LevelProfile::shot_aim_pm`).
+    let corner_mm = -(st.format.goal_half_width().to_milli() * psfc_sim::ai::level_profile(PRO).shot_aim_pm / 1_000);
+    let mut crossings = Vec::new();
+    for autopilot in [false, true] {
+        let home = if autopilot { SideController::Human } else { SideController::Cpu(PRO) };
+        let mut sim = sim_with(home, SideController::Cpu(PRO), place);
+        let mut got = None;
+        for _ in 0..90 {
+            step(&mut sim, autopilot);
+            if let Some(y) = shot_crossing_mm(&sim) {
+                got = Some(y);
+                break;
+            }
+        }
+        crossings.push(got.unwrap_or_else(|| panic!("autopilot={autopilot}: no shot within 1.5 s")));
+    }
+    for (path, y) in ["CPU path", "human path"].into_iter().zip(&crossings) {
+        assert!((y - corner_mm).abs() <= 450, "{path}: the shot crosses at {y} mm, the corner is {corner_mm} mm");
+    }
+}
+
+/// The virtual user presses Teammate Contain (the second man on the carrier) like a good user:
+/// only from World Class, only while its controlled player engages the carrier, and only inside
+/// the level's zone in front of its own goal (on this 5v5 pitch two thirds of the 11v11 zone:
+/// World Class 14 m, Legendary its own third). The same frame comes out on a CPU side and on an
+/// auto-piloted human side.
+#[test]
+fn virtual_user_calls_teammate_contain_in_its_danger_zone_from_world_class() {
+    use psfc_sim::ai::generate_cpu_input;
+    use psfc_sim::input::BTN_TEAMMATE_CONTAIN;
+    // `x_frac` places the away carrier that share of half the pitch length from the home goal line.
+    let place = |x_frac: i64| {
+        move |st: &mut MatchState| {
+            let sign = TeamSide::Home.attack_sign(st.second_half_swapped());
+            let half = st.format.half_length().to_milli();
+            let own_x = -sign * half;
+            let cx = own_x + sign * half * x_frac / 1_000;
+            // The home controlled player goal-side of the carrier, his teammates in their own half
+            // but far from the carrier, so no AI teammate is clearly faster to him.
+            st.players[HOME][1].pos = Vec2::from_milli(cx - sign * 2_000, 0);
+            for (i, y) in [(2, 12_000), (3, -12_000), (4, 0)] {
+                st.players[HOME][i].pos = Vec2::from_milli(own_x + sign * 3_000, y);
+            }
+            st.players[AWAY][2].pos = Vec2::from_milli(cx, 0);
+            for i in [1, 3, 4] {
+                st.players[AWAY][i].pos = Vec2::from_milli(-own_x * 9 / 10, -12_000 + i as i64 * 5_000);
+            }
+            st.ball.pos = Vec3::from_milli(cx + sign * 300, 0, 0);
+            st.ball.owner = Some((TeamSide::Away, 2));
+            st.ball.possession_grace_ticks = 0;
+            st.controlled_idx = [1, 2];
+        }
+    };
+    for d in CpuDifficulty::ALL {
+        let zone = psfc_sim::ai::level_profile(d).teammate_contain_zone_pm * psfc_sim::ai::RUSH_CONTAIN_ZONE_PM / 1_000;
+        assert_eq!(zone > 0, d.level() >= CpuDifficulty::WorldClass.level(), "{d:?}: zone {zone}");
+        for x_frac in [300, 550, 800, 1_400] {
+            let cpu = sim_with(SideController::Cpu(d), SideController::Cpu(d), place(x_frac));
+            let human = sim_with(SideController::Human, SideController::Cpu(d), place(x_frac));
+            let on_cpu = generate_cpu_input(cpu.state(), TeamSide::Home, d).buttons & BTN_TEAMMATE_CONTAIN != 0;
+            let on_human = suggest_cpu_input(human.state(), TeamSide::Home, d).buttons & BTN_TEAMMATE_CONTAIN != 0;
+            assert_eq!(on_cpu, x_frac < zone, "{d:?}, carrier at {x_frac} permille: CPU path");
+            assert_eq!(on_human, on_cpu, "{d:?}, carrier at {x_frac} permille: the auto-pilot presses what the CPU presses");
+        }
+    }
+}
