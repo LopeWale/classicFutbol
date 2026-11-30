@@ -82,12 +82,22 @@ fn set_output_bytes(bytes: Vec<u8>) -> usize {
     len
 }
 
+/// Controller code: `0` Human, `1..=5` CPU at Amateur, Semi-Pro, Professional, World Class,
+/// Legendary (the host menu's `DIFF_OPTIONS` codes); larger values clamp to Legendary.
 fn decode_controller(mode: u32) -> SideController {
     match mode {
         0 => SideController::Human,
-        1 => SideController::Cpu(CpuDifficulty::Amateur),
-        2 => SideController::Cpu(CpuDifficulty::Professional),
-        _ => SideController::Cpu(CpuDifficulty::WorldClass),
+        m => SideController::Cpu(CpuDifficulty::from_level(i64::from(m) - 1)),
+    }
+}
+
+/// The level an auto-piloted human side plays at in `sim_auto_step`: the match's CPU level (the
+/// level the person set, so a simulated rest of the match is played at it), or the human side's
+/// AI level when both sides are human.
+fn auto_step_level(snapshot: &FixtureSnapshot) -> CpuDifficulty {
+    match (snapshot.rules.home_controller, snapshot.rules.away_controller) {
+        (SideController::Cpu(d), _) | (_, SideController::Cpu(d)) => d,
+        _ => psfc_sim::ai::HUMAN_SIDE_AI_LEVEL,
     }
 }
 
@@ -266,6 +276,9 @@ pub extern "C" fn sim_tick(
 
 /// Fast-forward up to `steps` ticks using deterministic tactical auto-inputs for any Human side
 /// while logging those exact `InputFrame`s so host replay validation still matches 100% bit-for-bit!
+/// The host uses it to simulate the rest of a match the person leaves (pause menu "sim to end",
+/// official-session submit); the auto-piloted side plays at the match's CPU level
+/// ([`auto_step_level`]), not a fixed World Class.
 #[no_mangle]
 pub extern "C" fn sim_auto_step(steps: u32) -> u32 {
     SESSION.with(|cell| {
@@ -273,20 +286,17 @@ pub extern "C" fn sim_auto_step(steps: u32) -> u32 {
         let Some(sess) = guard.as_mut() else {
             return 0;
         };
+        let level = auto_step_level(&sess.snapshot);
         for _ in 0..steps {
             if sess.sim.is_finished() {
                 break;
             }
             let h_in = match sess.snapshot.rules.home_controller {
-                SideController::Human => {
-                    suggest_cpu_input(sess.sim.state(), TeamSide::Home, CpuDifficulty::WorldClass)
-                }
+                SideController::Human => suggest_cpu_input(sess.sim.state(), TeamSide::Home, level),
                 SideController::Cpu(_) => InputFrame::IDLE,
             };
             let a_in = match sess.snapshot.rules.away_controller {
-                SideController::Human => {
-                    suggest_cpu_input(sess.sim.state(), TeamSide::Away, CpuDifficulty::WorldClass)
-                }
+                SideController::Human => suggest_cpu_input(sess.sim.state(), TeamSide::Away, level),
                 SideController::Cpu(_) => InputFrame::IDLE,
             };
             let pair = [h_in, a_in];
@@ -738,6 +748,21 @@ pub extern "C" fn sim_export_summary_json() -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn controller_codes_follow_the_menu_and_auto_step_follows_the_cpu_level() {
+        assert_eq!(decode_controller(0), SideController::Human);
+        for (code, level) in (1..=5).zip(CpuDifficulty::ALL) {
+            assert_eq!(decode_controller(code), SideController::Cpu(level));
+        }
+        assert_eq!(decode_controller(9), SideController::Cpu(CpuDifficulty::Legendary));
+        let mut snap = FixtureSnapshot::sample_five_a_side(3);
+        snap.rules.home_controller = SideController::Human;
+        snap.rules.away_controller = SideController::Cpu(CpuDifficulty::SemiPro);
+        assert_eq!(auto_step_level(&snap), CpuDifficulty::SemiPro);
+        snap.rules.away_controller = SideController::Human;
+        assert_eq!(auto_step_level(&snap), psfc_sim::ai::HUMAN_SIDE_AI_LEVEL);
+    }
 
     /// Round 5 contract §3.2: the contact words are the last `2 * pps` words of the packed state,
     /// right after the elev words, one `ContactInfo::pack_word` per player in `st.players` order.
