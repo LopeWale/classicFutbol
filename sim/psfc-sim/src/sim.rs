@@ -98,6 +98,80 @@ pub fn defensive_reach_mm(base_mm: i64, attr: u8) -> i64 {
     base_mm * (820 + 2 * i64::from(attr.min(99))) / 1_000
 }
 
+/// Shot Assistance's goal-frame target: the lateral `y` on the goal line that a shot aimed
+/// `aim_norm` (unit) from `kicker_pos` is assisted toward (`execute_kick`). A person's stick is
+/// read as a tilt across the goal frame (frame tilt x 0.82 + the stick's ray x 0.18; a neutral stick
+/// snaps to the far corner away from the keeper); the CPU's aim is already an exact world-space ray
+/// at its corner. `ai::virtual_user_shot_stick` inverts this for the CPU's virtual user on a human
+/// side, so it tilts the stick the way a person with Assisted shooting would.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn shot_assist_target_y(
+    aim_norm: Vec2,
+    kicker_pos: Vec2,
+    attack_sign: i64,
+    opp_goal_x: Fp,
+    goal_half_w: Fp,
+    opp_gk_y: Fp,
+    finesse: bool,
+    kicker_is_cpu: bool,
+) -> Fp {
+    let aim_toward_goal = aim_norm.x.mul(Fp::from_int(attack_sign as i32));
+    let dx_goal = (opp_goal_x - kicker_pos.x).abs().max(Fp::from_milli(1_500));
+    if aim_toward_goal < Fp::from_milli(-450) {
+        let wide_sign = if aim_norm.y >= Fp::ZERO { Fp::ONE } else { Fp::NEG_ONE };
+        return wide_sign.mul(goal_half_w.mul(Fp::from_milli(1_380)));
+    }
+    let frame_reach = if finesse { Fp::from_milli(875) } else { Fp::from_milli(840) };
+    let eff_ax = aim_toward_goal.max(Fp::from_milli(420));
+    let ray_y = (kicker_pos.y + dx_goal.mul(aim_norm.y).div(eff_ax))
+        .clamp(-goal_half_w.mul(Fp::from_milli(890)), goal_half_w.mul(Fp::from_milli(890)));
+    if kicker_is_cpu {
+        // CPU `aim_norm` is already an exact world-space ray toward the open corner!
+        ray_y
+    } else if aim_norm.y.abs() < Fp::from_milli(160) && aim_toward_goal > Fp::from_milli(250) {
+        // Neutral stick: snap to the far corner away from the GK. If the GK is centred, pick the
+        // far post across the shooter's body (opposite the shooter's lateral offset).
+        let ref_y = if opp_gk_y.abs() > Fp::from_milli(320) {
+            opp_gk_y
+        } else if kicker_pos.y.abs() > Fp::from_milli(600) {
+            kicker_pos.y
+        } else {
+            opp_gk_y - kicker_pos.y
+        };
+        let away_sign = if ref_y >= Fp::ZERO { Fp::NEG_ONE } else { Fp::ONE };
+        away_sign.mul(goal_half_w.mul(Fp::from_milli(660)))
+    } else {
+        let frame_y = aim_norm.y.clamp(Fp::NEG_ONE, Fp::ONE).mul(goal_half_w.mul(frame_reach));
+        (frame_y.mul(Fp::from_milli(820)) + ray_y.mul(Fp::from_milli(180)))
+            .clamp(-goal_half_w.mul(Fp::from_milli(885)), goal_half_w.mul(Fp::from_milli(885)))
+    }
+}
+
+/// Shot Assistance's error-free shot direction for `assist` (`execute_kick`): Manual the aim
+/// itself, Semi the aim blended 55 / 45 with the assisted direction, Assisted the direction to the
+/// goal-frame target `assisted_target_y`.
+pub(crate) fn shot_assist_base_dir(
+    aim_norm: Vec2,
+    kicker_pos: Vec2,
+    attack_sign: i64,
+    opp_goal_x: Fp,
+    assisted_target_y: Fp,
+    assist: AssistLevel,
+) -> Vec2 {
+    let assisted_dir = (Vec2::new(opp_goal_x, assisted_target_y) - kicker_pos).normalize_or_zero();
+    match assist {
+        AssistLevel::Manual => aim_norm,
+        AssistLevel::Semi => {
+            if aim_norm.x.mul(Fp::from_int(attack_sign as i32)) > Fp::from_milli(150) {
+                (aim_norm.scale(Fp::from_milli(550)) + assisted_dir.scale(Fp::from_milli(450))).normalize_or_zero()
+            } else {
+                aim_norm
+            }
+        }
+        AssistLevel::Assisted => assisted_dir,
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct SimError(pub String);
 
@@ -120,9 +194,21 @@ struct FoulCall {
 #[derive(Clone, Debug)]
 pub struct MatchSimulation {
     state: MatchState,
+    /// Per side, whether this tick's input frame is the CPU's virtual user (`InputFrame::
+    /// is_virtual_user_frame`). Derived from the tick's inputs before anything reads it, so it is
+    /// not match state and is neither hashed nor saved.
+    virtual_user_frame: [bool; 2],
 }
 
 impl MatchSimulation {
+    /// The execution-error profile of `side`'s kicks and touches this tick (`ai::execution_profile`):
+    /// the CPU side's level, the human side's AI level for the CPU's virtual user on a human side,
+    /// none for a person.
+    #[inline]
+    fn execution_profile(&self, side: TeamSide) -> Option<&'static crate::ai::LevelProfile> {
+        crate::ai::execution_profile(&self.state, side, self.virtual_user_frame[side.index()])
+    }
+
     pub fn new(snapshot: &FixtureSnapshot) -> Result<Self, SimError> {
         snapshot.validate().map_err(SimError)?;
 
@@ -258,6 +344,7 @@ impl MatchSimulation {
                 pending_events: Vec::new(),
                 recorded_events: Vec::new(),
             },
+            virtual_user_frame: [false; 2],
         };
         sim.arrange_kickoff(TeamSide::Home);
         sim.emit_event(
@@ -398,6 +485,7 @@ impl MatchSimulation {
             SideController::Cpu(diff) => generate_cpu_input(&self.state, TeamSide::Away, diff),
         };
         let inputs = [home_in, away_in];
+        self.virtual_user_frame = [inputs[0].is_virtual_user_frame(), inputs[1].is_virtual_user_frame()];
 
         for c in &mut self.state.switch_cooldown {
             *c = c.saturating_sub(1);
@@ -3504,7 +3592,12 @@ impl MatchSimulation {
                 let mut push_pull_victim: Option<(usize, bool)> = None;
                 let mut new_cpu_charge: Option<u8> = None;
                 let k_pos_snap = self.state.players[s_idx][idx].pos;
-                let init_cpu_pass_dist = if side_is_cpu && has_ball {
+                // The virtual user's planned power for the press it is making (read back by
+                // `ai::generate_cpu_input` to release the button): stored for either side, so the
+                // CPU's virtual user keeps it whether it drives a CPU side or auto-pilots a human
+                // one (`ai::suggest_cpu_input` cannot keep memory of its own). A person's own release
+                // decides his power; the stored plan is never read for him.
+                let init_cpu_pass_dist = if has_ball {
                     let probe_aim = resolve_kick_aim(
                         side_input,
                         true,
@@ -3792,7 +3885,17 @@ impl MatchSimulation {
                                 && matches!(p.action, PlayerActionState::Normal)
                             {
                                 let pressed_kick = side_input.buttons & CHARGE_MASK;
-                                let kick_rising = pressed_kick != 0 && (prev_btns & CHARGE_MASK) == 0;
+                                // A keeper on the ball and free to act (Normal: no charge running,
+                                // not in a dive, get-up or kick cooldown) takes a held charge
+                                // button as a press. It went down while he could not act (he
+                                // gathered the ball at his feet in a dive, or it reached him
+                                // with the button already held), the keeper's counterpart of the
+                                // outfield pre-contact buffer (the FIFA "preload", a press before
+                                // the player can play the ball is honoured when he can). An edge
+                                // alone left a user or the CPU's virtual user who held pass
+                                // through a dive with a keeper who never distributed.
+                                let kick_rising = pressed_kick != 0
+                                    && ((prev_btns & CHARGE_MASK) == 0 || (is_gk && has_ball));
                                 if has_ball {
                                     let skill_rising =
                                         side_input.pressed(BTN_SKILL) && (prev_btns & BTN_SKILL) == 0;
@@ -3825,7 +3928,7 @@ impl MatchSimulation {
                                             side_dual_map,
                                             Vec2::from_bam(p.facing_bam, Fp::ONE),
                                         );
-                                        if side_is_cpu {
+                                        {
                                             let tgt_c = if (single_btn & BTN_SHOOT) != 0 {
                                                 let dx_g = (Fp::from_milli(
                                                     side_attack_sign * pitch_half_len.to_milli(),
@@ -4380,12 +4483,14 @@ impl MatchSimulation {
                         PlayerActionState::Stumbled { .. } => p.vel.scale(Fp::from_milli(820)),
                         _ => move_dir.scale(top_speed),
                     };
-                    // INTENT layer (not physics): where the desired velocity comes from. The user's
+                    // INTENT layer (not physics): where the desired velocity comes from. A person's
                     // stick is the controlled player's intent (bounded avoidance assist, no AI
                     // filter, input latency unchanged); every other body's intent is the AI's
-                    // (full avoidance selection and the AI command filter). Everything below the
-                    // intent (locomotion, fatigue, contact, reach) is one body for all 22.
-                    let stick_driven = is_controlled && !side_is_cpu;
+                    // (full avoidance selection and the AI command filter), and so is the CPU's
+                    // virtual user's, whether it drives a CPU side or a human side (a frame tagged
+                    // `RESERVED_VIRTUAL_USER_FLAG`: the auto-pilot, "sim to end"). Everything below
+                    // the intent (locomotion, fatigue, contact, reach) is one body for all 22.
+                    let stick_driven = is_controlled && !side_is_cpu && !side_input.is_virtual_user_frame();
                     let dbg_desired = desired_vel;
                     // Predictive local avoidance on the DESIRED velocity, before any motion limit:
                     // AI outfielders get the full sampled reciprocal selection, human-controlled
@@ -4851,65 +4956,22 @@ impl MatchSimulation {
             // FIFA 10-12 had no low-driven shot: a tap is a placed finish. Low Driven is only the explicit
             // FC-style double-tap latch (`BufferedAction::low_driven`).
             let is_low_driven = !is_chip_shot && low_driven;
-            let aim_toward_goal = aim_norm.x.mul(Fp::from_int(attack_sign as i32));
             let dx_goal = (opp_goal_x - kicker_pos.x).abs().max(Fp::from_milli(1_500));
             let opp_gk_y = self.state.players[side.opponent().index()][0].pos.y;
 
             // 1. Compute both RawVector (`aim_norm`) and Goal-Frame TargetVector (`assisted_target_y`)
-            let assisted_target_y = if aim_toward_goal < Fp::from_milli(-450) {
-                let wide_sign = if aim_norm.y >= Fp::ZERO { Fp::ONE } else { Fp::NEG_ONE };
-                wide_sign.mul(goal_half_w.mul(Fp::from_milli(1_380)))
-            } else {
-                let frame_reach = if finesse {
-                    Fp::from_milli(875)
-                } else {
-                    Fp::from_milli(840)
-                };
-                let eff_ax = aim_toward_goal.max(Fp::from_milli(420));
-                let ray_y = (kicker_pos.y + dx_goal.mul(aim_norm.y).div(eff_ax)).clamp(
-                    -goal_half_w.mul(Fp::from_milli(890)),
-                    goal_half_w.mul(Fp::from_milli(890)),
-                );
-                if kicker_is_cpu {
-                    // CPU `aim_norm` is already an exact world-space ray toward the open corner!
-                    ray_y
-                } else if aim_norm.y.abs() < Fp::from_milli(160) && aim_toward_goal > Fp::from_milli(250) {
-                    // Neutral stick: snap to the far corner away from the GK. If the GK is centred, pick the
-                    // far post across the shooter's body (opposite the shooter's lateral offset).
-                    let ref_y = if opp_gk_y.abs() > Fp::from_milli(320) {
-                        opp_gk_y
-                    } else if kicker_pos.y.abs() > Fp::from_milli(600) {
-                        kicker_pos.y
-                    } else {
-                        opp_gk_y - kicker_pos.y
-                    };
-                    let away_sign = if ref_y >= Fp::ZERO { Fp::NEG_ONE } else { Fp::ONE };
-                    away_sign.mul(goal_half_w.mul(Fp::from_milli(660)))
-                } else {
-                    let frame_y = aim_norm
-                        .y
-                        .clamp(Fp::NEG_ONE, Fp::ONE)
-                        .mul(goal_half_w.mul(frame_reach));
-                    (frame_y.mul(Fp::from_milli(820)) + ray_y.mul(Fp::from_milli(180))).clamp(
-                        -goal_half_w.mul(Fp::from_milli(885)),
-                        goal_half_w.mul(Fp::from_milli(885)),
-                    )
-                }
-            };
-
-            let assisted_dir = (Vec2::new(opp_goal_x, assisted_target_y) - kicker_pos).normalize_or_zero();
-            let blended_base_dir = match shot_assist {
-                AssistLevel::Manual => aim_norm,
-                AssistLevel::Semi => {
-                    if aim_toward_goal > Fp::from_milli(150) {
-                        (aim_norm.scale(Fp::from_milli(550)) + assisted_dir.scale(Fp::from_milli(450)))
-                            .normalize_or_zero()
-                    } else {
-                        aim_norm
-                    }
-                }
-                AssistLevel::Assisted => assisted_dir,
-            };
+            let assisted_target_y = shot_assist_target_y(
+                aim_norm,
+                kicker_pos,
+                attack_sign,
+                opp_goal_x,
+                goal_half_w,
+                opp_gk_y,
+                finesse,
+                kicker_is_cpu,
+            );
+            let blended_base_dir =
+                shot_assist_base_dir(aim_norm, kicker_pos, attack_sign, opp_goal_x, assisted_target_y, shot_assist);
 
             // 2. FIFA 22 / FC 25 Situational Shot Accuracy: body angle, sprint speed, overcharge & wide-byline angle penalty!
             let body_cos = pre_kick_heading.dot(blended_base_dir);
@@ -4953,9 +5015,8 @@ impl MatchSimulation {
             let err_mult = Fp::ONE + turn_penalty + sprint_penalty + wide_angle_penalty + overcharge_err;
             // CPU difficulty scales the CPU's own finishing error (1000 for a human kick).
             let max_err_mm = (Fp::from_milli(base_err_mm).mul(err_mult).to_milli()
-                * crate::ai::cpu_shot_error_pm(
-                    &self.state,
-                    side,
+                * crate::ai::shot_error_pm(
+                    self.execution_profile(side),
                     kicker_pos.dist(Vec2::new(opp_goal_x, Fp::ZERO)).to_milli(),
                 )
                 / 1_000)
@@ -5098,7 +5159,7 @@ impl MatchSimulation {
 
             // CPU difficulty: the CPU's share of mis-hit shots climbs about 2.6 m over the normal
             // flight by the goal line (a pad user's over-the-bar misses come from his power bar).
-            let sky_pm = crate::ai::cpu_shot_sky_pm(&self.state, side) * err_mult.to_milli() / 1_000;
+            let sky_pm = crate::ai::shot_sky_pm(self.execution_profile(side)) * err_mult.to_milli() / 1_000;
             let vz = if sky_pm > 0
                 && !is_chip_shot
                 && !is_aerial_finish
@@ -5443,7 +5504,7 @@ impl MatchSimulation {
         };
         // CPU difficulty scales the CPU's own pass error (1000 for a human kick).
         let eff_pass_err = Fp::from_milli(base_pass_err).mul(blind_turn_mult).to_milli()
-            * crate::ai::cpu_pass_error_pm(&self.state, side)
+            * crate::ai::pass_error_pm(self.execution_profile(side))
             / 1_000;
         let lateral_err = self.state.rng.range_milli(-eff_pass_err, eff_pass_err);
         let dir = (delta + Vec2::new(-delta.y, delta.x).normalize_or_zero().scale(lateral_err))
@@ -5455,7 +5516,7 @@ impl MatchSimulation {
             pref_dist
         };
         // CPU difficulty: the CPU's pass pace error (a human's comes from his own power bar).
-        let pace_pm = crate::ai::cpu_pass_pace_error_pm(&self.state, side);
+        let pace_pm = crate::ai::pass_pace_error_pm(self.execution_profile(side));
         let solver_dist = if pace_pm > 0 {
             let e = i64::from(self.state.rng.range_i32(-(pace_pm as i32), pace_pm as i32));
             solver_dist.mul(Fp::from_milli(1_000 + e))
@@ -7985,7 +8046,7 @@ impl MatchSimulation {
             Fp::ZERO
         };
         // CPU difficulty: a low-level CPU side's receivers take heavier first touches.
-        let soft_trap_limit = Fp::from_milli(11_200 + drib_attr * 52 + crate::ai::cpu_touch_adjust_mm_s(&self.state, side))
+        let soft_trap_limit = Fp::from_milli(11_200 + drib_attr * 52 + crate::ai::touch_adjust_mm_s(self.execution_profile(side)))
             + face_align.mul(Fp::from_milli(2_200))
             + team_pass_bonus
             - sprint_trap_pen;

@@ -44,13 +44,14 @@ pub const SIGNATURE: [&str; 24] = [
 ];
 
 /// Parity metrics (human-path side / CPU side). `contact.*` are the per-side contact measures.
-pub const PARITY_METRICS: [&str; 10] = [
+pub const PARITY_METRICS: [&str; 11] = [
     "match.shots",
     "match.shots_on_target",
     "match.goals",
     "shot.xg",
     "match.possession_pct",
     "def.tackles_won_per_10min",
+    "ref.fouls_per_10min",
     "def.interceptions_per_10min",
     "contact.initiated_per_10min",
     "contact.carrier_episodes_per_10min",

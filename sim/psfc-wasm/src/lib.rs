@@ -771,8 +771,11 @@ mod tests {
         // 5v5, both sides human-controlled and auto-piloted by `sim_auto_step`.
         assert_eq!(sim_init_preset(0, 7, 0, 2 * 60 * 60, 0, 0), 1);
         let mut seen = 0;
-        for _ in 0..40 {
-            sim_auto_step(60);
+        // Every tick of 40 s: the auto-pilot's controlled players move through the virtual
+        // user's intent layer (full avoidance) since the parity round, so a contact is rarer at
+        // any one sampled instant than it was with a sample per second.
+        for _ in 0..40 * 60 {
+            sim_auto_step(1);
             let len = sim_pack_render_state();
             let (pps, words, expect) = SESSION.with(|cell| {
                 let guard = cell.borrow();

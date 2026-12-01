@@ -314,7 +314,10 @@ fn human_and_cpu_bodies_get_identical_physics_in_the_identical_situation() {
         // The CPU generates its frame inside `tick` after advancing the tick counter.
         let mut probe: MatchState = serde_json::from_slice(&cpu.save_state().unwrap()).unwrap();
         probe.tick += 1;
-        let frame = psfc_sim::ai::suggest_cpu_input(&probe, TeamSide::Home, CpuDifficulty::Professional);
+        let mut frame = psfc_sim::ai::suggest_cpu_input(&probe, TeamSide::Home, CpuDifficulty::Professional);
+        // A person's pad: the same stick and buttons without the virtual-user tag, so the human
+        // side keeps the pad's intent layer (the stick is never filtered).
+        frame.reserved &= !psfc_sim::input::RESERVED_VIRTUAL_USER_FLAG;
         cpu.tick(&[InputFrame::IDLE, InputFrame::IDLE]);
         human.tick(&[frame, InputFrame::IDLE]);
         let (a, b) = (cpu.state(), human.state());
