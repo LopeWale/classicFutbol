@@ -209,6 +209,38 @@ impl MatchSimulation {
         crate::ai::execution_profile(&self.state, side, self.virtual_user_frame[side.index()])
     }
 
+    /// The virtual user's shooting patience (`MatchState::shot_patience`), written here inside the
+    /// tick from the patience bits of its frame (`input::RESERVED_PATIENCE_MASK`), whether it drives
+    /// a CPU side (`ai::generate_cpu_input`, called in this tick) or auto-pilots a human side (a
+    /// frame tagged `RESERVED_VIRTUAL_USER_FLAG`, built by `ai::suggest_cpu_input` outside it).
+    /// The virtual user keeps no memory of its own, so the same rule holds on both code paths.
+    /// A person's frame carries no patience and is ignored. A side that has lost the ball, or whose
+    /// opponent restarts play, is no longer patient.
+    fn update_shot_patience(&mut self, inputs: &[InputFrame; 2]) {
+        use crate::input::{RESERVED_PATIENCE_ARM, RESERVED_PATIENCE_BEAT, RESERVED_PATIENCE_END};
+        for side in [TeamSide::Home, TeamSide::Away] {
+            let s = side.index();
+            let is_cpu = match side {
+                TeamSide::Home => self.state.rules.home_controller.is_cpu(),
+                TeamSide::Away => self.state.rules.away_controller.is_cpu(),
+            };
+            let op = if is_cpu || inputs[s].is_virtual_user_frame() { inputs[s].patience_op() } else { 0 };
+            let cur = self.state.shot_patience[s];
+            let next = match op {
+                RESERVED_PATIENCE_ARM => 1,
+                RESERVED_PATIENCE_BEAT if cur > 0 => cur.saturating_add(1),
+                RESERVED_PATIENCE_END => 0,
+                _ => cur,
+            };
+            let lost_ball = self.state.ball.owner.is_some_and(|(o, _)| o != side)
+                || matches!(
+                    self.state.phase,
+                    MatchPhase::KickOff { team, .. } | MatchPhase::SetPiece { team, .. } if team != side
+                );
+            self.state.shot_patience[s] = if lost_ball { 0 } else { next };
+        }
+    }
+
     pub fn new(snapshot: &FixtureSnapshot) -> Result<Self, SimError> {
         snapshot.validate().map_err(SimError)?;
 
@@ -304,6 +336,7 @@ impl MatchSimulation {
                 push_pull_slow_ticks: [0, 0],
                 input_buffer: [None, None],
                 cpu_target_charge: [0, 0],
+                shot_patience: [0, 0],
                 restart_touch_state: None,
                 pending_advantage: None,
                 subs_used: [0, 0],
@@ -486,6 +519,7 @@ impl MatchSimulation {
         };
         let inputs = [home_in, away_in];
         self.virtual_user_frame = [inputs[0].is_virtual_user_frame(), inputs[1].is_virtual_user_frame()];
+        self.update_shot_patience(&inputs);
 
         for c in &mut self.state.switch_cooldown {
             *c = c.saturating_sub(1);

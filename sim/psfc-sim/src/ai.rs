@@ -384,6 +384,19 @@ pub const VISION_SEE_PM_PER_POINT: i64 = 12;
 /// in every format (was 22 m in 5v5).
 pub const CPU_MAX_SHOT_DIST_MM: i64 = 30_000;
 
+/// Shooting patience (FIFA's Chance Creation: Shooting "Little": "The team will be patient, and
+/// only shoot if the opportunity is extremely good, opting to keep possession"): after the virtual
+/// user passes up a chance, its team takes only a sure chance (`shot_sure_quality_pm`) for this many
+/// of its decision beats, or until the ball has gone back out of shooting range
+/// ([`ball_out_of_shooting_range`]). A decision per chance, not a dice roll per AI frame: the window
+/// is counted in the virtual user's own decision beats, so it lasts as long as the level's
+/// decision interval makes it.
+pub const SHOT_PATIENCE_BEATS: u32 = 12;
+
+/// Where the ball counts as back out of shooting range for the patience window: the goal-mouth
+/// chance from the ball below this share (permille) of the level's gate.
+pub const SHOT_PATIENCE_RANGE_PM: i64 = 1_000;
+
 /// The level profile for `d`.
 #[inline]
 pub const fn level_profile(d: CpuDifficulty) -> &'static LevelProfile {
@@ -2296,20 +2309,7 @@ pub fn shot_quality_pm(state: &MatchState, side: TeamSide, shooter_idx: usize, f
     let hw = state.format.goal_half_width();
     let post_a = Vec2::new(gx, hw);
     let post_b = Vec2::new(gx, -hw);
-    let a = post_a - from;
-    let b = post_b - from;
-    let cross = (a.x.mul(b.y) - a.y.mul(b.x)).abs();
-    let denom = a.len().mul(b.len()) + a.dot(b);
-    // tan(theta / 2); theta >= 90 degrees (within ~3.7 m of the goal centre) caps the quality.
-    let q_base = if denom <= Fp::from_milli(1) || cross >= denom {
-        650
-    } else {
-        let t = cross.div(denom);
-        // atan(t) ~= t / (1 + 0.28 t^2) for t <= 1.
-        let theta = t.div(Fp::ONE + t.mul(t).mul(Fp::from_milli(280))).mul(Fp::from_int(2));
-        theta.mul(theta).mul(Fp::from_milli(450)).to_milli().clamp(0, 650)
-    };
-    let mut q = q_base;
+    let mut q = goal_mouth_quality_pm(state, side, from);
     let opp = &state.players[side.opponent().index()];
     let mut nearest = Fp::from_int(99);
     let mut blockers = 0_i64;
@@ -2361,6 +2361,40 @@ pub fn shot_quality_pm(state: &MatchState, side: TeamSide, shooter_idx: usize, f
         q = q * 850 / 1_000;
     }
     q.clamp(0, 650)
+}
+
+/// The goal-mouth part of [`shot_quality_pm`]: `450 x theta^2` permille, theta the angle the goal
+/// mouth subtends from `from` (`0..=650`), with no defender, pressure or body factor. It depends on
+/// the goal frame alone, the same in every format.
+pub fn goal_mouth_quality_pm(state: &MatchState, side: TeamSide, from: Vec2) -> i64 {
+    let attack_sign = side.attack_sign(state.second_half_swapped());
+    let gx = Fp::from_milli(attack_sign * state.format.half_length().to_milli());
+    let hw = state.format.goal_half_width();
+    let a = Vec2::new(gx, hw) - from;
+    let b = Vec2::new(gx, -hw) - from;
+    let cross = (a.x.mul(b.y) - a.y.mul(b.x)).abs();
+    let denom = a.len().mul(b.len()) + a.dot(b);
+    // tan(theta / 2); theta >= 90 degrees (within ~3.7 m of the goal centre) caps the quality.
+    if denom <= Fp::from_milli(1) || cross >= denom {
+        650
+    } else {
+        let t = cross.div(denom);
+        // atan(t) ~= t / (1 + 0.28 t^2) for t <= 1.
+        let theta = t.div(Fp::ONE + t.mul(t).mul(Fp::from_milli(280))).mul(Fp::from_int(2));
+        theta.mul(theta).mul(Fp::from_milli(450)).to_milli().clamp(0, 650)
+    }
+}
+
+/// Whether the ball has gone back out of `side`'s shooting range at `lp`: beyond the CPU's longest
+/// shot, or where even an open, unpressured shot would not reach the level's gate
+/// (`goal_mouth_quality_pm` below `shot_min_quality_pm`). Goal-relative, so the same in every
+/// format; the shorter Rush pitch simply puts more of it within range.
+pub fn ball_out_of_shooting_range(state: &MatchState, side: TeamSide, lp: &LevelProfile) -> bool {
+    let attack_sign = side.attack_sign(state.second_half_swapped());
+    let goal = Vec2::new(Fp::from_milli(attack_sign * state.format.half_length().to_milli()), Fp::ZERO);
+    let ball = state.ball.pos.xy();
+    ball.dist(goal) > Fp::from_milli(CPU_MAX_SHOT_DIST_MM)
+        || goal_mouth_quality_pm(state, side, ball) * 1_000 < lp.shot_min_quality_pm * SHOT_PATIENCE_RANGE_PM
 }
 
 /// A teammate clearly better placed to score than the carrier's own chance `own_q`, reachable by a
@@ -2570,6 +2604,32 @@ pub fn generate_cpu_input(
     side: TeamSide,
     difficulty: CpuDifficulty,
 ) -> InputFrame {
+    let mut patience_op = 0_u16;
+    let mut frame = virtual_user_frame(state, side, difficulty, &mut patience_op);
+    // What the shooting patience did this frame travels with the frame; the sim writes the state
+    // (`MatchState::shot_patience`) inside the tick.
+    frame.reserved |= patience_op & crate::input::RESERVED_PATIENCE_MASK;
+    frame
+}
+
+/// Whether `side`'s virtual user is in its shooting-patience window: it passed up a chance and
+/// fewer than [`SHOT_PATIENCE_BEATS`] of its decision beats have gone by since
+/// (`MatchState::shot_patience`; the window also ends when the ball goes back out of range).
+#[inline]
+pub fn shot_patient(state: &MatchState, side: TeamSide) -> bool {
+    let k = u32::from(state.shot_patience[side.index()]);
+    k > 0 && k <= SHOT_PATIENCE_BEATS
+}
+
+/// The body of [`generate_cpu_input`]. `patience_op` receives what the shooting patience did this
+/// frame (`input::RESERVED_PATIENCE_*`, `0` for nothing).
+fn virtual_user_frame(
+    state: &MatchState,
+    side: TeamSide,
+    difficulty: CpuDifficulty,
+    patience_op: &mut u16,
+) -> InputFrame {
+    use crate::input::{RESERVED_PATIENCE_ARM, RESERVED_PATIENCE_BEAT, RESERVED_PATIENCE_END};
     let side_idx = side.index();
     let ctrl_idx = state.controlled_idx[side_idx];
     let me = &state.players[side_idx][ctrl_idx];
@@ -2749,6 +2809,12 @@ pub fn generate_cpu_input(
         _ => return InputFrame::IDLE,
     }
 
+    let lp = level_profile(difficulty);
+    // Shooting patience ends once its window is spent or the ball has gone back out of range.
+    if state.shot_patience[side_idx] > 0 && (!shot_patient(state, side) || ball_out_of_shooting_range(state, side, lp)) {
+        *patience_op = RESERVED_PATIENCE_END;
+    }
+
     if state.ball.owner == Some((side, 0)) && state.ball.gk_hold_ticks < 88 {
         let gk = &state.players[side_idx][0];
         if let PlayerActionState::Charging {
@@ -2773,7 +2839,6 @@ pub fn generate_cpu_input(
         return vec_and_buttons_to_input(gk_aim, gk_aim, gk_btn);
     }
 
-    let lp = level_profile(difficulty);
     // Reaction speed: the level's decision interval, scaled by the carrier's Reactions (FIFA 12:
     // Reactions "how responsive a player feels"): 0.85x at 99, 1.15x at 40.
     let decision_cadence: u32 = ((lp.decision_cadence as i64
@@ -2919,6 +2984,14 @@ pub fn generate_cpu_input(
         // ("random nice tries ... shots from anywhere" on Professional). Shooters of 80+ take the
         // longer chances more readily (FIFA's Long Shot Taker trait).
         let mut declined_shot = false;
+        // Shooting patience (FIFA's Chance Creation: Shooting "Little"): having passed up a chance,
+        // the team keeps the ball and takes only a sure chance until the ball has gone back out of
+        // range or `SHOT_PATIENCE_BEATS` of the virtual user's decision beats have gone by. Every
+        // decision beat in the window counts, whatever the carrier does with it.
+        let patient = shot_patient(state, side) && *patience_op != RESERVED_PATIENCE_END;
+        if on_decision_beat && patient {
+            *patience_op = RESERVED_PATIENCE_BEAT;
+        }
         if on_decision_beat && dist_to_goal <= max_shot_dist && good_shot_angle {
             if let Some(shot_target) = chosen_shot_target {
                 let q = shot_quality_pm(state, side, ctrl_idx, me.pos);
@@ -2931,9 +3004,12 @@ pub fn generate_cpu_input(
                 // Patience: a chance between the gate and a sure chance is taken only with a
                 // probability rising with its quality; a declined chance is recycled by a pass
                 // (the ball goes back out), never dribbled closer (FIFA's CPU "spam of passes").
+                // Once a chance has been passed up, only a sure chance is taken in the window.
                 let q_sure = lp.shot_sure_quality_pm.max(min_q + 1);
                 let will = if q >= q_sure {
                     1_000
+                } else if patient {
+                    0
                 } else {
                     (lp.shot_take_at_gate_pm + (q - min_q) * (1_000 - lp.shot_take_at_gate_pm) / (q_sure - min_q))
                         .clamp(0, 1_000)
@@ -2941,6 +3017,9 @@ pub fn generate_cpu_input(
                 let will_roll = (hash_noise(state.tick, side_idx as u32 + 7, ctrl_idx as u32, 500) + 500).clamp(0, 999);
                 if q >= min_q && will_roll >= will {
                     declined_shot = true;
+                    if !patient {
+                        *patience_op = RESERVED_PATIENCE_ARM;
+                    }
                 }
                 let q = if declined_shot { -1 } else { q };
                 let better_mate = if lp.shot_reads_alternatives && q >= min_q {
@@ -2976,6 +3055,10 @@ pub fn generate_cpu_input(
                     } else {
                         aim
                     };
+                    // The chance is taken: patience is over.
+                    if state.shot_patience[side_idx] > 0 {
+                        *patience_op = RESERVED_PATIENCE_END;
+                    }
                     return vec_and_buttons_to_input(aim, aim, shot_btns);
                 }
             }
