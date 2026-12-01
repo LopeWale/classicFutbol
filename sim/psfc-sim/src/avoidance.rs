@@ -223,6 +223,17 @@ pub fn build_frame(state: &MatchState) -> Frame {
     Frame { agents, stride }
 }
 
+/// Distance from agent `id` to the nearest active opponent in `frame` (a very large value if none).
+pub fn nearest_opponent_dist(frame: &Frame, id: usize) -> Fp {
+    let me = frame.agents[id];
+    frame
+        .agents
+        .iter()
+        .filter(|o| o.active && o.team != me.team)
+        .map(|o| o.pos.dist(me.pos))
+        .fold(Fp::from_int(999), |a, b| a.min(b))
+}
+
 /// Priority class of every player this tick (`[home, away]`), for tests and tools.
 pub fn priority_classes(state: &MatchState) -> [Vec<u8>; 2] {
     let f = build_frame(state);

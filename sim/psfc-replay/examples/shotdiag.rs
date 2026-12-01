@@ -1,7 +1,7 @@
 //! Shot diagnostic: per-shot records (origin, chance quality, on target, outcome, how the
 //! possession began, its age and passes) as CSV on stdout, and per-possession records (start kind
 //! and depth, duration, passes, shots, whether the carrier got within 14 m / 18 m of goal, how it
-//! ended) to the file named by `POSS_OUT`, for CPU-v-CPU matches. Used for
+//! ended, and the closest the carrier came to the goal on the ball) to the file named by `POSS_OUT`, for CPU-v-CPU matches. Used for
 //! `docs/shot-volume-diagnosis.md`.
 //! Usage: `cargo run --release -p psfc-replay --example shotdiag -- <5v5|11v11> <level> <seed_from>
 //! <seed_to> [minutes] [away_level]`
@@ -35,7 +35,7 @@ fn main() {
     let mut poss_total = [0u64; 2];
     let mut poss_with_shot = [0u64; 2];
     let mut poss_reach = [0u64; 2];
-    let mut prow: Vec<String> = vec!["seed,side,kind,start_depth,dur,passes,shots,reached,end".into()];
+    let mut prow: Vec<String> = vec!["seed,side,kind,start_depth,dur,passes,shots,reached,end,min_dist".into()];
     for seed in s0..=s1 {
         let mut snap = if five {
             FixtureSnapshot::sample_five_a_side(seed)
@@ -55,6 +55,7 @@ fn main() {
         let mut passes = 0u32;
         let mut shots_in_poss = 0u32;
         let mut reached = false;
+        let mut min_dist = f64::MAX;
         let mut last_shot: [Option<u32>; 2] = [None, None];
         let mut prev_open = false;
         let mut last_own: [Option<u32>; 2] = [None, None];
@@ -115,6 +116,7 @@ fn main() {
                     if dist < if five { 14.0 } else { 18.0 } {
                         reached = true;
                     }
+                    min_dist = min_dist.min(dist);
                 }
                 last_own[s] = Some(st.tick);
             } else {
@@ -125,7 +127,7 @@ fn main() {
                     poss_total[c] += 1;
                     poss_with_shot[c] += u64::from(shots_in_poss > 0);
                     poss_reach[c] += u64::from(reached);
-                    prow.push(format!("{seed},{c},{poss_kind},{poss_depth:.1},{:.2},{passes},{shots_in_poss},{},{}", (st.tick - poss_start) as f64 / 60.0, reached as u8, if s == c { "restart_same" } else if kind.is_empty() { "opp" } else { "restart_opp" }));
+                    prow.push(format!("{seed},{c},{poss_kind},{poss_depth:.1},{:.2},{passes},{shots_in_poss},{},{},{min_dist:.1}", (st.tick - poss_start) as f64 / 60.0, reached as u8, if s == c { "restart_same" } else if kind.is_empty() { "opp" } else { "restart_opp" }));
                 }
                 let kind = if !kind.is_empty() {
                     kind
@@ -146,6 +148,7 @@ fn main() {
                 passes = 0;
                 shots_in_poss = 0;
                 reached = false;
+                min_dist = f64::MAX;
             }
             for e in &ev {
                 let s = e.team.index();
@@ -221,7 +224,7 @@ fn main() {
                         poss_total[c] += 1;
                         poss_with_shot[c] += u64::from(shots_in_poss > 0);
                         poss_reach[c] += u64::from(reached);
-                        prow.push(format!("{seed},{c},{poss_kind},{poss_depth:.1},{:.2},{passes},{shots_in_poss},{},stop", (st.tick - poss_start) as f64 / 60.0, reached as u8));
+                        prow.push(format!("{seed},{c},{poss_kind},{poss_depth:.1},{:.2},{passes},{shots_in_poss},{},stop,{min_dist:.1}", (st.tick - poss_start) as f64 / 60.0, reached as u8));
                             }
                 }
             }

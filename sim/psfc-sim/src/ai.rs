@@ -61,10 +61,11 @@ pub struct LevelProfile {
     /// Minimum chance quality (xG proxy, permille) to take a shot; a high level waits for a better
     /// chance, a low level shoots on sight.
     pub shot_min_quality_pm: i64,
-    /// Patience: the chance (permille) of taking a chance right at the gate; it rises linearly to
-    /// certain at `shot_sure_quality_pm`. A declined chance is recycled backward, not dribbled on,
-    /// and the team then takes only a sure chance for [`SHOT_PATIENCE_BEATS`] decision beats or
-    /// until the ball has gone back out of range (`MatchState::shot_patience`).
+    /// Patience: the chance (permille) of taking a chance between the gate and a good chance
+    /// (`shot_sure_quality_pm`, always taken). A declined chance is recycled backward, not dribbled
+    /// on, and the team then takes only a good chance for [`SHOT_PATIENCE_BEATS`] decision beats or
+    /// until the ball has gone back out of range (`MatchState::shot_patience`); with no pass and an
+    /// opponent on him the carrier shoots it after all (`docs/passing-and-shooting.md`).
     pub shot_take_at_gate_pm: i64,
     pub shot_sure_quality_pm: i64,
     /// The carrier passes up a shot for a clearly better-placed, reachable teammate.
@@ -141,9 +142,13 @@ pub struct LevelProfile {
 /// The shot-volume retune (`docs/shot-volume-fix.md`) set the take rate, gate and sure chance for
 /// both formats together once patience became a decision per chance, and moved World Class and
 /// Legendary's finishing toward Professional's, with the aim nearer the post. The ladder fix that
-/// followed gave Legendary a stricter gate than World Class (100 against 90: it waits for the better
-/// chance) and Semi-Pro looser passing and first touches (pass error 2200, pace error 210, touch
-/// -5500 mm/s), the two steps that had thinned (`docs/shot-volume-fix.md`, step 5).
+/// followed gave Semi-Pro looser passing and first touches (pass error 2200, pace error 210, touch
+/// -5500 mm/s), a step that had thinned (`docs/shot-volume-fix.md`, step 5). The passing and
+/// shooting fix (`docs/passing-and-shooting.md`) moved the good chance, always taken, from a
+/// near-certain one (280-320, inside about 8.5 m) to an open chance from about 12-13 m (200 / 190 /
+/// 180 from Professional to Legendary, so the top level is the most decisive), and gave Legendary
+/// World Class's gate (90, was 100: it waited while it carried the ball in) and cleaner finishing
+/// (shot error 400, was 600), which restored its lead over World Class once both passed cleanly.
 pub const LEVEL_PROFILES: [LevelProfile; 5] = [
     LevelProfile {
         level: CpuDifficulty::Amateur,
@@ -255,7 +260,7 @@ pub const LEVEL_PROFILES: [LevelProfile; 5] = [
         chip_shot: false,
         shot_min_quality_pm: 90,
         shot_take_at_gate_pm: 200,
-        shot_sure_quality_pm: 320,
+        shot_sure_quality_pm: 200,
         shot_reads_alternatives: true,
         shot_reads_blockers: true,
         shot_aim_pm: 800,
@@ -302,7 +307,7 @@ pub const LEVEL_PROFILES: [LevelProfile; 5] = [
         chip_shot: true,
         shot_min_quality_pm: 90,
         shot_take_at_gate_pm: 200,
-        shot_sure_quality_pm: 280,
+        shot_sure_quality_pm: 190,
         shot_reads_alternatives: true,
         shot_reads_blockers: true,
         shot_aim_pm: 870,
@@ -349,9 +354,9 @@ pub const LEVEL_PROFILES: [LevelProfile; 5] = [
         driven_and_skills: true,
         finesse_shot: true,
         chip_shot: true,
-        shot_min_quality_pm: 100,
+        shot_min_quality_pm: 90,
         shot_take_at_gate_pm: 200,
-        shot_sure_quality_pm: 280,
+        shot_sure_quality_pm: 180,
         shot_reads_alternatives: true,
         shot_reads_blockers: true,
         shot_aim_pm: 900,
@@ -377,7 +382,7 @@ pub const LEVEL_PROFILES: [LevelProfile; 5] = [
         mark_pull_pm: 150,
         teammate_contain_zone_pm: 1_000,
         shot_sky_pm: 250,
-        shot_err_pm: 600,
+        shot_err_pm: 400,
         pass_err_pm: 500,
         pass_pace_err_pm: 60,
         charge_err_units: 0,
@@ -2023,6 +2028,110 @@ pub fn best_ball_intercept_for_player(
     best_intercept_from_waypoints(p, &waypoints, idx == 0)
 }
 
+/// A declined chance is shot after all when no pass recycles it and an opponent is this close.
+const DECLINED_SHOT_PRESS_MM: i64 = 2_500;
+/// Use it or lose it: a pressed carrier with no pass shoots a below-gate chance at least this good
+/// (about 0.06 xG) from within this distance of goal.
+const PRESSED_SHOT_MIN_Q: i64 = 60;
+const PRESSED_SHOT_MAX_MM: i64 = 15_000;
+
+/// Long shots (below the chance gate) from the edge of the box: range, the free space and facing
+/// they need, and the chance per half-second window,
+/// `(Shooting - LONG_SHOT_BASE_SHOOTING) x LONG_SHOT_PM_PER_POINT` permille up to `LONG_SHOT_MAX_PM`
+/// (Shooting 75: 40, 85: 60).
+const LONG_SHOT_MIN_MM: i64 = 16_000;
+const LONG_SHOT_MAX_MM: i64 = 22_000;
+const LONG_SHOT_FREE_MM: i64 = 2_500;
+const LONG_SHOT_FACING_MILLI: i64 = 700;
+const LONG_SHOT_BASE_SHOOTING: i64 = 55;
+const LONG_SHOT_PM_PER_POINT: i64 = 2;
+const LONG_SHOT_MAX_PM: i64 = 100;
+
+/// Shortest driven (low, fast) pass the CPU plays.
+const DRIVEN_PASS_MIN_MM: i64 = 18_000;
+/// Average ball speed of a normal ground pass and of a driven one, for the interception race.
+const PASS_AVG_MM_S: i64 = 15_400;
+const DRIVEN_PASS_AVG_MM_S: i64 = 18_400;
+/// Horizontal speed of a lofted pass for its flight time (mm/s, estimate from the lob's launch).
+const LOB_FLIGHT_MM_S: i64 = 13_000;
+/// A lofted switch's landing point must be this many ticks beyond every opponent's reach.
+const LOB_FREE_TICKS: u32 = 12;
+
+/// Ticks early a receiver aims to reach the point where he takes an uncontested pass, so he can
+/// slow down and take it nearly standing (0.2 s).
+const RECEIVE_SETTLE_TICKS: u32 = 12;
+/// An opponent who can reach the ball's path within this many ticks of the ball contests the pass.
+const RECEIVE_CONTEST_TICKS: u32 = 8;
+/// Inside this distance of his receive point an uncontested receiver slows in proportion.
+const RECEIVE_SLOW_MM: i64 = 2_500;
+/// Beyond this distance he may sprint to get there.
+const RECEIVE_SPRINT_MM: i64 = 6_000;
+
+/// Where the intended receiver of our pass in flight takes it, and whether it is contested.
+/// A receiver meets the ball and then settles to take it (FIFA 10's "Improved Trapping
+/// Intelligence: players now have a better awareness of where the easiest ... ball reception"; a
+/// first touch is cushioned by the receiver, not by a sprint into the ball): uncontested, he goes
+/// to the earliest point of the ball's path he reaches `RECEIVE_SETTLE_TICKS` early. If an
+/// opponent can reach the ball's path, up to that point, about as soon as the ball does, the pass
+/// is contested and he attacks the ball at its earliest reachable point instead. Before this rule
+/// every receiver sprinted onto the ball (6-9 m/s at the touch), so the ball met him at 15-26 m/s
+/// and often popped off him (`docs/passing-and-shooting.md`). The same rule for every receiver,
+/// CPU, auto-pilot or AI teammate.
+pub fn receive_point(state: &MatchState, side: TeamSide, idx: usize) -> (Vec2, bool) {
+    let p = &state.players[side.index()][idx];
+    let waypoints = sample_ball_3d_waypoints(state);
+    let low = Fp::from_milli(2_250);
+    // The receive point: of the points of the ball's path he reaches `RECEIVE_SETTLE_TICKS` early,
+    // the one closest to him, so he steps onto the line and waits there. (The earliest such point
+    // slid toward him as he moved, so he never stopped.)
+    let mut best: Option<(usize, Fp)> = None;
+    for (i, pt3) in waypoints.iter().enumerate() {
+        if pt3.z > low {
+            continue;
+        }
+        let t = (i as u32 + 1) * 4;
+        let pt = pt3.xy();
+        if estimate_ticks_to_point(p, pt) + RECEIVE_SETTLE_TICKS <= t {
+            let d = p.pos.dist(pt);
+            if best.is_none_or(|(_, bd)| d < bd) {
+                best = Some((i, d));
+            }
+        }
+    }
+    let Some((j, _)) = best else {
+        return (best_intercept_from_waypoints(p, &waypoints, idx == 0).0, true);
+    };
+    // Contested: an opponent reaches the ball's path before the ball does, up to the receive point,
+    // or reaches the receive point within `RECEIVE_CONTEST_TICKS` of it.
+    for (i, pt3) in waypoints.iter().enumerate().take(j + 1) {
+        if pt3.z > low {
+            continue;
+        }
+        let t = (i as u32 + 1) * 4;
+        let margin = if i == j { RECEIVE_CONTEST_TICKS } else { 0 };
+        let pt = pt3.xy();
+        if state.players[side.opponent().index()]
+            .iter()
+            .any(|o| !o.sent_off && estimate_ticks_to_point(o, pt) <= t + margin)
+        {
+            return (best_intercept_from_waypoints(p, &waypoints, idx == 0).0, true);
+        }
+    }
+    (waypoints[j].xy(), false)
+}
+
+/// Stick and sprint for an uncontested receiver going to `pt`: proportional speed inside
+/// `RECEIVE_SLOW_MM`, standing within 0.25 m, sprint only beyond `RECEIVE_SPRINT_MM`.
+fn receive_move(p: &PlayerState, pt: Vec2) -> (Vec2, bool) {
+    let delta = pt - p.pos;
+    let d = delta.len();
+    if d <= Fp::from_milli(250) {
+        return (Vec2::ZERO, false);
+    }
+    let throttle = d.div(Fp::from_milli(RECEIVE_SLOW_MM)).clamp(Fp::from_milli(200), Fp::ONE);
+    (delta.normalize_or_zero().scale(throttle), d > Fp::from_milli(RECEIVE_SPRINT_MM))
+}
+
 #[inline]
 fn role_band(role: PlayerRole) -> i64 {
     match role {
@@ -2159,6 +2268,17 @@ pub fn compute_outfield_ai_intent(
     // 1. Active Pass Receiver Meeting: attack the incoming pass trajectory decisively!
     if let Some(ref pass) = state.ball.pass_in_flight {
         if pass.team == side && pass.intended_receiver_idx == idx {
+            let (recv_pt, contested) = receive_point(state, side, idx);
+            if !contested {
+                note_intent_target(state, side, idx, recv_pt, false); // target memory (no snap on return)
+                let (move_dir, sprint) = receive_move(p, recv_pt);
+                return AiMoveIntent {
+                    move_dir,
+                    sprint,
+                    jockey: move_dir == Vec2::ZERO,
+                    trigger_dive: None,
+                };
+            }
             let (intercept_pt, _) = best_ball_intercept_for_player(state, side, idx);
             let delta_meet = intercept_pt - p.pos;
             let mut contested_close = false;
@@ -3003,6 +3123,9 @@ fn virtual_user_frame(
         // ("random nice tries ... shots from anywhere" on Professional). Shooters of 80+ take the
         // longer chances more readily (FIFA's Long Shot Taker trait).
         let mut declined_shot = false;
+        // The shot a declined chance would have been: taken after all when the chance cannot be
+        // recycled by a pass (`declined_shot` below), never carried closer to goal.
+        let mut declined_frame: Option<InputFrame> = None;
         // Shooting patience (FIFA's Chance Creation: Shooting "Little"): having passed up a chance,
         // the team keeps the ball and takes only a sure chance until the ball has gone back out of
         // range or `SHOT_PATIENCE_BEATS` of the virtual user's decision beats have gone by. Every
@@ -3012,44 +3135,22 @@ fn virtual_user_frame(
             *patience_op = RESERVED_PATIENCE_BEAT;
         }
         if on_decision_beat && dist_to_goal <= max_shot_dist && good_shot_angle {
-            if let Some(shot_target) = chosen_shot_target {
-                let q = shot_quality_pm(state, side, ctrl_idx, me.pos);
+            // Through traffic: with both corners screened a level that reads blockers still shoots a
+            // good chance (the blockers already cut its quality, x 0.79 each), as players do: some
+            // shots are blocked, but a player does not wait for a clear lane. Before, it never shot
+            // into a screened corridor and carried the ball on to find a clear one, which in a
+            // crowded 11v11 box meant walking it in or losing it (`docs/passing-and-shooting.md`).
+            let through_traffic = chosen_shot_target.is_none() && lp.shot_reads_blockers;
+            if let Some(shot_target) = chosen_shot_target.or(through_traffic.then_some(primary_target)) {
+                let q_raw = shot_quality_pm(state, side, ctrl_idx, me.pos);
                 let base_min = lp.shot_min_quality_pm;
                 let min_q = if me.attributes.shooting >= 80 {
                     base_min * 3 / 4
                 } else {
                     base_min
                 };
-                // Patience: a chance between the gate and a sure chance is taken only with a
-                // probability rising with its quality; a declined chance is recycled by a pass
-                // (the ball goes back out), never dribbled closer (FIFA's CPU "spam of passes").
-                // Once a chance has been passed up, only a sure chance is taken in the window.
-                let q_sure = lp.shot_sure_quality_pm.max(min_q + 1);
-                let will = if q >= q_sure {
-                    1_000
-                } else if patient {
-                    0
-                } else {
-                    (lp.shot_take_at_gate_pm + (q - min_q) * (1_000 - lp.shot_take_at_gate_pm) / (q_sure - min_q))
-                        .clamp(0, 1_000)
-                };
-                let will_roll = (hash_noise(state.tick, side_idx as u32 + 7, ctrl_idx as u32, 500) + 500).clamp(0, 999);
-                if q >= min_q && will_roll >= will {
-                    declined_shot = true;
-                    if !patient {
-                        *patience_op = RESERVED_PATIENCE_ARM;
-                    }
-                }
-                let q = if declined_shot { -1 } else { q };
-                let better_mate = if lp.shot_reads_alternatives && q >= min_q {
-                    better_placed_mate(state, side, ctrl_idx, q)
-                } else {
-                    None
-                };
-                if let Some(mate_dir) = better_mate {
-                    return vec_and_buttons_to_input(mate_dir, mate_dir, BTN_PASS);
-                }
-                if q >= min_q {
+                // The shot this chance would be.
+                let shot_frame = {
                     let aim = (shot_target - me.pos).normalize_or_zero();
                     let gk_off_line = (opp_gk.pos.x - opp_goal_x).abs();
                     let shot_btns = if lp.chip_shot
@@ -3074,11 +3175,88 @@ fn virtual_user_frame(
                     } else {
                         aim
                     };
-                    // The chance is taken: patience is over.
-                    if state.shot_patience[side_idx] > 0 {
-                        *patience_op = RESERVED_PATIENCE_END;
+                    vec_and_buttons_to_input(aim, aim, shot_btns)
+                };
+                // Patience: a chance between the gate and a good chance is taken with the level's
+                // `shot_take_at_gate_pm`; a declined chance is recycled by a pass
+                // (the ball goes back out), never dribbled closer (FIFA's CPU "spam of passes").
+                // Once a chance has been passed up, only a good chance is taken in the window. A
+                // good chance (`shot_sure_quality_pm`, an open chance from about 12-13 m) is always
+                // taken; with the bar at a near-certain chance (280-320, inside about 8.5 m) the
+                // CPU carried the ball toward goal until it was lost (`docs/passing-and-shooting.md`).
+                let q_sure = lp.shot_sure_quality_pm.max(min_q + 1);
+                // Use it or lose it: below the gate within 15 m because a defender is on him (often
+                // screening the line too), the carrier keeps this shot in hand; if no pass is played
+                // (checked below) he shoots rather than dribble into the tackle. At the top levels
+                // defenders close to 1-3 m, which kept 83% of the 11v11 Legendary carrier's time in
+                // range below the gate, and the ball was carried on until it was lost
+                // (`docs/passing-and-shooting.md`).
+                if q_raw < min_q
+                    && q_raw >= PRESSED_SHOT_MIN_Q
+                    && dist_to_goal <= Fp::from_milli(PRESSED_SHOT_MAX_MM)
+                    && nearest_opp_dist < Fp::from_milli(DECLINED_SHOT_PRESS_MM)
+                {
+                    declined_frame = Some(shot_frame);
+                }
+                if !(through_traffic && q_raw < q_sure) {
+                    let will = if q_raw >= q_sure {
+                        1_000
+                    } else if patient {
+                        0
+                    } else {
+                        lp.shot_take_at_gate_pm
+                    };
+                    let will_roll = (hash_noise(state.tick, side_idx as u32 + 7, ctrl_idx as u32, 500) + 500).clamp(0, 999);
+                    if q_raw >= min_q && will_roll >= will {
+                        declined_shot = true;
+                        // Shot after all only if the chance is at least halfway to a good one.
+                        if q_raw * 2 >= min_q + q_sure {
+                            declined_frame = Some(shot_frame);
+                        }
+                        if !patient {
+                            *patience_op = RESERVED_PATIENCE_ARM;
+                        }
                     }
-                    return vec_and_buttons_to_input(aim, aim, shot_btns);
+                    let q = if declined_shot { -1 } else { q_raw };
+                    let better_mate = if lp.shot_reads_alternatives && q >= min_q {
+                        better_placed_mate(state, side, ctrl_idx, q)
+                    } else {
+                        None
+                    };
+                    if let Some(mate_dir) = better_mate {
+                        return vec_and_buttons_to_input(mate_dir, mate_dir, BTN_PASS);
+                    }
+                    if q >= min_q {
+                        // The chance is taken: patience is over.
+                        if state.shot_patience[side_idx] > 0 {
+                            *patience_op = RESERVED_PATIENCE_END;
+                        }
+                        return shot_frame;
+                    }
+                    // A long shot: below the gate from 16-22 m, unpressured and facing goal with a clear
+                    // line, a shooter tries his luck with a chance set by his Shooting, rolled once per
+                    // half-second window (not per decision beat, so the level's decision cadence does not
+                    // change it). FIFA's Chance Creation: Shooting "Normal": "a variety of long shots and
+                    // short shots depending on the situation"; 31-48% of real shots come from outside the
+                    // box, and a FIFA 10-12 CPU took almost none, the "CPU never shoots" failure mode
+                    // (`research_notes/FIFA keeper recovery contact and flow/match_flow_and_shot_selection.md`).
+                    let to_goal_dir = (Vec2::new(opp_goal_x, Fp::ZERO) - me.pos).normalize_or_zero();
+                    let facing = Vec2::from_bam(me.facing_bam, Fp::ONE).dot(to_goal_dir);
+                    if !declined_shot
+                        && !patient
+                        && q_raw < min_q
+                        && dist_to_goal >= Fp::from_milli(LONG_SHOT_MIN_MM)
+                        && dist_to_goal <= Fp::from_milli(LONG_SHOT_MAX_MM)
+                        && nearest_opp_dist >= Fp::from_milli(LONG_SHOT_FREE_MM)
+                        && facing >= Fp::from_milli(LONG_SHOT_FACING_MILLI)
+                    {
+                        let p_long = ((me.attributes.shooting as i64 - LONG_SHOT_BASE_SHOOTING) * LONG_SHOT_PM_PER_POINT)
+                            .clamp(0, LONG_SHOT_MAX_PM);
+                        let roll = (hash_noise(state.tick / 30, side_idx as u32 + 41, ctrl_idx as u32, 500) + 500).clamp(0, 999);
+                        if roll < p_long {
+                            return shot_frame;
+                        }
+                    }
                 }
             }
         }
@@ -3260,44 +3438,57 @@ fn virtual_user_frame(
                         continue;
                     }
                     let lane_dir = lane_vec.normalize_or_zero();
-                    let will_drive = !is_through_cand
-                        && lp.driven_and_skills
-                        && d_cand >= Fp::from_milli(11_000)
-                        && m_idx != 0;
-
-                    let avg_ball_spd_mm_s: i64 = if will_drive { 18_400 } else { 15_400 };
-                    let mate_arrive_ticks = estimate_ticks_to_point(mate, cand_pt) as i32;
-                    let total_ball_ticks = ((d_cand.to_milli() * 60) / avg_ball_spd_mm_s).max(4) as i32;
-                    let recv_ready_ticks = mate_arrive_ticks.max(total_ball_ticks);
-
-                    let mut worst_margin_ticks: i32 = 99;
-                    let mut receiver_space = Fp::from_milli(15_000);
-                    let mut point_blank_blocked = false;
-
-                    for (o_idx, opp) in state.players[side.opponent().index()].iter().enumerate() {
-                        if opp.sent_off {
-                            continue;
-                        }
-                        receiver_space = receiver_space.min(opp.pos.dist(cand_pt));
-                        let opp_to_end = estimate_ticks_to_point(opp, cand_pt) as i32;
-                        worst_margin_ticks = worst_margin_ticks.min(opp_to_end - recv_ready_ticks);
-
-                        if o_idx != 0 {
-                            let rel = opp.pos - me.pos;
-                            let proj = rel.dot(lane_dir);
-                            if proj > Fp::from_milli(150) && proj < d_cand - Fp::from_milli(400) {
-                                let perp_d = (rel - lane_dir.scale(proj)).len();
-                                if proj < Fp::from_milli(1_800) && perp_d < Fp::from_milli(1_050) {
-                                    point_blank_blocked = true;
-                                }
-                                let closest_pt = me.pos + lane_dir.scale(proj);
-                                let ball_t_at_proj =
-                                    ((proj.to_milli() * 60) / (avg_ball_spd_mm_s + 2_400)).max(2) as i32;
-                                let opp_t_to_lane =
-                                    estimate_ticks_to_point(opp, closest_pt) as i32;
-                                worst_margin_ticks =
-                                    worst_margin_ticks.min(opp_t_to_lane - ball_t_at_proj);
+                    // The race against the interceptors at an average ball speed: the worst margin
+                    // (opponent ticks minus ball ticks, along the lane and at the end point), the
+                    // receiver's space, and an opponent standing in the lane at point-blank range.
+                    let race = |avg_ball_spd_mm_s: i64| -> (i32, Fp, bool) {
+                        let mate_arrive_ticks = estimate_ticks_to_point(mate, cand_pt) as i32;
+                        let total_ball_ticks = ((d_cand.to_milli() * 60) / avg_ball_spd_mm_s).max(4) as i32;
+                        let recv_ready_ticks = mate_arrive_ticks.max(total_ball_ticks);
+                        let mut worst_margin_ticks: i32 = 99;
+                        let mut receiver_space = Fp::from_milli(15_000);
+                        let mut point_blank_blocked = false;
+                        for (o_idx, opp) in state.players[side.opponent().index()].iter().enumerate() {
+                            if opp.sent_off {
+                                continue;
                             }
+                            receiver_space = receiver_space.min(opp.pos.dist(cand_pt));
+                            let opp_to_end = estimate_ticks_to_point(opp, cand_pt) as i32;
+                            worst_margin_ticks = worst_margin_ticks.min(opp_to_end - recv_ready_ticks);
+                            if o_idx != 0 {
+                                let rel = opp.pos - me.pos;
+                                let proj = rel.dot(lane_dir);
+                                if proj > Fp::from_milli(150) && proj < d_cand - Fp::from_milli(400) {
+                                    let perp_d = (rel - lane_dir.scale(proj)).len();
+                                    if proj < Fp::from_milli(1_800) && perp_d < Fp::from_milli(1_050) {
+                                        point_blank_blocked = true;
+                                    }
+                                    let closest_pt = me.pos + lane_dir.scale(proj);
+                                    let ball_t_at_proj = ((proj.to_milli() * 60) / (avg_ball_spd_mm_s + 2_400)).max(2) as i32;
+                                    let opp_t_to_lane = estimate_ticks_to_point(opp, closest_pt) as i32;
+                                    worst_margin_ticks = worst_margin_ticks.min(opp_t_to_lane - ball_t_at_proj);
+                                }
+                            }
+                        }
+                        (worst_margin_ticks, receiver_space, point_blank_blocked)
+                    };
+                    let (mut worst_margin_ticks, receiver_space, point_blank_blocked) = race(PASS_AVG_MM_S);
+                    // A driven pass (low and fast) only when the pass needs its pace: a long pass
+                    // that a normal pace leaves short of the safety margin but a driven one clears.
+                    // A driven pass arrives at 17-19 m/s and is hard to control, so the CPU passed
+                    // at it by default from 11 m and a quarter of those passes bounced off the
+                    // receiver (`docs/passing-and-shooting.md`).
+                    let mut will_drive = false;
+                    if !is_through_cand
+                        && lp.driven_and_skills
+                        && d_cand >= Fp::from_milli(DRIVEN_PASS_MIN_MM)
+                        && m_idx != 0
+                        && worst_margin_ticks < tti_safety_ticks
+                    {
+                        let (m_drive, _, _) = race(DRIVEN_PASS_AVG_MM_S);
+                        if m_drive >= tti_safety_ticks {
+                            will_drive = true;
+                            worst_margin_ticks = m_drive;
                         }
                     }
 
@@ -3312,13 +3503,27 @@ fn virtual_user_frame(
                     let runner_safe = runner_cand && !point_blank_blocked && {
                         let dir = (cand_pt - mate.pos).normalize_or_zero();
                         let runner = crate::space::Mover::new(mate.pos, dir.scale(RUN_FORECAST_SPEED));
-                        let ball_t = Fp::from_milli(d_cand.to_milli() * 1_000 / avg_ball_spd_mm_s);
+                        let ball_t = Fp::from_milli(d_cand.to_milli() * 1_000 / if will_drive { DRIVEN_PASS_AVG_MM_S } else { PASS_AVG_MM_S });
                         crate::space::control(cand_pt, ball_t, &[runner], &opp_defs) > RUNNER_PASS_CONTROL_MIN
                     };
                     let ground_safe = if runner_cand {
                         runner_safe
                     } else {
                         !point_blank_blocked && worst_margin_ticks >= req_safety
+                    };
+                    // A lofted switch is played only to a receiver who will still be free when the
+                    // ball comes down: no opponent reaches the landing point by the ball's arrival
+                    // plus `LOB_FREE_TICKS`, and the receiver gets there in time (FIFA's CPU rarely
+                    // lobs; "less linear attack - ex. lobbed through ball over the top" was a goal of
+                    // the FIFA 14 Legendary slider sets). Without it, lofted switches from midfield
+                    // under pressure were 23-29% of 11v11 passes and 3-12% of them arrived
+                    // (`docs/passing-and-shooting.md`).
+                    let lob_free = || {
+                        let flight = (d_cand.to_milli() * 60 / LOB_FLIGHT_MM_S) as u32;
+                        estimate_ticks_to_point(mate, cand_pt) <= flight
+                            && state.players[side.opponent().index()].iter().all(|o| {
+                                o.sent_off || estimate_ticks_to_point(o, cand_pt) > flight + LOB_FREE_TICKS
+                            })
                     };
                     let can_loft_switch = !ground_safe
                         && !is_through_cand
@@ -3328,7 +3533,8 @@ fn virtual_user_frame(
                         && sees_option(state, side, lp, me.attributes.vision(), m_idx, 4)
                         && d_cand >= Fp::from_milli(26_000)
                         && (cand_pt.y - me.pos.y).abs() >= Fp::from_milli(12_000)
-                        && receiver_space >= Fp::from_milli(6_800);
+                        && receiver_space >= Fp::from_milli(6_800)
+                        && lob_free();
 
                     if !ground_safe && !can_loft_switch {
                         continue;
@@ -3415,6 +3621,17 @@ fn virtual_user_frame(
                         mems[side_idx].run_release_tick = state.tick.wrapping_add(1);
                     }
                     return vec_and_buttons_to_input(aim_dir, aim_dir, btn);
+                }
+            }
+
+            // A declined chance (or a pressed below-gate one, "use it or lose it") that no pass
+            // recycles, with an opponent closing in: shoot rather than dribble into him and lose
+            // it. With space the carrier goes on, and a good chance (about 12-13 m out) is always
+            // taken, so he never carries it into the six-yard box.
+            if let Some(f) = declined_frame {
+                if nearest_opp_dist < Fp::from_milli(DECLINED_SHOT_PRESS_MM) {
+                    *patience_op = RESERVED_PATIENCE_END;
+                    return f;
                 }
             }
 
@@ -3564,6 +3781,14 @@ fn cpu_engage_move(
 ) -> (Vec2, u16) {
     let ball_xy = state.ball.pos.xy();
     let my_dist = me.pos.dist(ball_xy);
+    // Our pass in flight to him: the receive rule (`receive_point`), as for every receiver.
+    if state.ball.pass_in_flight.as_ref().is_some_and(|pf| pf.team == side && pf.intended_receiver_idx == ctrl_idx) {
+        let (recv_pt, contested) = receive_point(state, side, ctrl_idx);
+        if !contested {
+            let (mv, sprint) = receive_move(me, recv_pt);
+            return (mv, if sprint { BTN_SPRINT } else { 0 });
+        }
+    }
     let (mut my_intercept, _) = best_ball_intercept_for_player(state, side, ctrl_idx);
     if state.ball.owner.is_none() {
         // Continuous chase target (no waypoint snapping); attack the ball itself once on top of it.
@@ -7386,17 +7611,20 @@ fn outfield_shape_intent(state: &MatchState, side: TeamSide, idx: usize) -> AiMo
             let on = |x: Fp| if attack_sign > 0 { x.min(onside_x) } else { x.max(onside_x) };
             let released = matches!(run_role, RUN_PENETRATE | RUN_CALLED) && run_released(state, side, idx, run_release);
             let pass_to_me = state.ball.pass_in_flight.as_ref().is_some_and(|pf| pf.team == side && pf.intended_receiver_idx == idx);
-            att_target = if pass_to_me {
+            let recv = pass_to_me.then(|| receive_point(state, side, idx));
+            let recv_settle = recv.is_some_and(|(_, contested)| !contested);
+            att_target = if let Some((pt, _)) = recv {
                 // The CPU-controlled receiver reaches this path (not the receive intent): meet the
-                // ball, do not keep running to the end-point.
-                best_ball_intercept_for_player(state, side, idx).0
+                // ball by the receive rule, do not keep running to the end-point.
+                pt
             } else if released || !state.rules.offsides_enabled {
                 run_end
             } else {
                 Vec2::new(on(run_end.x), run_end.y)
             };
             run_hold = !released && matches!(run_role, RUN_PENETRATE | RUN_CALLED | RUN_DECOY);
-            force_sprint = force_sprint || released;
+            // An uncontested receiver settles to take the ball (the arrive below), no forced sprint.
+            force_sprint = force_sprint || (released && !recv_settle);
             reserved_run = true;
         }
         um.res_yield = AI_NONE;
