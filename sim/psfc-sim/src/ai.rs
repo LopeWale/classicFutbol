@@ -62,7 +62,9 @@ pub struct LevelProfile {
     /// chance, a low level shoots on sight.
     pub shot_min_quality_pm: i64,
     /// Patience: the chance (permille) of taking a chance right at the gate; it rises linearly to
-    /// certain at `shot_sure_quality_pm`. A declined chance is recycled backward, not dribbled on.
+    /// certain at `shot_sure_quality_pm`. A declined chance is recycled backward, not dribbled on,
+    /// and the team then takes only a sure chance for [`SHOT_PATIENCE_BEATS`] decision beats or
+    /// until the ball has gone back out of range (`MatchState::shot_patience`).
     pub shot_take_at_gate_pm: i64,
     pub shot_sure_quality_pm: i64,
     /// The carrier passes up a shot for a clearly better-placed, reachable teammate.
@@ -136,6 +138,9 @@ pub struct LevelProfile {
 /// requirement that each level beats the one below it. The one-model retune (positioning and
 /// execution error at Amateur, Semi-Pro and Legendary, interception read and lane leash at World
 /// Class) restored that ordering once the engager cap stopped the top levels' three-man swarm.
+/// The shot-volume retune (`docs/shot-volume-fix.md`) set the take rate, gate and sure chance for
+/// both formats together once patience became a decision per chance, and moved World Class and
+/// Legendary's finishing toward Professional's, with the aim nearer the post.
 pub const LEVEL_PROFILES: [LevelProfile; 5] = [
     LevelProfile {
         level: CpuDifficulty::Amateur,
@@ -152,11 +157,11 @@ pub const LEVEL_PROFILES: [LevelProfile; 5] = [
         finesse_shot: false,
         chip_shot: false,
         shot_min_quality_pm: 60,
-        shot_take_at_gate_pm: 300,
+        shot_take_at_gate_pm: 250,
         shot_sure_quality_pm: 300,
         shot_reads_alternatives: false,
         shot_reads_blockers: false,
-        shot_aim_pm: 700,
+        shot_aim_pm: 680,
         run_cadence_mult: 3,
         sprint_carry_space_mm: 8_000,
         sprint_carry_clear_mm: 3_760,
@@ -199,11 +204,11 @@ pub const LEVEL_PROFILES: [LevelProfile; 5] = [
         finesse_shot: true,
         chip_shot: false,
         shot_min_quality_pm: 75,
-        shot_take_at_gate_pm: 250,
+        shot_take_at_gate_pm: 200,
         shot_sure_quality_pm: 300,
         shot_reads_alternatives: true,
         shot_reads_blockers: true,
-        shot_aim_pm: 740,
+        shot_aim_pm: 720,
         run_cadence_mult: 2,
         sprint_carry_space_mm: 6_400,
         sprint_carry_clear_mm: 3_120,
@@ -225,7 +230,7 @@ pub const LEVEL_PROFILES: [LevelProfile; 5] = [
         mark_pull_pm: -50,
         teammate_contain_zone_pm: 0,
         shot_sky_pm: 330,
-        shot_err_pm: 1400,
+        shot_err_pm: 1450,
         pass_err_pm: 1900,
         pass_pace_err_pm: 180,
         charge_err_units: 3,
@@ -250,7 +255,7 @@ pub const LEVEL_PROFILES: [LevelProfile; 5] = [
         shot_sure_quality_pm: 320,
         shot_reads_alternatives: true,
         shot_reads_blockers: true,
-        shot_aim_pm: 780,
+        shot_aim_pm: 800,
         run_cadence_mult: 1,
         sprint_carry_space_mm: 5_600,
         sprint_carry_clear_mm: 2_800,
@@ -292,9 +297,9 @@ pub const LEVEL_PROFILES: [LevelProfile; 5] = [
         driven_and_skills: true,
         finesse_shot: true,
         chip_shot: true,
-        shot_min_quality_pm: 105,
-        shot_take_at_gate_pm: 180,
-        shot_sure_quality_pm: 340,
+        shot_min_quality_pm: 90,
+        shot_take_at_gate_pm: 200,
+        shot_sure_quality_pm: 280,
         shot_reads_alternatives: true,
         shot_reads_blockers: true,
         shot_aim_pm: 870,
@@ -341,9 +346,9 @@ pub const LEVEL_PROFILES: [LevelProfile; 5] = [
         driven_and_skills: true,
         finesse_shot: true,
         chip_shot: true,
-        shot_min_quality_pm: 120,
-        shot_take_at_gate_pm: 160,
-        shot_sure_quality_pm: 360,
+        shot_min_quality_pm: 90,
+        shot_take_at_gate_pm: 200,
+        shot_sure_quality_pm: 280,
         shot_reads_alternatives: true,
         shot_reads_blockers: true,
         shot_aim_pm: 900,
@@ -391,11 +396,12 @@ pub const CPU_MAX_SHOT_DIST_MM: i64 = 30_000;
 /// ([`ball_out_of_shooting_range`]). A decision per chance, not a dice roll per AI frame: the window
 /// is counted in the virtual user's own decision beats, so it lasts as long as the level's
 /// decision interval makes it.
-pub const SHOT_PATIENCE_BEATS: u32 = 12;
+pub const SHOT_PATIENCE_BEATS: u32 = 16;
 
 /// Where the ball counts as back out of shooting range for the patience window: the goal-mouth
-/// chance from the ball below this share (permille) of the level's gate.
-pub const SHOT_PATIENCE_RANGE_PM: i64 = 1_000;
+/// chance from the ball below this share (permille) of the level's gate. Half the gate is about
+/// 23 m out centrally for Professional (gate 90) and about 28 m for Amateur (gate 60).
+pub const SHOT_PATIENCE_RANGE_PM: i64 = 500;
 
 /// The level profile for `d`.
 #[inline]
