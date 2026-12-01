@@ -3702,6 +3702,13 @@ const HI_WINDOW_TICKS: u32 = 3_600;
 const HI_PEAK_MM: u32 = 300_000;
 const FATIGUE_PM: i64 = 650;
 const FATIGUE_BAND_PM: i64 = 800;
+/// Arrive profile `v = 0.75 * sqrt(stop_x2 * d)`: twice the assumed stopping deceleration (m/s^2)
+/// for urgent movers (presser, chaser, cover, runners) and for routine repositioning.
+const ARRIVE_STOP_X2: i32 = 18;
+const ROUTINE_ARRIVE_STOP_X2: i32 = 10;
+/// Re-target deadband of the rest-offence outlet (mm, reference pitch; `MatchFormat::along`): half
+/// his 6 m outlet distance [estimate].
+const OUTLET_DEADBAND_MM: i64 = 3_000;
 /// Forward holding line goal-side of the ball by work rate: Low 8 m / Medium 10 m / High 12 m on
 /// the reference pitch (`MatchFormat::along`), and the shallowest block depth (permille of the
 /// block) each may drop to:
@@ -3747,6 +3754,8 @@ const SECOND_MAN_MM: i64 = 3_500;
 /// Non-engagers keep at least this gap from the carrier so at most two players engage (2.5 m is
 /// the engager radius of `coord.engagers3`) [audit; estimate].
 const NON_ENGAGER_GAP_MM: i64 = 2_900;
+/// The engager radius around the carrier (`coord.engagers3`): at most two players inside it.
+const ENGAGER_RADIUS_MM: i64 = 2_500;
 
 /// `Some(idx)` for a plan index field that names an outfielder (`AI_NONE` and `0` mean none).
 #[inline]
@@ -4504,13 +4513,31 @@ fn update_team_plan(state: &MatchState, side: TeamSide) {
             (!p.sent_off && matches!(s.role, SlotRole::Striker | SlotRole::Pivo) && dwr_band(dwr) == 0)
                 .then_some((dwr, -s.attack_depth))
         };
+        // Nobody stays up when outnumbered (rest-defence superiority, Forcher et al. 2023): when
+        // the ball is lost, the striker stays up as the outlet only if the rest of the outfield
+        // outnumbers the opponents' outfielders in our half by one; the decision holds until we
+        // win the ball back (no toggling mid-defence). With ten outfielders this practically
+        // always holds; with four, the outlet stays up only against two or fewer.
+        let others = players.iter().skip(1).filter(|p| !p.sent_off).count() as i64 - 1;
+        let opp_in_half =
+            opps.iter().skip(1).filter(|o| !o.sent_off && ctx.prog(o.pos.x) < ctx.len / 2).count() as i64;
         let inc = plan_idx(mem.rest_offence).filter(|&i| i < n && eligible(i).is_some());
-        mem.rest_offence = match inc {
-            Some(i) => i as u8,
-            None => (1..n)
+        let elect = || {
+            (1..n)
                 .filter_map(|i| eligible(i).map(|(d, a)| (d, a, i)))
                 .min()
-                .map_or(AI_NONE, |(_, _, i)| i as u8),
+                .map_or(AI_NONE, |(_, _, i)| i as u8)
+        };
+        mem.rest_offence = if !is_defensive_phase(phase) {
+            inc.map_or_else(elect, |i| i as u8)
+        } else if fresh || !is_defensive_phase(mem.phase) {
+            if others > opp_in_half {
+                inc.map_or_else(elect, |i| i as u8)
+            } else {
+                AI_NONE
+            }
+        } else {
+            inc.map_or(AI_NONE, |i| i as u8)
         };
     }
     let rest_offence = mem.rest_offence;
@@ -7207,6 +7234,20 @@ fn outfield_shape_intent(state: &MatchState, side: TeamSide, idx: usize) -> AiMo
                 .normalize_or_zero();
                 raw = c_pos + away.scale(min_gap);
             }
+            // Recovery line: the cover or a second man still behind the carrier, whose straight
+            // run to his goal-side point would cross the 2.5 m engager radius, goes round the
+            // carrier on his own side first, so the cap holds on the way and not only at the end.
+            let to_goal = (own_goal - c_pos).normalize_or_zero();
+            if (me == cover || me == second || me == third)
+                && (p.pos - c_pos).dot(to_goal) < Fp::ZERO
+                && p.pos.dist(c_pos) < Fp::from_milli(4_500)
+                && closest_on_segment(p.pos, raw, c_pos).dist(c_pos) < Fp::from_milli(ENGAGER_RADIUS_MM)
+            {
+                let flank = Vec2::new(-to_goal.y, to_goal.x);
+                let rel = (p.pos - c_pos).dot(flank);
+                let side_sign = if rel > Fp::ZERO || (rel == Fp::ZERO && idx.is_multiple_of(2)) { Fp::ONE } else { Fp::NEG_ONE };
+                raw = c_pos + flank.scale(side_sign.mul(min_gap));
+            }
         }
     }
 
@@ -7276,7 +7317,11 @@ fn outfield_shape_intent(state: &MatchState, side: TeamSide, idx: usize) -> AiMo
     // not move the player) and an alpha-beta filter (role alpha, beta 0.02 ~ critically damped)
     // that tracks a moving slot without the first-order lag [peer-reviewed stability region; estimate].
     let continuous = prev_tick != 0 && prev_tick.wrapping_add(1) == state.tick;
-    let raw = if continuous && raw.dist(um.tgt_raw) < RETARGET_DEADBAND { um.tgt_raw } else { raw };
+    // The rest-offence outlet waits for a counter: he re-targets only when his point has moved by
+    // half his outlet distance (3 m on the reference pitch), not with every touch of the ball.
+    let outlet_now = is_defensive_phase(phase) && plan_idx(rest_offence) == Some(idx);
+    let deadband = if outlet_now { Fp::from_milli(ctx.fmt.along(OUTLET_DEADBAND_MM)) } else { RETARGET_DEADBAND };
+    let raw = if continuous && raw.dist(um.tgt_raw) < deadband { um.tgt_raw } else { raw };
     um.tgt_raw = raw;
     let target = if continuous {
         let pred = prev_target + um.tgt_vel;
@@ -7324,7 +7369,20 @@ fn outfield_shape_intent(state: &MatchState, side: TeamSide, idx: usize) -> AiMo
     } else {
         // Braking-consistent arrive: command the speed from which a ~9 m/s^2 stop (with margin)
         // ends at the target, v = 0.75 * sqrt(2 * 9 * d), as a fraction of a ~7 m/s top speed.
-        let v_ok = (dist - dead).mul(Fp::from_int(18)).sqrt().mul(Fp::from_milli(750));
+        // Routine repositioning (not pressing, chasing, covering or on a run) jogs instead: the
+        // speed from which a comfortable ~5 m/s^2 stop ends there, v = 0.75 * sqrt(2 * 5 * d)
+        // (3 m away: 4.1 m/s instead of 5.5 m/s). Off-ball players jog into position and sprint
+        // when a trigger asks for it [estimate].
+        let routine = !press_role
+            && me != chaser
+            && me != cover
+            && me != second
+            && me != third
+            && !reserved_run
+            && !counter_run
+            && p.run_boost_ticks == 0;
+        let stop_x2 = if routine { ROUTINE_ARRIVE_STOP_X2 } else { ARRIVE_STOP_X2 };
+        let v_ok = (dist - dead).mul(Fp::from_int(stop_x2)).sqrt().mul(Fp::from_milli(750));
         delta.normalize_or_zero().scale(v_ok.div(Fp::from_int(7)).min(Fp::ONE))
     };
 
