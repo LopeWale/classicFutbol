@@ -787,6 +787,25 @@ pub fn goalkeeper_profile(state: &MatchState, side: TeamSide) -> GkProfile {
     }
 }
 
+/// Keeper distances from his own goal line (mm). The goal frame is the same 7.32 x 2.44 m in every
+/// format, so these are absolute (the former 5v5 values were 1380-3800 / 22 m / 880 / 1250 /
+/// 1450 / 900 / 3800 mm).
+/// Set-position arc: depth from `GK_ARC_MIN_MM` (ball close) to `GK_ARC_MAX_MM` (ball at the
+/// plateau distance `GK_ARC_PLATEAU_MM` or farther).
+const GK_ARC_MIN_MM: i64 = 1_450;
+const GK_ARC_MAX_MM: i64 = 4_250;
+const GK_ARC_PLATEAU_MM: i64 = 28_000;
+/// Shallowest set depth.
+const GK_MIN_SET_DEPTH_MM: i64 = 950;
+/// Ready stance for a high ball the keeper will not claim.
+const GK_CROSS_HOLD_DEPTH_MM: i64 = 1_450;
+/// Dead-ball stance at an opposing corner (also where `sim.rs` places him).
+pub const GK_CORNER_STANCE_DEPTH_MM: i64 = 1_650;
+/// Dead-ball stance at an opposing free kick near the box.
+const GK_FREE_KICK_STANCE_DEPTH_MM: i64 = 1_000;
+/// Holding the ball: step to this depth toward the outlet angle.
+const GK_POSSESSION_DEPTH_MM: i64 = 4_600;
+
 /// Own-goal relative geometry: `depth` is distance from the own goal line into the pitch.
 #[derive(Clone, Copy)]
 struct GkGeo {
@@ -805,7 +824,7 @@ impl GkGeo {
         let attack_sign = side.attack_sign(state.second_half_swapped());
         let half_len = state.format.half_length();
         let box_depth = state.format.penalty_box_depth();
-        let ga_depth = Fp::from_milli(state.format.penalty_box_depth_mm / 3);
+        let ga_depth = Fp::from_milli(state.format.goal_area_depth_mm());
         let goal_hw = state.format.goal_half_width();
         Self {
             goal_x: Fp::from_milli(-attack_sign * half_len.to_milli()),
@@ -1278,10 +1297,12 @@ fn gk_set_target(geo: &GkGeo, profile: &GkProfile, ball_xy: Vec2) -> Vec2 {
     let to_ball = ball_xy - anchor;
     let dist_ab = to_ball.len().max(Fp::ONE);
     let dir_ab = to_ball.normalize_or_zero();
-    let (min_arc_mm, max_arc_mm) = if geo.is_5v5 { (1_380, 3_800) } else { (1_450, 4_250) };
+    // The goal frame (7.32 x 2.44 m) is the same in every format, so the keeper's distances from
+    // his line are too (`docs/one-player-model.md`, category B).
+    let (min_arc_mm, max_arc_mm) = (GK_ARC_MIN_MM, GK_ARC_MAX_MM);
     let d_mm = dist_ab.to_milli();
     // Depth grows with ball distance up to a plateau (no in-out stepping on every midfield pass).
-    let plateau_mm = if geo.is_5v5 { 22_000 } else { 28_000 };
+    let plateau_mm = GK_ARC_PLATEAU_MM;
     let base_mm = min_arc_mm
         + ((d_mm.clamp(4_000, plateau_mm) - 4_000) * (max_arc_mm - min_arc_mm)) / (plateau_mm - 4_000);
     // Positioning bonus ramps in from 5m to 12m of ball distance (no bonus point-blank).
@@ -1289,12 +1310,10 @@ fn gk_set_target(geo: &GkGeo, profile: &GkProfile, ball_xy: Vec2) -> Vec2 {
     let r_mm = (base_mm + (profile.set_depth_bonus_mm * ramp_permille) / 1_000)
         .min(geo.max_set_depth().to_milli())
         .min(d_mm - 1_000)
-        .max(if geo.is_5v5 { 880 } else { 950 });
+        .max(GK_MIN_SET_DEPTH_MM);
     let raw = anchor + dir_ab.scale(Fp::from_milli(r_mm));
     let max_y = (geo.goal_hw - Fp::from_milli(220)).max(Fp::from_milli(850));
-    let depth = geo
-        .depth(raw)
-        .max(Fp::from_milli(if geo.is_5v5 { 880 } else { 950 }));
+    let depth = geo.depth(raw).max(Fp::from_milli(GK_MIN_SET_DEPTH_MM));
     geo.point(depth, raw.y.clamp(-max_y, max_y))
 }
 
@@ -1310,7 +1329,7 @@ fn gk_cross_hold_target(state: &MatchState, side: TeamSide, geo: &GkGeo, landing
     let corner_live = state.restart_touch_state.is_some_and(|rt| {
         rt.kind == Some(RestartKind::CornerKick) && rt.taker_side == side.opponent()
     });
-    let depth = Fp::from_milli(if geo.is_5v5 { 1_250 } else { 1_450 });
+    let depth = Fp::from_milli(GK_CROSS_HOLD_DEPTH_MM);
     let max_y = geo.goal_hw - Fp::from_milli(600);
     let y = if corner_live {
         Fp::from_milli(if landing.y >= Fp::ZERO { 420 } else { -420 })
@@ -1335,7 +1354,7 @@ pub fn goalkeeper_set_piece_stance(state: &MatchState, side: TeamSide) -> Option
     let geo = GkGeo::new(state, side);
     match kind {
         RestartKind::CornerKick => Some(geo.point(
-            Fp::from_milli(if geo.is_5v5 { 1_450 } else { 1_650 }),
+            Fp::from_milli(GK_CORNER_STANCE_DEPTH_MM),
             Fp::from_milli(if spot.y >= Fp::ZERO { 420 } else { -420 }),
         )),
         RestartKind::PenaltyKick => Some(geo.point(Fp::from_milli(100), Fp::ZERO)),
@@ -1345,7 +1364,7 @@ pub fn goalkeeper_set_piece_stance(state: &MatchState, side: TeamSide) -> Option
             let far_shift = Fp::from_milli(if spot.y >= Fp::ZERO { -450 } else { 450 });
             let max_y = geo.goal_hw - Fp::from_milli(400);
             Some(geo.point(
-                Fp::from_milli(if geo.is_5v5 { 900 } else { 1_000 }),
+                Fp::from_milli(GK_FREE_KICK_STANCE_DEPTH_MM),
                 (anchor.y + far_shift).clamp(-max_y, max_y),
             ))
         }
@@ -1363,7 +1382,9 @@ fn gk_one_v_one_carrier(state: &MatchState, side: TeamSide, geo: &GkGeo, staying
     let carrier = &state.players[o_side.index()][o_idx];
     let c = state.ball.pos.xy();
     let c_depth = geo.depth(c);
-    let extra = Fp::from_milli(if geo.is_5v5 { 2_500 } else { 3_500 })
+    // The 1v1 reading zone ends a fixed fraction of the penalty area beyond its edge (3.5 m of
+    // the 16.5 m area): the keeper reads it against the area he may handle in.
+    let extra = Fp::from_milli(state.format.box_deep(3_500))
         + if staying { Fp::from_milli(3_000) } else { Fp::ZERO };
     if c_depth > geo.box_depth + extra
         || c_depth < Fp::from_milli(600)
@@ -1685,7 +1706,7 @@ fn select_goalkeeper_scenario(
     if state.ball.owner == Some((side, 0)) {
         let (_, _, safe_aim) = choose_safe_gk_distribution(state, side);
         let target = geo.point(
-            Fp::from_milli(if geo.is_5v5 { 3_800 } else { 4_600 }),
+            Fp::from_milli(GK_POSSESSION_DEPTH_MM),
             safe_aim.y.mul(Fp::from_milli(1_600)).clamp(-geo.goal_hw, geo.goal_hw),
         );
         let delta = target - p.pos;
@@ -2641,7 +2662,8 @@ pub fn generate_cpu_input(
                         } else {
                             let pen_x = Fp::from_milli(
                                 attack_sign
-                                    * (half_len.to_milli() - if is_5v5 { 5_800 } else { 9_800 }),
+                                    * (half_len.to_milli()
+                                        - state.format.box_deep(crate::sim::CORNER_AIM_DEPTH_MM)),
                             );
                             (BTN_LOB, (Vec2::new(pen_x, Fp::ZERO) - spot).normalize_or_zero())
                         }

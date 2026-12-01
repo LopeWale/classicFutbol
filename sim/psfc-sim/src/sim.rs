@@ -1380,7 +1380,6 @@ impl MatchSimulation {
         let half_len = self.state.format.half_length();
         let half_wid = self.state.format.half_width();
         let attack_sign = team.attack_sign(self.state.second_half_swapped());
-        let is_5v5 = self.state.format.players_per_side <= 6;
         let profile = RulesProfile::of(&self.state);
         self.state.manual_switch_lock = [0, 0];
         self.state.restart_touch_state = None;
@@ -1522,7 +1521,7 @@ impl MatchSimulation {
                 let arc_pos = spot
                     - Vec2::from_milli(attack_sign * 260, -y_sign * 260);
                 let pen_x = Fp::from_milli(
-                    attack_sign * (half_len.to_milli() - if is_5v5 { 5_800 } else { 9_800 }),
+                    attack_sign * (half_len.to_milli() - self.state.format.box_deep(CORNER_AIM_DEPTH_MM)),
                 );
                 let box_aim = (Vec2::new(pen_x, Fp::ZERO) - spot).normalize_or_zero();
                 (arc_pos, box_aim)
@@ -1550,12 +1549,13 @@ impl MatchSimulation {
 
         if kind == RestartKind::PenaltyKick {
             // IFAB Law 14: Defending GK on goal line; ALL other players of BOTH teams outside penalty box,
-            // behind the penalty mark, and >= 9.15m (5.0m in 5v5) outside the penalty arc!
+            // behind the penalty mark, and outside the penalty arc (the format's restart distance,
+            // 9.15 m under Law 1; `MatchFormat::restart_distance_mm`)!
             let box_edge_x = opp_goal_x
                 - Fp::from_milli(
                     attack_sign * (self.state.format.penalty_box_depth().to_milli() + 650),
                 );
-            let arc_r = Fp::from_milli(if is_5v5 { 5_000 } else { 9_250 });
+            let arc_r = Fp::from_milli(self.state.format.restart_distance_mm() + RESTART_DISTANCE_MARGIN_MM);
             for s in [TeamSide::Home, TeamSide::Away] {
                 for (idx, p) in self.state.players[s.index()].iter_mut().enumerate() {
                     if p.sent_off || (s == team && idx == taker_idx) {
@@ -1631,11 +1631,7 @@ impl MatchSimulation {
             self.state.controlled_idx[opp.index()] = best_def;
         } else {
             // FreeKick: enforce minimum legal distance & form defensive wall!
-            let min_dist = if is_5v5 {
-                Fp::from_milli(4_500)
-            } else {
-                Fp::from_milli(9_150)
-            };
+            let min_dist = Fp::from_milli(self.state.format.restart_distance_mm());
             for (idx, p) in self.state.players[opp.index()].iter_mut().enumerate() {
                 if idx == 0 || p.sent_off {
                     continue;
@@ -1677,7 +1673,7 @@ impl MatchSimulation {
         taker_idx: usize,
         spot: Vec2,
     ) -> (Vec<(usize, Vec2, u16)>, Vec<(usize, Vec2, u16)>) {
-        let is_5v5 = self.state.format.players_per_side <= 6;
+        let fmt = &self.state.format;
         let half_len = self.state.format.half_length();
         let half_wid = self.state.format.half_width();
         let attack_sign = taking_team.attack_sign(self.state.second_half_swapped());
@@ -1709,13 +1705,14 @@ impl MatchSimulation {
                     spot.x - Fp::from_milli(attack_sign * 1_650),
                     spot.y - Fp::from_milli(y_sign * 4_600),
                 ));
+                // Receiver marks scale with the pitch: down the line along it, the infield pocket across.
                 let down_line = clamp_in(Vec2::new(
-                    spot.x + Fp::from_milli(attack_sign * (if is_5v5 { 6_800 } else { 9_400 })),
+                    spot.x + Fp::from_milli(attack_sign * fmt.along(9_400)),
                     spot.y - Fp::from_milli(y_sign * 3_400),
                 ));
                 let infield_pocket = clamp_in(Vec2::new(
                     spot.x + Fp::from_milli(attack_sign * 2_200),
-                    spot.y - Fp::from_milli(y_sign * (if is_5v5 { 9_800 } else { 13_500 })),
+                    spot.y - Fp::from_milli(y_sign * fmt.across(13_500)),
                 ));
                 let triangle = [short_check, down_line, infield_pocket];
 
@@ -1802,62 +1799,43 @@ impl MatchSimulation {
                     (role_pri, -(p.attributes.shooting as i32))
                 });
 
-                let box_targets: Vec<Vec2> = if is_5v5 {
-                    vec![
-                        // 0: Central Penalty-Spot Power Header
-                        Vec2::new(
-                            opp_goal_x - Fp::from_milli(attack_sign * 5_800),
-                            Fp::from_milli(-y_sign * 350),
-                        ),
-                        // 1: Near-Post Dart
-                        Vec2::new(
-                            opp_goal_x - Fp::from_milli(attack_sign * 4_150),
-                            Fp::from_milli(y_sign * 1_750),
-                        ),
-                        // 2: Short-Corner / Edge-of-Box Support (`BTN_PASS` target!)
-                        Vec2::new(
-                            opp_goal_x - Fp::from_milli(attack_sign * 6_300),
-                            Fp::from_milli(y_sign * (half_wid.to_milli() - 5_600)),
-                        ),
-                    ]
-                } else {
-                    vec![
-                        // 0: Central Six-Yard / Penalty Corridor
-                        Vec2::new(opp_goal_x - Fp::from_milli(attack_sign * 7_400), Fp::ZERO),
-                        // 1: Near-Post Flicker
-                        Vec2::new(
-                            opp_goal_x - Fp::from_milli(attack_sign * 5_200),
-                            Fp::from_milli(y_sign * 2_500),
-                        ),
-                        // 2: Far-Post Back-Stick Tower
-                        Vec2::new(
-                            opp_goal_x - Fp::from_milli(attack_sign * 6_900),
-                            Fp::from_milli(-y_sign * 3_350),
-                        ),
-                        // 3: Penalty-Spot Late Runner
-                        Vec2::new(
-                            opp_goal_x - Fp::from_milli(attack_sign * 10_800),
-                            Fp::from_milli(-y_sign * 950),
-                        ),
-                        // 4: Short-Corner Winger
-                        Vec2::new(
-                            opp_goal_x - Fp::from_milli(attack_sign * 6_800),
-                            Fp::from_milli(y_sign * (half_wid.to_milli() - 7_600)),
-                        ),
-                        // 5 & 6: Edge-of-Box Rebound Shooters
-                        Vec2::new(
-                            opp_goal_x - Fp::from_milli(attack_sign * 18_200),
-                            Fp::from_milli(3_600),
-                        ),
-                        Vec2::new(
-                            opp_goal_x - Fp::from_milli(attack_sign * 18_200),
-                            Fp::from_milli(-3_600),
-                        ),
-                        // 7 & 8: Stay-Back Counter-Attack Cover Defenders
-                        Vec2::new(Fp::from_milli(-attack_sign * 6_200), Fp::from_milli(7_600)),
-                        Vec2::new(Fp::from_milli(-attack_sign * 6_200), Fp::from_milli(-7_600)),
-                    ]
-                };
+                // One delivery plan for every format, filled in priority order by however many
+                // outfielders the side has: box spots (depths in penalty-area depths, `box_deep`;
+                // lateral offsets around the goal mouth, which is the same 7.32 m in every format),
+                // then the counter-attack cover.
+                let box_spots: [Vec2; 7] = [
+                    // 0: Central Six-Yard / Penalty Corridor
+                    Vec2::new(opp_goal_x - Fp::from_milli(attack_sign * fmt.box_deep(7_400)), Fp::ZERO),
+                    // 1: Near-Post Flicker
+                    Vec2::new(
+                        opp_goal_x - Fp::from_milli(attack_sign * fmt.box_deep(5_200)),
+                        Fp::from_milli(y_sign * 2_500),
+                    ),
+                    // 2: Far-Post Back-Stick Tower
+                    Vec2::new(
+                        opp_goal_x - Fp::from_milli(attack_sign * fmt.box_deep(6_900)),
+                        Fp::from_milli(-y_sign * 3_350),
+                    ),
+                    // 3: Penalty-Spot Late Runner
+                    Vec2::new(
+                        opp_goal_x - Fp::from_milli(attack_sign * fmt.box_deep(10_800)),
+                        Fp::from_milli(-y_sign * 950),
+                    ),
+                    // 4: Short-Corner Winger
+                    Vec2::new(
+                        opp_goal_x - Fp::from_milli(attack_sign * fmt.box_deep(6_800)),
+                        Fp::from_milli(y_sign * (half_wid.to_milli() - fmt.across(7_600))),
+                    ),
+                    // 5 & 6: Edge-of-Box Rebound Shooters
+                    Vec2::new(opp_goal_x - Fp::from_milli(attack_sign * fmt.box_deep(18_200)), Fp::from_milli(3_600)),
+                    Vec2::new(opp_goal_x - Fp::from_milli(attack_sign * fmt.box_deep(18_200)), Fp::from_milli(-3_600)),
+                ];
+                // 7 & 8: Stay-Back Counter-Attack Cover Defenders
+                let cover_spots: [Vec2; 2] = [
+                    Vec2::new(Fp::from_milli(-attack_sign * fmt.along(6_200)), Fp::from_milli(fmt.across(7_600))),
+                    Vec2::new(Fp::from_milli(-attack_sign * fmt.along(6_200)), Fp::from_milli(-fmt.across(7_600))),
+                ];
+                let box_targets: Vec<Vec2> = box_spots.iter().chain(cover_spots.iter()).copied().collect();
 
                 let mut active_box_marks = Vec::new();
                 for (slot, &m_idx) in mates.iter().enumerate() {
@@ -1883,13 +1861,14 @@ impl MatchSimulation {
                 // Defending GK on 6-yard line + defending outfielders marking goal-side inside the box!
                 if !self.state.players[opp.index()][0].sent_off {
                     let d_gk = Vec2::new(
-                        opp_goal_x - Fp::from_milli(attack_sign * (if is_5v5 { 1_300 } else { 1_650 })),
+                        opp_goal_x - Fp::from_milli(attack_sign * crate::ai::GK_CORNER_STANCE_DEPTH_MM),
                         Fp::from_milli(y_sign * 360),
                     );
                     def_out.push((0, d_gk, (spot - d_gk).to_bam()));
                 }
 
-                let min_corner_dist = Fp::from_milli(if is_5v5 { 4_600 } else { 9_250 });
+                // Law 17: opponents at the restart distance from the corner arc.
+                let min_corner_dist = Fp::from_milli(fmt.restart_distance_mm() + RESTART_DISTANCE_MARGIN_MM);
                 let defs: Vec<usize> = (1..self.state.players[opp.index()].len())
                     .filter(|&i| !self.state.players[opp.index()][i].sent_off)
                     .collect();
@@ -1979,26 +1958,19 @@ impl MatchSimulation {
         if kind != RestartKind::FreeKick {
             return Vec::new();
         }
-        let is_5v5 = self.state.format.players_per_side <= 6;
         let half_len = self.state.format.half_length();
         let half_wid = self.state.format.half_width();
         let attack_sign = taking_team.attack_sign(self.state.second_half_swapped());
         let opp_goal = Vec2::new(Fp::from_milli(attack_sign * half_len.to_milli()), Fp::ZERO);
         let dist_to_goal = spot.dist(opp_goal);
-        let max_wall_range = if is_5v5 {
-            Fp::from_milli(24_000)
-        } else {
-            Fp::from_milli(35_000)
-        };
+        // A wall goes up within shooting reach of the goal (the same goal and the same strike in
+        // every format), at the restart distance.
+        let max_wall_range = Fp::from_milli(FREE_KICK_WALL_RANGE_MM);
         if dist_to_goal > max_wall_range || dist_to_goal < Fp::from_milli(5_200) {
             return Vec::new();
         }
 
-        let min_dist = if is_5v5 {
-            Fp::from_milli(4_500)
-        } else {
-            Fp::from_milli(9_150)
-        };
+        let min_dist = Fp::from_milli(self.state.format.restart_distance_mm());
         let to_goal = (opp_goal - spot).normalize_or_zero();
         let perp = Vec2::new(-to_goal.y, to_goal.x);
         let wall_center = spot + to_goal.scale(min_dist);
@@ -2014,13 +1986,11 @@ impl MatchSimulation {
             .collect();
         eligible.sort_by_key(|&(d, i)| (d, i));
 
-        let wall_count = if is_5v5 {
-            2.min(eligible.len())
-        } else if spot.y.abs() > Fp::from_milli(14_000) {
-            3.min(eligible.len())
-        } else {
-            4.min(eligible.len())
-        };
+        // Three men from a wide angle, four from central, never more than half the outfield (two
+        // of Rush's four outfielders; no cap with ten).
+        let by_angle = if spot.y.abs() > Fp::from_milli(14_000) { 3 } else { 4 };
+        let half_outfield = (self.state.format.outfield_per_side() / 2).max(1) as usize;
+        let wall_count = by_angle.min(half_outfield).min(eligible.len());
         if wall_count == 0 {
             return Vec::new();
         }
@@ -2444,7 +2414,7 @@ impl MatchSimulation {
         spot: Vec2,
     ) {
         let s_idx = side.index();
-        let is_5v5 = self.state.format.players_per_side <= 6;
+        let fmt = &self.state.format;
         let half_len = self.state.format.half_length();
         let half_wid = self.state.format.half_width();
         let goal_half_w = self.state.format.goal_half_width();
@@ -2535,7 +2505,8 @@ impl MatchSimulation {
             return;
         }
 
-        let base_depth_mm = if is_5v5 { 5_800 } else { 7_800 };
+        // Delivery zone: depth in penalty-area depths, width around the (identical) goal mouth.
+        let base_depth_mm = fmt.box_deep(7_800);
         let stick_depth_nudge = (-aim_norm.x.mul(Fp::from_int(attack_sign as i32)) - Fp::from_milli(350))
             .clamp(Fp::from_milli(-450), Fp::from_milli(550))
             .mul(Fp::from_milli(3_600));
@@ -2543,7 +2514,7 @@ impl MatchSimulation {
             - Fp::from_int(attack_sign as i32)
                 .mul(Fp::from_milli(base_depth_mm) + stick_depth_nudge);
 
-        let y_span = goal_half_w.mul(Fp::from_milli(if is_5v5 { 1_150 } else { 1_350 }));
+        let y_span = goal_half_w.mul(Fp::from_milli(1_350));
         let zone_y = if charge_norm < Fp::from_milli(360) {
             Fp::from_int(y_sign as i32).mul(y_span.mul(Fp::from_milli(780)))
         } else if charge_norm <= Fp::from_milli(720) {
@@ -2559,7 +2530,7 @@ impl MatchSimulation {
             if idx == taker_idx || mate.sent_off {
                 continue;
             }
-            if (mate.pos.x - opp_goal_x).abs() > Fp::from_milli(if is_5v5 { 13_500 } else { 19_000 }) {
+            if (mate.pos.x - opp_goal_x).abs() > Fp::from_milli(fmt.box_deep(19_000)) {
                 continue;
             }
             let d = mate.pos.dist(ideal_zone);
@@ -5298,7 +5269,7 @@ impl MatchSimulation {
 
                 let mut lead_pos = if in_attacking_wing {
                     let box_x = Fp::from_milli(
-                        attack_sign * (half_len.to_milli() - if is_5v5 { 6_200 } else { 9_200 }),
+                        attack_sign * (half_len.to_milli() - self.state.format.box_deep(9_200)),
                     );
                     let cross_y_span = self.state.format.goal_half_width().mul(Fp::from_milli(1_250));
                     let inward_sign = if kicker_pos.y >= Fp::ZERO { Fp::NEG_ONE } else { Fp::ONE };
@@ -5320,7 +5291,8 @@ impl MatchSimulation {
                     let lead_dist = Fp::from_milli(if is_5v5 { 2_400 } else { 2_800 })
                         + charge_norm.mul(Fp::from_milli(if is_5v5 { 7_800 } else { 9_800 }));
                     let mut raw_lead = mate.pos + space_dir.scale(lead_dist) + mate.vel.scale(Fp::from_milli(240));
-                    let gk_safe_depth = half_len - Fp::from_milli(if is_5v5 { 5_200 } else { 7_400 });
+                    // The keeper's claim zone in front of the (identical) goal: absolute.
+                    let gk_safe_depth = half_len - Fp::from_milli(7_400);
                     if raw_lead.x.mul(Fp::from_int(attack_sign as i32)) > gk_safe_depth
                         && raw_lead.y.abs() <= goal_half_w + Fp::from_milli(2_100)
                         && opp_gk_pos.dist(raw_lead) + Fp::from_milli(900) < mate.pos.dist(raw_lead)
@@ -9117,6 +9089,15 @@ pub const BALL_ROLL_DECEL_MM_S2: i64 = 1_880;
 /// every format (was 610 in 5v5, 585 in 11v11).
 pub const BALL_TURF_RESTITUTION_PM: i64 = 585;
 
+/// Corner taker's default aim: this deep in the penalty area on the reference 16.5 m area
+/// (`MatchFormat::box_deep`).
+pub const CORNER_AIM_DEPTH_MM: i64 = 9_800;
+/// Opponents are placed this far beyond the restart distance (Law 1 circle radius).
+pub const RESTART_DISTANCE_MARGIN_MM: i64 = 100;
+/// A free kick this close to the goal gets a wall (the strike and the goal are the same in every
+/// format; was 24 m in 5v5).
+pub const FREE_KICK_WALL_RANGE_MM: i64 = 35_000;
+
 /// Ticks after a kick during which the kicker cannot touch the ball again (same body, every format;
 /// was 24 in 5v5, 20 in 11v11).
 pub const KICKER_LOCKOUT_TICKS: u8 = 20;
@@ -10408,10 +10389,13 @@ mod tests {
             .skip(1)
             .map(|p| p.pos.dist(Vec2::from_milli(16_000, 1_500)).to_milli())
             .collect();
-        let at_wall_dist = wall_dists.iter().filter(|&&d| (4_350..=4_650).contains(&d)).count();
+        // The wall stands at the format's restart distance (its centre-circle radius, Law 1).
+        let restart_mm = sim_a.state().format.restart_distance_mm();
+        let at_wall_dist =
+            wall_dists.iter().filter(|&&d| (restart_mm - 150..=restart_mm + 150).contains(&d)).count();
         assert!(
             at_wall_dist >= 2,
-            "5v5 direct free kick should form a 2-man defensive wall at 4.5m ({wall_dists:?})"
+            "5v5 free kick should form a 2-man defensive wall at the restart distance {restart_mm} mm ({wall_dists:?})"
         );
 
         // 2. Test Deterministic Live Substitution via `InputFrame::encode_substitution`
