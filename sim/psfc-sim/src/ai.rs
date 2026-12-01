@@ -133,7 +133,9 @@ pub struct LevelProfile {
 /// the keeper's save rate to 49% in Easy-vs-Easy 5v5); Amateur's pass safety is the old Easy -2;
 /// and the knobs new this round (shot gate, patience, aim, sky, shot / pass / pace error, touch,
 /// tackle window, run frequency) were set by measurement against the report's bands and the
-/// requirement that each level beats the one below it.
+/// requirement that each level beats the one below it. The one-model retune (positioning and
+/// execution error at Amateur, Semi-Pro and Legendary, interception read and lane leash at World
+/// Class) restored that ordering once the engager cap stopped the top levels' three-man swarm.
 pub const LEVEL_PROFILES: [LevelProfile; 5] = [
     LevelProfile {
         level: CpuDifficulty::Amateur,
@@ -164,7 +166,7 @@ pub const LEVEL_PROFILES: [LevelProfile; 5] = [
         tackle_cadence: 30,
         tackle_reach_mm: 1_004,
         tackle_window_mm: 0,
-        shape_err_pm: 1_540,
+        shape_err_pm: 1_700,
         intercept_contest_ticks: 6,
         lane_block_leash_mm: 2_400,
         gk_claim_base: 8,
@@ -223,8 +225,8 @@ pub const LEVEL_PROFILES: [LevelProfile; 5] = [
         mark_pull_pm: -50,
         teammate_contain_zone_pm: 0,
         shot_sky_pm: 330,
-        shot_err_pm: 1300,
-        pass_err_pm: 1700,
+        shot_err_pm: 1400,
+        pass_err_pm: 1900,
         pass_pace_err_pm: 180,
         charge_err_units: 3,
         touch_adj_mm_s: -4000,
@@ -306,8 +308,8 @@ pub const LEVEL_PROFILES: [LevelProfile; 5] = [
         tackle_reach_mm: 1_180,
         tackle_window_mm: 580,
         shape_err_pm: 550,
-        intercept_contest_ticks: 22,
-        lane_block_leash_mm: 3_500,
+        intercept_contest_ticks: 24,
+        lane_block_leash_mm: 3_650,
         gk_claim_base: 4,
         gk_sweep_base: 7,
         gk_judgement_err_ticks: 0,
@@ -355,7 +357,7 @@ pub const LEVEL_PROFILES: [LevelProfile; 5] = [
         tackle_cadence: 7,
         tackle_reach_mm: 1_228,
         tackle_window_mm: 620,
-        shape_err_pm: 280,
+        shape_err_pm: 140,
         intercept_contest_ticks: 26,
         lane_block_leash_mm: 3_800,
         gk_claim_base: 3,
@@ -366,10 +368,10 @@ pub const LEVEL_PROFILES: [LevelProfile; 5] = [
         mark_dist_mm: 975,
         mark_pull_pm: 150,
         teammate_contain_zone_pm: 1_000,
-        shot_sky_pm: 200,
-        shot_err_pm: 580,
-        pass_err_pm: 600,
-        pass_pace_err_pm: 70,
+        shot_sky_pm: 170,
+        shot_err_pm: 480,
+        pass_err_pm: 500,
+        pass_pace_err_pm: 60,
         charge_err_units: 0,
         touch_adj_mm_s: 0,
     },
@@ -378,13 +380,9 @@ pub const LEVEL_PROFILES: [LevelProfile; 5] = [
 /// Perception change per Vision point above / below 70 (permille of `see_options_pm`).
 pub const VISION_SEE_PM_PER_POINT: i64 = 12;
 
-/// The Teammate Contain zone on the 5v5 (Rush) pitch, permille of the 11v11 zone: two thirds as
-/// deep. The second man is one of four outfielders there, not one of ten (the counter-press asks 2
-/// behind the ball in 5v5 against 4 in 11v11, `CP_BEHIND_MIN`), so a good user calls him later; on
-/// the 63.7 m pitch the 11v11 zones (own third, own half) would start 21 m and 32 m out. Measured
-/// (Legendary against a World Class side that never calls contain, 12 matches): the own half as
-/// the 5v5 zone +0.58 goals a match, the own third +2.75 [sim-calibrated].
-pub const RUSH_CONTAIN_ZONE_PM: i64 = 667;
+/// The CPU never shoots from beyond this distance (mm): an absolute football distance, the same
+/// in every format (was 22 m in 5v5).
+pub const CPU_MAX_SHOT_DIST_MM: i64 = 30_000;
 
 /// The level profile for `d`.
 #[inline]
@@ -525,12 +523,16 @@ pub struct AiMoveIntent {
     pub trigger_dive: Option<DiveTrigger>,
 }
 
+/// Power-bar curve of a pass (`execute_kick`'s `pref_dist`): an empty bar aims 4.5 m, a full bar
+/// 33 m. The footballer's leg, the same in every format (the former 5v5 curve was 3.8 + 22.5 m).
+pub const PASS_POWER_BASE_MM: i64 = 4_500;
+pub const PASS_POWER_SPAN_MM: i64 = 28_500;
+
 /// Computes exact desired charge ticks (`1..=22`) matching `execute_kick`'s `pref_dist` curve
-/// so CPU passes/lobs arrive crisp at the intended teammate instead of falling short.
-pub fn desired_pass_charge_ticks(dist: Fp, is_5v5: bool, is_lob: bool) -> u8 {
-    let base_mm = if is_5v5 { 3_800 } else { 4_500 };
-    let span_mm = if is_5v5 { 22_500 } else { 28_500 };
-    let raw = (((dist.to_milli() - base_mm).max(0) * 22) / span_mm).clamp(4, 20) as u8;
+/// so CPU passes/lobs arrive crisp at the intended teammate instead of falling short. Power
+/// depends on the distance only, never on the format.
+pub fn desired_pass_charge_ticks(dist: Fp, is_lob: bool) -> u8 {
+    let raw = (((dist.to_milli() - PASS_POWER_BASE_MM).max(0) * 22) / PASS_POWER_SPAN_MM).clamp(4, 20) as u8;
     if is_lob {
         raw.clamp(9, 19)
     } else {
@@ -558,13 +560,12 @@ pub fn predict_ball_3d_at_ticks(state: &MatchState, ticks_ahead: u32) -> Vec3 {
     let mut vel = state.ball.vel;
     let mut spin_side = state.ball.spin_side;
     let mut spin_top = state.ball.spin_top;
-    let is_5v5 = state.format.players_per_side <= 6;
     let half_len = state.format.half_length();
     let half_wid = state.format.half_width();
 
     let steps = ticks_ahead.min(96);
     for _ in 0..steps {
-        step_free_ball_kinematics(&mut pos, &mut vel, &mut spin_side, &mut spin_top, is_5v5);
+        step_free_ball_kinematics(&mut pos, &mut vel, &mut spin_side, &mut spin_top);
         let clamped_xy = pos.xy().clamp_box(half_len, half_wid);
         pos.x = clamped_xy.x;
         pos.y = clamped_xy.y;
@@ -600,7 +601,6 @@ pub fn choose_safe_gk_distribution(state: &MatchState, side: TeamSide) -> (u16, 
     let s_idx = side.index();
     let opp_idx = side.opponent().index();
     let gk_pos = state.players[s_idx][0].pos;
-    let is_5v5 = state.format.players_per_side <= 6;
     let attack_sign = side.attack_sign(state.second_half_swapped());
     let forward_vec = Vec2::new(Fp::from_int(attack_sign as i32), Fp::ZERO);
 
@@ -634,7 +634,8 @@ pub fn choose_safe_gk_distribution(state: &MatchState, side: TeamSide) -> (u16, 
         }
 
         let fwd_gain = (mate.pos.x - gk_pos.x).mul(Fp::from_int(attack_sign as i32));
-        let short_max = Fp::from_milli(if is_5v5 { 26_000 } else { 32_000 });
+        // A short distribution reaches 32 m: the keeper's leg, not the pitch, sets it.
+        let short_max = Fp::from_milli(32_000);
         if dist <= short_max
             && lane_clear >= Fp::from_milli(2_400)
             && opp_clear >= Fp::from_milli(3_100)
@@ -655,12 +656,12 @@ pub fn choose_safe_gk_distribution(state: &MatchState, side: TeamSide) -> (u16, 
     }
 
     if let Some((dir, dist, _)) = best_short {
-        let charge = desired_pass_charge_ticks(dist, is_5v5, false) as u16;
+        let charge = desired_pass_charge_ticks(dist, false) as u16;
         return (BTN_PASS, charge_units_to_ticks(charge.clamp(6, 18), BTN_PASS), dir);
     }
 
     if let Some((dir, dist, _)) = best_long {
-        let charge = desired_pass_charge_ticks(dist, is_5v5, true) as u16;
+        let charge = desired_pass_charge_ticks(dist, true) as u16;
         return (BTN_LOB, charge_units_to_ticks(charge.clamp(11, 19), BTN_LOB), dir);
     }
 
@@ -784,6 +785,31 @@ pub fn goalkeeper_profile(state: &MatchState, side: TeamSide) -> GkProfile {
     }
 }
 
+/// The keeper treats an opposing carrier within this distance of the goal centre as a shooting
+/// threat (mm), and reacts to a shot struck within `GK_SHOT_REACT_DIST_MM` of his line. Absolute
+/// football distances, the same in every format (were 20 m and 26.5 m in 5v5).
+pub const GK_SHOOTING_RANGE_MM: i64 = 25_000;
+pub const GK_SHOT_REACT_DIST_MM: i64 = 31_000;
+
+/// Keeper distances from his own goal line (mm). The goal frame is the same 7.32 x 2.44 m in every
+/// format, so these are absolute (the former 5v5 values were 1380-3800 / 22 m / 880 / 1250 /
+/// 1450 / 900 / 3800 mm).
+/// Set-position arc: depth from `GK_ARC_MIN_MM` (ball close) to `GK_ARC_MAX_MM` (ball at the
+/// plateau distance `GK_ARC_PLATEAU_MM` or farther).
+const GK_ARC_MIN_MM: i64 = 1_450;
+const GK_ARC_MAX_MM: i64 = 4_250;
+const GK_ARC_PLATEAU_MM: i64 = 28_000;
+/// Shallowest set depth.
+const GK_MIN_SET_DEPTH_MM: i64 = 950;
+/// Ready stance for a high ball the keeper will not claim.
+const GK_CROSS_HOLD_DEPTH_MM: i64 = 1_450;
+/// Dead-ball stance at an opposing corner (also where `sim.rs` places him).
+pub const GK_CORNER_STANCE_DEPTH_MM: i64 = 1_650;
+/// Dead-ball stance at an opposing free kick near the box.
+const GK_FREE_KICK_STANCE_DEPTH_MM: i64 = 1_000;
+/// Holding the ball: step to this depth toward the outlet angle.
+const GK_POSSESSION_DEPTH_MM: i64 = 4_600;
+
 /// Own-goal relative geometry: `depth` is distance from the own goal line into the pitch.
 #[derive(Clone, Copy)]
 struct GkGeo {
@@ -794,7 +820,6 @@ struct GkGeo {
     box_hw: Fp,
     ga_depth: Fp,
     ga_hw: Fp,
-    is_5v5: bool,
 }
 
 impl GkGeo {
@@ -802,7 +827,7 @@ impl GkGeo {
         let attack_sign = side.attack_sign(state.second_half_swapped());
         let half_len = state.format.half_length();
         let box_depth = state.format.penalty_box_depth();
-        let ga_depth = Fp::from_milli(state.format.penalty_box_depth_mm / 3);
+        let ga_depth = Fp::from_milli(state.format.goal_area_depth_mm());
         let goal_hw = state.format.goal_half_width();
         Self {
             goal_x: Fp::from_milli(-attack_sign * half_len.to_milli()),
@@ -812,7 +837,6 @@ impl GkGeo {
             box_hw: state.format.penalty_box_half_width(),
             ga_depth,
             ga_hw: goal_hw + ga_depth,
-            is_5v5: state.format.players_per_side <= 6,
         }
     }
 
@@ -889,10 +913,10 @@ struct LooseRead {
 const NO_REACH_TICKS: i64 = 200;
 
 /// First waypoint tick `p` can reach with the ball no higher than `reach_z`.
-fn first_reach_ticks(p: &PlayerState, waypoints: &[Vec3; 21], is_5v5: bool, reach_z: Fp) -> i64 {
+fn first_reach_ticks(p: &PlayerState, waypoints: &[Vec3; 21], reach_z: Fp) -> i64 {
     for (i, pt3) in waypoints.iter().enumerate() {
         let t = (i as u32 + 1) * 4;
-        if pt3.z <= reach_z && estimate_ticks_to_point(p, pt3.xy(), is_5v5) <= t {
+        if pt3.z <= reach_z && estimate_ticks_to_point(p, pt3.xy()) <= t {
             return t as i64;
         }
     }
@@ -926,7 +950,7 @@ fn read_loose_ball(
         if pt3.z > reach_z {
             continue;
         }
-        let need = estimate_ticks_to_point(gk, pt, geo.is_5v5) as i64 + err;
+        let need = estimate_ticks_to_point(gk, pt) as i64 + err;
         if need <= t {
             found = Some((pt, t));
             break;
@@ -936,13 +960,13 @@ fn read_loose_ball(
     let mut opp_t = NO_REACH_TICKS;
     for op in state.players[side.opponent().index()].iter().skip(1) {
         if !op.sent_off {
-            opp_t = opp_t.min(first_reach_ticks(op, waypoints, geo.is_5v5, opp_reach_z));
+            opp_t = opp_t.min(first_reach_ticks(op, waypoints, opp_reach_z));
         }
     }
     let mut mate_t = NO_REACH_TICKS;
     for mate in state.players[side.index()].iter().skip(1) {
         if !mate.sent_off {
-            mate_t = mate_t.min(first_reach_ticks(mate, waypoints, geo.is_5v5, Fp::from_milli(2_300)));
+            mate_t = mate_t.min(first_reach_ticks(mate, waypoints, Fp::from_milli(2_300)));
         }
     }
     Some(LooseRead {
@@ -986,7 +1010,8 @@ fn gk_shot_save(
     let ball_vel_xy = state.ball.vel.xy();
     let vel_toward_goal = -ball_vel_xy.x.mul(geo.into);
     let dist_ball_to_goal_x = geo.depth(ball_xy).abs();
-    let max_shot_react_dist = Fp::from_milli(if geo.is_5v5 { 26_500 } else { 31_000 });
+    // The keeper reacts to a shot struck within 31 m of his line: the same strike, the same goal.
+    let max_shot_react_dist = Fp::from_milli(GK_SHOT_REACT_DIST_MM);
     let live_shot = state.ball.shot_launched_tick > 0;
     // A fast ball on frame (deflection / header) counts as a shot even without a struck-shot flag.
     let on_frame_fast = vel_toward_goal > Fp::from_milli(9_000) && {
@@ -1051,7 +1076,7 @@ fn gk_shot_save(
         let mut spin_top = state.ball.spin_top;
         let mut t = 0_u32;
         while t < 60 && (pos.x - hands_x).mul(geo.into) > Fp::ZERO {
-            step_free_ball_kinematics(&mut pos, &mut vel, &mut spin_side, &mut spin_top, geo.is_5v5);
+            step_free_ball_kinematics(&mut pos, &mut vel, &mut spin_side, &mut spin_top);
             t += 1;
         }
         (t.max(1), pos)
@@ -1275,10 +1300,12 @@ fn gk_set_target(geo: &GkGeo, profile: &GkProfile, ball_xy: Vec2) -> Vec2 {
     let to_ball = ball_xy - anchor;
     let dist_ab = to_ball.len().max(Fp::ONE);
     let dir_ab = to_ball.normalize_or_zero();
-    let (min_arc_mm, max_arc_mm) = if geo.is_5v5 { (1_380, 3_800) } else { (1_450, 4_250) };
+    // The goal frame (7.32 x 2.44 m) is the same in every format, so the keeper's distances from
+    // his line are too (`docs/one-player-model.md`, category B).
+    let (min_arc_mm, max_arc_mm) = (GK_ARC_MIN_MM, GK_ARC_MAX_MM);
     let d_mm = dist_ab.to_milli();
     // Depth grows with ball distance up to a plateau (no in-out stepping on every midfield pass).
-    let plateau_mm = if geo.is_5v5 { 22_000 } else { 28_000 };
+    let plateau_mm = GK_ARC_PLATEAU_MM;
     let base_mm = min_arc_mm
         + ((d_mm.clamp(4_000, plateau_mm) - 4_000) * (max_arc_mm - min_arc_mm)) / (plateau_mm - 4_000);
     // Positioning bonus ramps in from 5m to 12m of ball distance (no bonus point-blank).
@@ -1286,12 +1313,10 @@ fn gk_set_target(geo: &GkGeo, profile: &GkProfile, ball_xy: Vec2) -> Vec2 {
     let r_mm = (base_mm + (profile.set_depth_bonus_mm * ramp_permille) / 1_000)
         .min(geo.max_set_depth().to_milli())
         .min(d_mm - 1_000)
-        .max(if geo.is_5v5 { 880 } else { 950 });
+        .max(GK_MIN_SET_DEPTH_MM);
     let raw = anchor + dir_ab.scale(Fp::from_milli(r_mm));
     let max_y = (geo.goal_hw - Fp::from_milli(220)).max(Fp::from_milli(850));
-    let depth = geo
-        .depth(raw)
-        .max(Fp::from_milli(if geo.is_5v5 { 880 } else { 950 }));
+    let depth = geo.depth(raw).max(Fp::from_milli(GK_MIN_SET_DEPTH_MM));
     geo.point(depth, raw.y.clamp(-max_y, max_y))
 }
 
@@ -1307,7 +1332,7 @@ fn gk_cross_hold_target(state: &MatchState, side: TeamSide, geo: &GkGeo, landing
     let corner_live = state.restart_touch_state.is_some_and(|rt| {
         rt.kind == Some(RestartKind::CornerKick) && rt.taker_side == side.opponent()
     });
-    let depth = Fp::from_milli(if geo.is_5v5 { 1_250 } else { 1_450 });
+    let depth = Fp::from_milli(GK_CROSS_HOLD_DEPTH_MM);
     let max_y = geo.goal_hw - Fp::from_milli(600);
     let y = if corner_live {
         Fp::from_milli(if landing.y >= Fp::ZERO { 420 } else { -420 })
@@ -1332,7 +1357,7 @@ pub fn goalkeeper_set_piece_stance(state: &MatchState, side: TeamSide) -> Option
     let geo = GkGeo::new(state, side);
     match kind {
         RestartKind::CornerKick => Some(geo.point(
-            Fp::from_milli(if geo.is_5v5 { 1_450 } else { 1_650 }),
+            Fp::from_milli(GK_CORNER_STANCE_DEPTH_MM),
             Fp::from_milli(if spot.y >= Fp::ZERO { 420 } else { -420 }),
         )),
         RestartKind::PenaltyKick => Some(geo.point(Fp::from_milli(100), Fp::ZERO)),
@@ -1342,7 +1367,7 @@ pub fn goalkeeper_set_piece_stance(state: &MatchState, side: TeamSide) -> Option
             let far_shift = Fp::from_milli(if spot.y >= Fp::ZERO { -450 } else { 450 });
             let max_y = geo.goal_hw - Fp::from_milli(400);
             Some(geo.point(
-                Fp::from_milli(if geo.is_5v5 { 900 } else { 1_000 }),
+                Fp::from_milli(GK_FREE_KICK_STANCE_DEPTH_MM),
                 (anchor.y + far_shift).clamp(-max_y, max_y),
             ))
         }
@@ -1360,7 +1385,9 @@ fn gk_one_v_one_carrier(state: &MatchState, side: TeamSide, geo: &GkGeo, staying
     let carrier = &state.players[o_side.index()][o_idx];
     let c = state.ball.pos.xy();
     let c_depth = geo.depth(c);
-    let extra = Fp::from_milli(if geo.is_5v5 { 2_500 } else { 3_500 })
+    // The 1v1 reading zone ends a fixed fraction of the penalty area beyond its edge (3.5 m of
+    // the 16.5 m area): the keeper reads it against the area he may handle in.
+    let extra = Fp::from_milli(state.format.box_deep(3_500))
         + if staying { Fp::from_milli(3_000) } else { Fp::ZERO };
     if c_depth > geo.box_depth + extra
         || c_depth < Fp::from_milli(600)
@@ -1682,7 +1709,7 @@ fn select_goalkeeper_scenario(
     if state.ball.owner == Some((side, 0)) {
         let (_, _, safe_aim) = choose_safe_gk_distribution(state, side);
         let target = geo.point(
-            Fp::from_milli(if geo.is_5v5 { 3_800 } else { 4_600 }),
+            Fp::from_milli(GK_POSSESSION_DEPTH_MM),
             safe_aim.y.mul(Fp::from_milli(1_600)).clamp(-geo.goal_hw, geo.goal_hw),
         );
         let delta = target - p.pos;
@@ -1846,7 +1873,7 @@ fn select_goalkeeper_scenario(
         };
     }
     // Feet set: never sprint outward in Set; jockey near the target and whenever the carrier is in range.
-    let shooting_range = Fp::from_milli(if geo.is_5v5 { 20_000 } else { 25_000 });
+    let shooting_range = Fp::from_milli(GK_SHOOTING_RANGE_MM);
     let threat = state.ball.owner.is_some_and(|(s, _)| s == side.opponent())
         && ball_xy.dist(geo.goal_center()) <= shooting_range;
     let outward = geo.depth(target) > geo.depth(p.pos) + Fp::from_milli(300);
@@ -1869,7 +1896,7 @@ fn select_goalkeeper_scenario(
 }
 
 /// Two-phase agile time-to-ball estimator (Bastiaan Konings' momentum phase -> max sprint circle).
-pub fn estimate_ticks_to_point(p: &crate::state::PlayerState, target: Vec2, is_5v5: bool) -> u32 {
+pub fn estimate_ticks_to_point(p: &crate::state::PlayerState, target: Vec2) -> u32 {
     // Phase 1: ~9 ticks (150ms) carrying current momentum vector while turning hips
     let momentum_end = p.pos + p.vel.scale(Fp::from_milli(140));
     let rem_dist = momentum_end.dist(target);
@@ -1878,7 +1905,7 @@ pub fn estimate_ticks_to_point(p: &crate::state::PlayerState, target: Vec2, is_5
     }
     let pace_mm_s = 5_450 + (p.attributes.pace as i64) * 26;
     let stam_scale = 760 + (p.stamina_permille as i64) * 240 / 1_000;
-    let sprint_mult = if is_5v5 { 1_205 } else { 1_220 };
+    let sprint_mult = 1_000 + crate::avoidance::MAX_SPRINT_BONUS_PM;
     let max_speed_mm_s = (((pace_mm_s * stam_scale) / 1_000) * sprint_mult) / 1_000;
     let eff_dist_mm = (rem_dist.to_milli() - 520).max(0);
     let sprint_ticks = ((eff_dist_mm * 60) / max_speed_mm_s.max(3_500)) as u32;
@@ -1907,7 +1934,6 @@ pub fn sample_ball_3d_waypoints(state: &MatchState) -> [Vec3; 21] {
     let mut vel = state.ball.vel;
     let mut spin_side = state.ball.spin_side;
     let mut spin_top = state.ball.spin_top;
-    let is_5v5 = state.format.players_per_side <= 6;
     let half_len = state.format.half_length();
     let half_wid = state.format.half_width();
     let mut settled = pos.z <= Fp::from_milli(10) && vel.xy().len_sq() < Fp::from_milli(25) && vel.z.abs() <= Fp::from_milli(50);
@@ -1915,7 +1941,7 @@ pub fn sample_ball_3d_waypoints(state: &MatchState) -> [Vec3; 21] {
     for slot in &mut out {
         if !settled {
             for _ in 0..4 {
-                step_free_ball_kinematics(&mut pos, &mut vel, &mut spin_side, &mut spin_top, is_5v5);
+                step_free_ball_kinematics(&mut pos, &mut vel, &mut spin_side, &mut spin_top);
                 let clamped_xy = pos.xy().clamp_box(half_len, half_wid);
                 pos.x = clamped_xy.x;
                 pos.y = clamped_xy.y;
@@ -1934,14 +1960,13 @@ pub fn sample_ball_3d_waypoints(state: &MatchState) -> [Vec3; 21] {
 pub fn best_intercept_from_waypoints(
     p: &PlayerState,
     waypoints: &[Vec3; 21],
-    is_5v5: bool,
     is_gk: bool,
 ) -> (Vec2, u32) {
     let mut fallback = (waypoints[0].xy(), 96_u32);
     for (i, pt3) in waypoints.iter().enumerate() {
         let t = (i as u32 + 1) * 4;
         let pt = pt3.xy();
-        let need = estimate_ticks_to_point(p, pt, is_5v5);
+        let need = estimate_ticks_to_point(p, pt);
         fallback = (pt, need);
         if need <= t && (is_gk || pt3.z <= Fp::from_milli(2_250)) {
             return (pt, t);
@@ -1957,14 +1982,13 @@ pub fn best_ball_intercept_for_player(
     idx: usize,
 ) -> (Vec2, u32) {
     let p = &state.players[side.index()][idx];
-    let is_5v5 = state.format.players_per_side <= 6;
     if state.ball.owner.is_some() {
         let pt = predict_ball_xy_at_ticks(state, 8);
-        let t = estimate_ticks_to_point(p, pt, is_5v5);
+        let t = estimate_ticks_to_point(p, pt);
         return (pt, t);
     }
     let waypoints = sample_ball_3d_waypoints(state);
-    best_intercept_from_waypoints(p, &waypoints, is_5v5, idx == 0)
+    best_intercept_from_waypoints(p, &waypoints, idx == 0)
 }
 
 #[inline]
@@ -2347,8 +2371,7 @@ fn better_placed_mate(state: &MatchState, side: TeamSide, carrier: usize, own_q:
     let me = &state.players[side.index()][carrier];
     let attack_sign = side.attack_sign(state.second_half_swapped());
     let onside_x = compute_onside_limit_x(state, side).to_milli() * attack_sign;
-    let half_len_mm = state.format.half_length().to_milli();
-    let offside_zone_mm = if state.format.players_per_side <= 6 { half_len_mm / 3 } else { 0 };
+    let offside_zone_mm = crate::referee::RulesProfile::of(state).offside_zone_mm(&state.format);
     let opps = &state.players[side.opponent().index()];
     let mut best: Option<(i64, Vec2)> = None;
     for (i, mate) in state.players[side.index()].iter().enumerate().skip(1) {
@@ -2550,7 +2573,7 @@ pub fn generate_cpu_input(
     let side_idx = side.index();
     let ctrl_idx = state.controlled_idx[side_idx];
     let me = &state.players[side_idx][ctrl_idx];
-    let is_5v5 = state.format.players_per_side <= 6;
+    let fmt = &state.format;
     let attack_sign = side.attack_sign(state.second_half_swapped());
     let half_len = state.format.half_length();
     let half_wid = state.format.half_width();
@@ -2641,7 +2664,8 @@ pub fn generate_cpu_input(
                         } else {
                             let pen_x = Fp::from_milli(
                                 attack_sign
-                                    * (half_len.to_milli() - if is_5v5 { 5_800 } else { 9_800 }),
+                                    * (half_len.to_milli()
+                                        - state.format.box_deep(crate::sim::CORNER_AIM_DEPTH_MM)),
                             );
                             (BTN_LOB, (Vec2::new(pen_x, Fp::ZERO) - spot).normalize_or_zero())
                         }
@@ -2679,9 +2703,11 @@ pub fn generate_cpu_input(
                         (gk_btn, gk_aim)
                     }
                     RestartKind::FreeKick => {
-                        // EA SPORTS FC 25 *5v5 Rush*: all 5v5 Free Kicks (and any IFAB indirect FK) MUST be passed to a teammate!
-                        let is_indirect_fk =
-                            is_5v5 || state.restart_touch_state.is_some_and(|rt| rt.indirect);
+                        // Rush free kicks are always indirect ("shooting directly at the goal is not
+                        // allowed", EA FC 25 Rush Deep Dive), as is any IFAB indirect free kick:
+                        // pass to a teammate.
+                        let is_indirect_fk = !crate::referee::RulesProfile::of(state).direct_free_kicks()
+                            || state.restart_touch_state.is_some_and(|rt| rt.indirect);
                         let goal_vec = Vec2::new(opp_goal_x, Fp::ZERO) - spot;
                         if !is_indirect_fk && goal_vec.len() <= Fp::from_milli(25_000) {
                             (BTN_SHOOT | BTN_FINESSE, goal_vec.normalize_or_zero())
@@ -2863,8 +2889,9 @@ pub fn generate_cpu_input(
         let dist_to_goal = me.pos.dist(goal_center).max(Fp::ONE);
         let dx_goal = (opp_goal_x - me.pos.x).abs();
         let cos_goal_angle = dx_goal.div(dist_to_goal);
-        // Never shoot from beyond 30 m (22 m on the 5v5 pitch).
-        let max_shot_dist = Fp::from_milli(if is_5v5 { 22_000 } else { 30_000 });
+        // Never shoot from beyond 30 m, whatever the pitch: the goal and the strike are the same,
+        // so a shorter pitch simply puts more of it within range.
+        let max_shot_dist = Fp::from_milli(CPU_MAX_SHOT_DIST_MM);
 
         let urgent_press = lp.urgent_press
             && nearest_opp_dist < Fp::from_milli(1_850)
@@ -2928,7 +2955,7 @@ pub fn generate_cpu_input(
                     let aim = (shot_target - me.pos).normalize_or_zero();
                     let gk_off_line = (opp_gk.pos.x - opp_goal_x).abs();
                     let shot_btns = if lp.chip_shot
-                        && gk_off_line > Fp::from_milli(if is_5v5 { 4_400 } else { 5_800 })
+                        && gk_off_line > Fp::from_milli(5_800)
                         && dist_to_goal > Fp::from_milli(7_500)
                         && nearest_opp_dist > Fp::from_milli(1_800)
                     {
@@ -2957,7 +2984,8 @@ pub fn generate_cpu_input(
         // 2. Byline Cutback Pass & Wing Crossing Zone:
         //    When wide near the endline/box (`!good_shot_angle`), look FIRST for a crisp ground cutback to a central box teammate!
         let prog_x = me.pos.x.mul(Fp::from_int(attack_sign as i32));
-        let in_byline_cutback_zone = prog_x > half_len - Fp::from_milli(if is_5v5 { 11_500 } else { 15_500 })
+        // Cut-back zone (absolute: the goal mouth it serves is the same in every format).
+        let in_byline_cutback_zone = prog_x > half_len - Fp::from_milli(15_500)
             && me.pos.y.abs() > goal_half_w + Fp::from_milli(700);
         if on_decision_beat && in_byline_cutback_zone && sees_option(state, side, lp, me.attributes.vision(), 0, 1) {
             let mut best_cutback: Option<(Vec2, Fp)> = None;
@@ -2966,7 +2994,7 @@ pub fn generate_cpu_input(
                     continue;
                 }
                 let mate_dx_g = (opp_goal_x - mate.pos.x).abs();
-                if mate_dx_g > Fp::from_milli(if is_5v5 { 14_000 } else { 18_500 })
+                if mate_dx_g > Fp::from_milli(18_500)
                     || mate.pos.y.abs() > state.format.penalty_box_half_width()
                 {
                     continue;
@@ -3002,15 +3030,16 @@ pub fn generate_cpu_input(
         let in_wing_cross_zone = prog_x > half_len.mul(Fp::from_milli(440))
             && me.pos.y.abs() > state.format.penalty_box_half_width().mul(Fp::from_milli(700));
         if on_decision_beat && in_wing_cross_zone && sees_option(state, side, lp, me.attributes.vision(), 0, 2) {
+            // Cross target and box runners: inside the penalty area, in penalty-area depths.
             let box_spot = Vec2::new(
-                Fp::from_milli(attack_sign * (half_len.to_milli() - if is_5v5 { 6_200 } else { 9_600 })),
+                Fp::from_milli(attack_sign * (half_len.to_milli() - fmt.box_deep(9_600))),
                 Fp::ZERO,
             );
             let mut has_box_runner = false;
             for (m_idx, mate) in state.players[side_idx].iter().enumerate().skip(1) {
                 if m_idx != ctrl_idx
                     && !mate.sent_off
-                    && (mate.pos.x - opp_goal_x).abs() <= Fp::from_milli(if is_5v5 { 13_500 } else { 20_000 })
+                    && (mate.pos.x - opp_goal_x).abs() <= Fp::from_milli(fmt.box_deep(20_000))
                     && mate.pos.y.abs() <= state.format.penalty_box_half_width()
                 {
                     has_box_runner = true;
@@ -3030,7 +3059,7 @@ pub fn generate_cpu_input(
         // 3. Time-To-Intercept (`TTI`) & Rush Offside-Aware Pass / Through-Ball / Switch Evaluation!
         if on_decision_beat {
             let in_own_half = prog_x < Fp::ZERO;
-            let offside_zone_mm = if is_5v5 { half_len.to_milli() / 3 } else { 0 };
+            let offside_zone_mm = crate::referee::RulesProfile::of(state).offside_zone_mm(&state.format);
             let onside_limit_proj = compute_onside_limit_x(state, side).to_milli() * attack_sign;
             let recent_passer_id = state
                 .ball
@@ -3070,12 +3099,12 @@ pub fn generate_cpu_input(
                         continue;
                     }
                 } else if dist_feet < Fp::from_milli(2_600)
-                    || dist_feet > Fp::from_milli(if is_5v5 { 31_000 } else { 36_000 })
+                    || dist_feet > Fp::from_milli(36_000)
                 {
                     continue;
                 }
 
-                // Never pass to an offside teammate (respecting 5v5 Rush `1/3` offside line)!
+                // Never pass to an offside teammate (past the rule book's offside zone line)!
                 let mate_proj = mate.pos.x.to_milli() * attack_sign;
                 let my_proj = me.pos.x.to_milli() * attack_sign;
                 if state.rules.offsides_enabled
@@ -3088,7 +3117,8 @@ pub fn generate_cpu_input(
                 }
 
                 let feet_target = mate.pos + mate.vel.scale(Fp::from_milli(200));
-                let lead_step = Fp::from_milli(if is_5v5 { 3_600 } else { 5_200 });
+                // Through-ball lead: an absolute distance into the runner's path.
+                let lead_step = Fp::from_milli(5_200);
                 let committed_end = matches!(run_roles.get(m_idx).copied(), Some(RUN_PENETRATE | RUN_CALLED))
                     .then(|| run_ends.get(m_idx).copied())
                     .flatten();
@@ -3134,7 +3164,7 @@ pub fn generate_cpu_input(
                         && m_idx != 0;
 
                     let avg_ball_spd_mm_s: i64 = if will_drive { 18_400 } else { 15_400 };
-                    let mate_arrive_ticks = estimate_ticks_to_point(mate, cand_pt, is_5v5) as i32;
+                    let mate_arrive_ticks = estimate_ticks_to_point(mate, cand_pt) as i32;
                     let total_ball_ticks = ((d_cand.to_milli() * 60) / avg_ball_spd_mm_s).max(4) as i32;
                     let recv_ready_ticks = mate_arrive_ticks.max(total_ball_ticks);
 
@@ -3147,7 +3177,7 @@ pub fn generate_cpu_input(
                             continue;
                         }
                         receiver_space = receiver_space.min(opp.pos.dist(cand_pt));
-                        let opp_to_end = estimate_ticks_to_point(opp, cand_pt, is_5v5) as i32;
+                        let opp_to_end = estimate_ticks_to_point(opp, cand_pt) as i32;
                         worst_margin_ticks = worst_margin_ticks.min(opp_to_end - recv_ready_ticks);
 
                         if o_idx != 0 {
@@ -3162,7 +3192,7 @@ pub fn generate_cpu_input(
                                 let ball_t_at_proj =
                                     ((proj.to_milli() * 60) / (avg_ball_spd_mm_s + 2_400)).max(2) as i32;
                                 let opp_t_to_lane =
-                                    estimate_ticks_to_point(opp, closest_pt, is_5v5) as i32;
+                                    estimate_ticks_to_point(opp, closest_pt) as i32;
                                 worst_margin_ticks =
                                     worst_margin_ticks.min(opp_t_to_lane - ball_t_at_proj);
                             }
@@ -3194,7 +3224,7 @@ pub fn generate_cpu_input(
                         && committed_end.is_none()
                         && m_idx != 0
                         && sees_option(state, side, lp, me.attributes.vision(), m_idx, 4)
-                        && d_cand >= Fp::from_milli(if is_5v5 { 21_000 } else { 26_000 })
+                        && d_cand >= Fp::from_milli(26_000)
                         && (cand_pt.y - me.pos.y).abs() >= Fp::from_milli(12_000)
                         && receiver_space >= Fp::from_milli(6_800);
 
@@ -3287,11 +3317,8 @@ pub fn generate_cpu_input(
             }
 
             // Deep defensive-third safety clearance ONLY when heavily swarmed with zero safe pass outlets!
-            let clear_line = if is_5v5 {
-                -half_len.div(Fp::from_int(3))
-            } else {
-                -half_len.mul(Fp::from_milli(550))
-            };
+            // Deep in our own half: 55 % of the half-length from halfway, on any pitch.
+            let clear_line = -half_len.mul(Fp::from_milli(550));
             if prog_x < clear_line && nearest_opp_dist < Fp::from_milli(1_550) {
                 let clear_y = if me.pos.y >= Fp::ZERO {
                     Fp::from_milli(380)
@@ -3342,7 +3369,7 @@ pub fn generate_cpu_input(
     // no AI cover; `update_team_plan` 4).
     let covering = opp_owns_ball && plan_presser != AI_NONE && state.teammate_contain_idx[side_idx] != Some(ctrl_idx);
     let (move_dir, mut buttons) = if engage {
-        cpu_engage_move(state, side, difficulty, me, ctrl_idx, is_5v5, own_goal_x)
+        cpu_engage_move(state, side, difficulty, me, ctrl_idx, own_goal_x)
     } else if covering {
         let ctx = ShapeCtx::new(state, side);
         let pt = cover_point(&ctx, state.ball.pos.xy(), state.players[side_idx][plan_presser as usize].pos);
@@ -3376,11 +3403,9 @@ pub fn generate_cpu_input(
     // defend, press the player, stay back, or use double contain"). The level sets how far from
     // goal it starts (`teammate_contain_zone_pm`); the sim picks the mate and never pulls a back
     // liner off a runner he owns, and the mate's contain stamina limits how long it can be held.
-    let contain_zone_pm = if is_5v5 {
-        lp.teammate_contain_zone_pm * RUSH_CONTAIN_ZONE_PM / 1_000
-    } else {
-        lp.teammate_contain_zone_pm
-    };
+    // The zone is a fraction of the half-length from our goal line (World Class: our third,
+    // Legendary: our half), so it scales with the pitch by itself.
+    let contain_zone_pm = lp.teammate_contain_zone_pm;
     if engage
         && opp_owns_ball
         && contain_zone_pm > 0
@@ -3433,7 +3458,6 @@ fn cpu_engage_move(
     difficulty: CpuDifficulty,
     me: &PlayerState,
     ctrl_idx: usize,
-    is_5v5: bool,
     own_goal_x: Fp,
 ) -> (Vec2, u16) {
     let ball_xy = state.ball.pos.xy();
@@ -3444,7 +3468,7 @@ fn cpu_engage_move(
         my_intercept = if my_dist <= Fp::from_milli(1_500) && state.ball.pos.z <= Fp::from_milli(900) {
             predict_ball_xy_at_ticks(state, 3)
         } else {
-            smooth_ball_intercept(me, &sample_ball_3d_waypoints(state), is_5v5)
+            smooth_ball_intercept(me, &sample_ball_3d_waypoints(state))
         };
     }
 
@@ -3513,11 +3537,7 @@ pub(crate) fn compute_onside_limit_x(state: &MatchState, attacking_side: TeamSid
     if !state.rules.offsides_enabled {
         return Fp::from_milli(attack_sign * (half_len.to_milli() - 1_800));
     }
-    let min_offside_zone = if state.format.players_per_side <= 6 {
-        half_len.to_milli() / 3
-    } else {
-        0
-    };
+    let min_offside_zone = crate::referee::RulesProfile::of(state).offside_zone_mm(&state.format);
     let opp_side = attacking_side.opponent();
     let mut opp_proj: Vec<i64> = state.players[opp_side.index()]
         .iter()
@@ -3620,12 +3640,15 @@ pub fn player_style(p: &PlayerState) -> PlayerStyle {
 /// Medium 50 / High 75 centres) [official FIFA 11 attribute; band edges estimate].
 const DWR_LOW_MAX: i64 = 37;
 const DWR_HIGH_MIN: i64 = 63;
-/// Superiority radius around the ball for the counter-press decision (10 m; 5v5 7 m) [peer-reviewed
-/// Bauer & Anzer 2021; 5v5 scaling estimate].
-const CP_SUPERIORITY_MM: [i64; 2] = [10_000, 7_000];
-/// Own outfielders behind the ball needed to counter-press: >= 4 (11v11), >= 2 (5v5)
-/// [peer-reviewed; 5v5 estimate].
-const CP_BEHIND_MIN: [usize; 2] = [4, 2];
+/// Superiority radius around the ball for the counter-press decision: 10 m with ten outfielders a
+/// side on 105 x 68 m, scaled by the space per outfielder (`MatchFormat::spacing`) [peer-reviewed
+/// Bauer & Anzer 2021].
+const CP_SUPERIORITY_MM: i64 = 10_000;
+/// Own outfielders behind the ball needed to counter-press: four in ten [peer-reviewed], i.e.
+/// `ceil(0.4 x outfield)` (4 of 10 in 11v11, 2 of 4 in Rush).
+fn cp_behind_min(fmt: &crate::config::MatchFormat) -> i64 {
+    (4 * fmt.outfield_per_side() + 9) / 10
+}
 /// Counter-press window 180 ticks x style (Press 1.2 / Possession 1.0 / Counter 0.6) x work rate,
 /// floor 90. The report's 300 / floor 180 [peer-reviewed 5 s; official FIFA 19 7 s] was measured
 /// worse here (11v11, 16 seeds, stamina fixed: behind-ball at 3 s / 6 s -2 pt, line_x_std +0.6 m):
@@ -3681,11 +3704,19 @@ const HI_WINDOW_TICKS: u32 = 3_600;
 const HI_PEAK_MM: u32 = 300_000;
 const FATIGUE_PM: i64 = 650;
 const FATIGUE_BAND_PM: i64 = 800;
-/// Forward holding line goal-side of the ball by work rate: Low 8 m / Medium 10 m / High 12 m
-/// (5v5: 2 / 3.5 / 5 m), and the shallowest block depth (permille of the block) each may drop to:
+/// Arrive profile `v = 0.75 * sqrt(stop_x2 * d)`: twice the assumed stopping deceleration (m/s^2)
+/// for urgent movers (presser, chaser, cover, runners) and for routine repositioning.
+const ARRIVE_STOP_X2: i32 = 18;
+const ROUTINE_ARRIVE_STOP_X2: i32 = 10;
+/// Re-target deadband of the rest-offence outlet (mm, reference pitch; `MatchFormat::along`): half
+/// his 6 m outlet distance [estimate].
+const OUTLET_DEADBAND_MM: i64 = 3_000;
+/// Forward holding line goal-side of the ball by work rate: Low 8 m / Medium 10 m / High 12 m on
+/// the reference pitch (`MatchFormat::along`), and the shallowest block depth (permille of the
+/// block) each may drop to:
 /// Low 400 / Medium 300 / High 150 [community FIFA 23 zones; line about 10 m estimate; 11v11 depths
 /// deepened from 4/7/10 m after the stamina fix, 16 seeds: forwards staying high 1.80 -> 1.68].
-const FWD_HOLD_MM: [[i64; 3]; 2] = [[8_000, 10_000, 12_000], [2_000, 3_500, 5_000]];
+const FWD_HOLD_MM: [i64; 3] = [8_000, 10_000, 12_000];
 const FWD_FLOOR_PM: [i64; 3] = [400, 300, 150];
 /// Presser lateral shift toward the most dangerous lane (cover shadow): 0.75 m [estimate 0.5-1 m].
 const SHADOW_SHIFT_MM: i64 = 750;
@@ -3693,6 +3724,9 @@ const SHADOW_SHIFT_MM: i64 = 750;
 /// (3 m at Professional; `LevelProfile::lane_block_leash_mm`) [official eFootball two-tier rule;
 /// distances estimate].
 const LANE_BLOCK_BALL_MM: i64 = 12_000;
+/// Marking zone around a defender's formation slot (mm, reference pitch; `MatchFormat::pitch_scaled`;
+/// was 7 m in 5v5) [estimate].
+const MARK_ZONE_MM: i64 = 9_000;
 /// Mark arbiter: incumbent bonus 3 m, dwell 24 ticks [official FIFA 14; values estimate 20-28].
 const MARK_INCUMBENT_MM: i64 = 3_000;
 const MARK_DWELL_TICKS: u16 = 24;
@@ -3722,6 +3756,8 @@ const SECOND_MAN_MM: i64 = 3_500;
 /// Non-engagers keep at least this gap from the carrier so at most two players engage (2.5 m is
 /// the engager radius of `coord.engagers3`) [audit; estimate].
 const NON_ENGAGER_GAP_MM: i64 = 2_900;
+/// The engager radius around the carrier (`coord.engagers3`): at most two players inside it.
+const ENGAGER_RADIUS_MM: i64 = 2_500;
 
 /// `Some(idx)` for a plan index field that names an outfielder (`AI_NONE` and `0` mean none).
 #[inline]
@@ -3746,7 +3782,7 @@ const fn dwr_band(dwr: i64) -> usize {
 enum FrontMode {
     /// Not a front slot, or attacking: the slot as the block places it.
     Plain,
-    /// The rest offence: outlet up to 6 m beyond the ball, never past halfway (11v11).
+    /// The rest offence: outlet up to 6 m (reference pitch) beyond the ball, never past halfway.
     Outlet,
     /// Work-rate band of the holder: holding line goal-side of the ball and depth floor.
     Hold(usize),
@@ -3875,19 +3911,22 @@ fn smooth_noise_pm(tick: u32, period: u32, key_a: u32, key_b: u32) -> i64 {
 
 /// Geometry helper in the team's attacking frame: `prog` = millimetres from own goal line
 /// towards the opponent goal; `yf` = lateral millimetres (negative = left when attacking).
-struct ShapeCtx {
+struct ShapeCtx<'a> {
     side: TeamSide,
     sign: i64,
     half_len: i64,
     half_wid: i64,
     len: i64,
-    is_5v5: bool,
+    /// Pitch, markings and players per side: every team-shape distance is scaled from it.
+    fmt: &'a crate::config::MatchFormat,
+    /// Rule book's offside zone, mm past halfway (`RulesProfile::offside_zone_mm`).
+    offside_zone: i64,
     style: TeamStyle,
     slots: Vec<ShapeSlot>,
 }
 
-impl ShapeCtx {
-    fn new(state: &MatchState, side: TeamSide) -> Self {
+impl<'a> ShapeCtx<'a> {
+    fn new(state: &'a MatchState, side: TeamSide) -> Self {
         let half_len = state.format.half_length().to_milli();
         Self {
             side,
@@ -3895,7 +3934,8 @@ impl ShapeCtx {
             half_len,
             half_wid: state.format.half_width().to_milli(),
             len: half_len * 2,
-            is_5v5: state.format.players_per_side <= 6,
+            fmt: &state.format,
+            offside_zone: crate::referee::RulesProfile::of(state).offside_zone_mm(&state.format),
             style: team_style(state, side),
             slots: formation_shape(
                 &state.teams[side.index()].formation,
@@ -3950,30 +3990,37 @@ fn avg_positioning_pm(state: &MatchState, side: TeamSide) -> i64 {
 fn defend_block(ctx: &ShapeCtx, state: &MatchState, ref_ball: Vec2, retreat: bool) -> Block {
     let ball_p = ctx.prog(ref_ball.x);
     // Line height = min_line + 0.55 x (ball progress - pivot), never closer than gap_min to the ball.
-    let (mut len_def, pivot, gap_min, min_line, front_ahead, len_min, mut width, shift, drop) = if ctx.is_5v5 {
-        (17_000, 10_000, 8_000, 4_500, 2_500, 9_000, 700, 320, 2_000)
-    } else {
-        (30_000, 16_000, 14_000, 7_000, 4_000, 26_000, 720, 380, 3_500)
-    };
-    let max_line = match (ctx.is_5v5, ctx.style) {
-        (true, TeamStyle::Press) => 24_000,
-        (true, TeamStyle::Possession) => 21_000,
-        (true, TeamStyle::Counter) => 17_000,
-        (false, TeamStyle::Press) => 48_000,
-        (false, TeamStyle::Possession) => 42_000,
-        (false, TeamStyle::Counter) => 34_000,
-    };
+    // Every length is a fraction of the pitch length (`MatchFormat::along`; reference values on
+    // the 105 m pitch), widths are permille of the half-width: one formula for every format.
+    let f = ctx.fmt;
+    let (mut len_def, pivot, gap_min, min_line, front_ahead, len_min, mut width, shift, drop) = (
+        f.along(30_000),
+        f.along(16_000),
+        f.along(14_000),
+        f.along(7_000),
+        f.along(4_000),
+        f.along(26_000),
+        720,
+        380,
+        f.along(3_500),
+    );
+    let max_line = f.along(match ctx.style {
+        TeamStyle::Press => 48_000,
+        TeamStyle::Possession => 42_000,
+        TeamStyle::Counter => 34_000,
+    });
     match ctx.style {
         TeamStyle::Press => {
-            len_def -= if ctx.is_5v5 { 1_000 } else { 2_000 };
+            len_def -= f.along(2_000);
             width -= 30;
         }
-        TeamStyle::Counter => len_def += if ctx.is_5v5 { 1_000 } else { 2_000 },
+        TeamStyle::Counter => len_def += f.along(2_000),
         TeamStyle::Possession => {}
     }
     let mut line = (min_line + (ball_p - pivot) * DEF_LINE_RATE_PM / 1_000).min(ball_p - gap_min);
-    // Offside-line tie: only hold a line above an attacker where offside protects it.
-    let off_zone = if ctx.is_5v5 { ctx.len / 3 } else { ctx.len / 2 };
+    // Offside-line tie: only hold a line above an attacker where offside protects it (the
+    // opponents' offside zone starts `offside_zone` past halfway, i.e. in our half under Rush).
+    let off_zone = ctx.len / 2 - ctx.offside_zone;
     let deepest_opp = state.players[ctx.side.opponent().index()]
         .iter()
         .skip(1)
@@ -4017,7 +4064,7 @@ fn defend_block(ctx: &ShapeCtx, state: &MatchState, ref_ball: Vec2, retreat: boo
         }
     }
     if retreat {
-        line -= if ctx.is_5v5 { 2_500 } else { 4_500 };
+        line -= f.along(4_500);
     }
     line = line.min(ball_p - 1_500).clamp(min_line, max_line);
     let len = len_def.min((ball_p + front_ahead - line).max(len_min));
@@ -4037,16 +4084,25 @@ fn defend_block(ctx: &ShapeCtx, state: &MatchState, ref_ball: Vec2, retreat: boo
 fn attack_block(ctx: &ShapeCtx, state: &MatchState, ref_ball: Vec2, counter_press: bool) -> Block {
     let ball_p = ctx.prog(ref_ball.x);
     // Rest-defence line = min_line + 0.6 x (ball progress - pivot), always `rest_gap` behind the ball.
-    let (pivot, rest_gap, mut min_line, max_line, len_lo, len_hi, shift) = if ctx.is_5v5 {
-        (21_000, 8_000, 9_000, ctx.len / 2 - 3_000, 14_000, 32_000, 180)
-    } else {
-        (30_000, 18_000, 16_000, ctx.len / 2 + 8_000, 34_000, 56_000, 240)
-    };
+    // Lengths are fractions of the pitch length (`MatchFormat::along`). The rest-defence line may
+    // push 8 m (reference pitch) past the line where the opponents' offside zone starts: halfway
+    // under the Laws, our own third's line under Rush, where a resting forward behind a higher
+    // line could not be offside.
+    let f = ctx.fmt;
+    let (pivot, rest_gap, mut min_line, max_line, len_lo, len_hi, shift) = (
+        f.along(30_000),
+        f.along(18_000),
+        f.along(16_000),
+        ctx.len / 2 - ctx.offside_zone + f.along(8_000),
+        f.along(34_000),
+        f.along(56_000),
+        240,
+    );
     let mut width = 1_000;
     match ctx.style {
-        TeamStyle::Possession => min_line += if ctx.is_5v5 { 1_000 } else { 2_000 },
+        TeamStyle::Possession => min_line += f.along(2_000),
         TeamStyle::Counter => {
-            min_line -= if ctx.is_5v5 { 1_500 } else { 3_000 };
+            min_line -= f.along(3_000);
             width = 940;
         }
         TeamStyle::Press => {}
@@ -4054,11 +4110,11 @@ fn attack_block(ctx: &ShapeCtx, state: &MatchState, ref_ball: Vec2, counter_pres
     let onside_p = ctx.prog(compute_onside_limit_x(state, ctx.side));
     let front = (onside_p - 400).min(ctx.len - 3_000);
     if counter_press {
-        let line = (ball_p - if ctx.is_5v5 { 9_000 } else { 17_000 })
+        let line = (ball_p - f.along(17_000))
             .clamp(min_line.min(ball_p - 2_000).max(3_000), max_line);
         return Block {
             line,
-            len: if ctx.is_5v5 { 13_000 } else { 24_000 },
+            len: f.along(24_000),
             width_pm: 780,
             shift_pm: 500,
             ref_yf: ctx.yf(ref_ball.y),
@@ -4067,8 +4123,9 @@ fn attack_block(ctx: &ShapeCtx, state: &MatchState, ref_ball: Vec2, counter_pres
         };
     }
     // Rest defence (Forcher et al. 2023): the back line holds 5-10 m goal-side of the deepest
-    // opposing forward (7 m; 5v5 4 m) and, with the ball in the final third, no further than 45 m
-    // (5v5 18 m) from our goal line [peer-reviewed geometry; offsets estimate].
+    // opposing forward (7 m on the reference pitch) and, with the ball in the final third, no
+    // further than 45 m (reference pitch) from our goal line [peer-reviewed geometry; offsets
+    // estimate]; both are fractions of the pitch length.
     let opp_fwd = state.players[ctx.side.opponent().index()]
         .iter()
         .skip(1)
@@ -4076,8 +4133,8 @@ fn attack_block(ctx: &ShapeCtx, state: &MatchState, ref_ball: Vec2, counter_pres
         .map(|o| ctx.prog(o.pos.x))
         .min()
         .unwrap_or(ctx.len);
-    let rest_cap = (opp_fwd - if ctx.is_5v5 { 4_000 } else { 7_000 }).min(if ball_p > ctx.len * 2 / 3 {
-        if ctx.is_5v5 { 18_000 } else { 45_000 }
+    let rest_cap = (opp_fwd - f.along(7_000)).min(if ball_p > ctx.len * 2 / 3 {
+        f.along(45_000)
     } else {
         i64::MAX
     });
@@ -4125,12 +4182,13 @@ fn slot_pos(ctx: &ShapeCtx, blk: &Block, slot: &ShapeSlot, attacking: bool, fron
     }
     if !attacking {
         match front {
-            FrontMode::Outlet if !ctx.is_5v5 => {
-                // 11v11 rest offence stays as the outlet: up to 6 m beyond the ball, never past halfway.
-                prog = prog.max((blk.ref_prog + 6_000).min(ctx.len / 2));
+            FrontMode::Outlet => {
+                // The rest offence stays as the outlet: up to 6 m (reference pitch) beyond the ball,
+                // never past halfway. One rule in every format (it was 11v11 only).
+                prog = prog.max((blk.ref_prog + ctx.fmt.along(6_000)).min(ctx.len / 2));
             }
             FrontMode::Hold(band) => {
-                let hold = FWD_HOLD_MM[usize::from(ctx.is_5v5)][band];
+                let hold = ctx.fmt.along(FWD_HOLD_MM[band]);
                 let floor = blk.line + blk.len * FWD_FLOOR_PM[band] / 1_000;
                 prog = prog.min(blk.ref_prog - hold).max(floor.min(prog));
             }
@@ -4138,11 +4196,10 @@ fn slot_pos(ctx: &ShapeCtx, blk: &Block, slot: &ShapeSlot, attacking: bool, fron
         }
     }
     let mut lim_y = ctx.half_wid - 1_500;
-    if attacking && slot.role == SlotRole::CentreBack && !ctx.is_5v5 && blk.front_cap != i64::MAX {
-        // Rest defence about 28 m wide [peer-reviewed Forcher et al. 2023]. Not in 5v5: the fixo
-        // clamped to +-8 m sat within 4 m of the alas (merge fix; nearest teammate < 4 m in
-        // possession 15.5% -> 14.8%, exclusivity bound 15%).
-        lim_y = lim_y.min(14_000);
+    if attacking && slot.role == SlotRole::CentreBack && blk.front_cap != i64::MAX {
+        // Rest defence about 28 m wide on the 68 m pitch [peer-reviewed Forcher et al. 2023], a
+        // fraction of the pitch width (a Rush fixo is not a centre-back and is not clamped).
+        lim_y = lim_y.min(ctx.fmt.across(14_000));
     }
     let yf = ((ctx.half_wid * y / 1_000) * blk.width_pm / 1_000 + blk.ref_yf * blk.shift_pm / 1_000)
         .clamp(-lim_y, lim_y);
@@ -4306,7 +4363,7 @@ fn update_team_plan(state: &MatchState, side: TeamSide) {
     let n = players.len();
     let ball_xy = state.ball.pos.xy();
     let controlled = state.controlled_idx[side.index()];
-    let is_5v5 = ctx.is_5v5;
+    let fmt = &state.format;
 
     let mut mems = state.ai_memory.borrow_mut();
     let mem = &mut mems[side.index()];
@@ -4340,7 +4397,6 @@ fn update_team_plan(state: &MatchState, side: TeamSide) {
         }
         s / c.max(1)
     };
-    let f5 = usize::from(is_5v5);
     let owner_ours = state.ball.owner.map(|(s, _)| s == side);
     let mut phase = mem.phase;
     let mut ph_ticks = mem.phase_ticks.saturating_add(1);
@@ -4380,13 +4436,13 @@ fn update_team_plan(state: &MatchState, side: TeamSide) {
                 mem.phase_origin = ball_xy;
                 mem.cp_decided = false;
             } else if phase == AI_PHASE_COUNTER_PRESS {
-                let escape = if is_5v5 { 9_000 } else { 14_000 };
+                let escape = fmt.along(14_000);
                 if !continuous || ball_p_now < ctx.prog(mem.phase_origin.x) - escape || ph_ticks > cp_window {
                     phase = AI_PHASE_RETREAT;
                     ph_ticks = 0;
                 } else if !mem.cp_decided && ph_ticks >= react {
                     mem.cp_decided = true;
-                    let r = Fp::from_milli(CP_SUPERIORITY_MM[f5]);
+                    let r = Fp::from_milli(fmt.spacing(CP_SUPERIORITY_MM));
                     let near = |ps: &[PlayerState]| ps.iter().skip(1).filter(|p| !p.sent_off && p.pos.dist(ball_xy) <= r).count();
                     let behind = players
                         .iter()
@@ -4394,7 +4450,7 @@ fn update_team_plan(state: &MatchState, side: TeamSide) {
                         .filter(|p| !p.sent_off && ctx.prog(p.pos.x) < ball_p_now)
                         .count();
                     let press_ok = near(players) >= near(opps)
-                        && behind >= CP_BEHIND_MIN[f5]
+                        && behind as i64 >= cp_behind_min(fmt)
                         && ball_p_now > ctx.len * 35 / 100
                         && team_work > 450;
                     if !press_ok {
@@ -4459,13 +4515,31 @@ fn update_team_plan(state: &MatchState, side: TeamSide) {
             (!p.sent_off && matches!(s.role, SlotRole::Striker | SlotRole::Pivo) && dwr_band(dwr) == 0)
                 .then_some((dwr, -s.attack_depth))
         };
+        // Nobody stays up when outnumbered (rest-defence superiority, Forcher et al. 2023): when
+        // the ball is lost, the striker stays up as the outlet only if the rest of the outfield
+        // outnumbers the opponents' outfielders in our half by one; the decision holds until we
+        // win the ball back (no toggling mid-defence). With ten outfielders this practically
+        // always holds; with four, the outlet stays up only against two or fewer.
+        let others = players.iter().skip(1).filter(|p| !p.sent_off).count() as i64 - 1;
+        let opp_in_half =
+            opps.iter().skip(1).filter(|o| !o.sent_off && ctx.prog(o.pos.x) < ctx.len / 2).count() as i64;
         let inc = plan_idx(mem.rest_offence).filter(|&i| i < n && eligible(i).is_some());
-        mem.rest_offence = match inc {
-            Some(i) => i as u8,
-            None => (1..n)
+        let elect = || {
+            (1..n)
                 .filter_map(|i| eligible(i).map(|(d, a)| (d, a, i)))
                 .min()
-                .map_or(AI_NONE, |(_, _, i)| i as u8),
+                .map_or(AI_NONE, |(_, _, i)| i as u8)
+        };
+        mem.rest_offence = if !is_defensive_phase(phase) {
+            inc.map_or_else(elect, |i| i as u8)
+        } else if fresh || !is_defensive_phase(mem.phase) {
+            if others > opp_in_half {
+                inc.map_or_else(elect, |i| i as u8)
+            } else {
+                AI_NONE
+            }
+        } else {
+            inc.map_or(AI_NONE, |i| i as u8)
         };
     }
     let rest_offence = mem.rest_offence;
@@ -4561,17 +4635,13 @@ fn update_team_plan(state: &MatchState, side: TeamSide) {
         let eval = |i: usize| -> u32 {
             let p = &players[i];
             if state.ball.owner.is_some() {
-                estimate_ticks_to_point(p, owned_pt, is_5v5)
+                estimate_ticks_to_point(p, owned_pt)
             } else {
-                best_intercept_from_waypoints(p, &waypoints, is_5v5, false).1
+                best_intercept_from_waypoints(p, &waypoints, false).1
             }
         };
-        let radius = Fp::from_milli(match (is_5v5, phase == AI_PHASE_COUNTER_PRESS) {
-            (true, false) => 11_500,
-            (true, true) => 14_000,
-            (false, false) => 16_000,
-            (false, true) => 20_000,
-        });
+        // Press radius: an absolute football distance (16 m, 20 m while counter-pressing).
+        let radius = Fp::from_milli(if phase == AI_PHASE_COUNTER_PRESS { 20_000 } else { 16_000 });
         let ball_p = ctx.prog(ball_xy.x);
         let ball_yf = ctx.yf(ball_xy.y);
         let middle_third = ball_p > ctx.len / 3 && ball_p < ctx.len * 2 / 3;
@@ -4769,8 +4839,10 @@ fn update_team_plan(state: &MatchState, side: TeamSide) {
     //    opponents in danger order to the nearest free defender. A back-liner keeps a runner in
     //    behind until a deeper teammate covers the runner-to-goal line (Konami's La check).
     //    Defend / retreat: everyone but the rest offence and Low-work-rate front slots; counter-press:
-    //    the back line and the holding slot (the rest-defence core).
-    let zone = Fp::from_milli(if is_5v5 { 7_000 } else { 9_000 });
+    //    the back line and the holding slot (the rest-defence core). A defender marks within his
+    //    zone around his formation slot: 9 m on the reference pitch, scaled with the pitch as the
+    //    slots are (`MatchFormat::pitch_scaled`).
+    let zone = Fp::from_milli(fmt.pitch_scaled(MARK_ZONE_MM));
     let front_p = def_blk.line + def_blk.len + 2_000;
     let own_goal = ctx.world(0, 0);
     let eligible: Vec<bool> = (0..n)
@@ -4897,15 +4969,18 @@ fn update_team_plan(state: &MatchState, side: TeamSide) {
     mem.plan_tick = tick.wrapping_add(1);
 }
 
+/// Depth of the cover behind the presser on the reference pitch (`MatchFormat::spacing`).
+const COVER_DEPTH_MM: i64 = 6_500;
+
 /// A controlled player within this distance of the cover point while an AI teammate presses is
 /// the cover (no AI cover is elected) [estimate: about one stride beyond the 2.2 m engager gap].
 const USER_COVER_MM: i64 = 3_000;
 
-/// The cover point behind whoever presses: halfway between the ball and the presser, 4.5 m (5v5)
-/// or 6.5 m (11v11) toward our goal.
+/// The cover point behind whoever presses: halfway between the ball and the presser, 6.5 m toward
+/// our goal with ten outfielders on 105 x 68 m, scaled by the space per outfielder.
 fn cover_point(ctx: &ShapeCtx, ball_xy: Vec2, pressing_pos: Vec2) -> Vec2 {
     let own_goal = ctx.world(0, 0);
-    let depth = Fp::from_milli(if ctx.is_5v5 { 4_500 } else { 6_500 });
+    let depth = Fp::from_milli(ctx.fmt.spacing(COVER_DEPTH_MM));
     ball_xy.lerp(pressing_pos, Fp::HALF) + (own_goal - ball_xy).normalize_or_zero().scale(depth)
 }
 
@@ -5051,7 +5126,6 @@ fn elect_chaser(
     let players = &state.players[side.index()];
     let n = players.len();
     let tick = state.tick;
-    let is_5v5 = state.format.players_per_side <= 6;
     let ball_xy = state.ball.pos.xy();
     let prev = mem.chaser;
     let mut chosen: u8 = 0;
@@ -5069,7 +5143,7 @@ fn elect_chaser(
             mem.keeper_claim = true;
         } else if let Some(r) = receiver {
             chosen = r as u8;
-            chosen_pt = best_intercept_from_waypoints(&players[r], &waypoints, is_5v5, false).0;
+            chosen_pt = best_intercept_from_waypoints(&players[r], &waypoints, false).0;
         } else {
             let user = controlled > 0 && controlled < n && !players[controlled].sent_off;
             // Interception read (defending intelligence): on an opponent's pass in flight the level
@@ -5093,7 +5167,7 @@ fn elect_chaser(
                 if p.sent_off {
                     continue;
                 }
-                let t = best_intercept_from_waypoints(p, &waypoints, is_5v5, false).1;
+                let t = best_intercept_from_waypoints(p, &waypoints, false).1;
                 let mut c = t + role_cost.get(i).copied().unwrap_or(0);
                 if user && i == controlled {
                     c = c.saturating_sub(USER_CHASE_PREF_TICKS);
@@ -5110,7 +5184,7 @@ fn elect_chaser(
             let mut opp_best = u32::MAX / 4;
             for (oi, op) in state.players[side.opponent().index()].iter().enumerate() {
                 if !op.sent_off {
-                    opp_best = opp_best.min(best_intercept_from_waypoints(op, &waypoints, is_5v5, oi == 0).1);
+                    opp_best = opp_best.min(best_intercept_from_waypoints(op, &waypoints, oi == 0).1);
                 }
             }
             let due = mem.chaser_eval_tick == 0
@@ -5119,12 +5193,12 @@ fn elect_chaser(
             // keeps it unless an AI teammate is clearly better: his user is acting on it.
             let user_keeps = user && prev as usize == controlled && {
                 let hp = &players[controlled];
-                let (h_pt, h_t) = best_intercept_from_waypoints(hp, &waypoints, is_5v5, false);
+                let (h_pt, h_t) = best_intercept_from_waypoints(hp, &waypoints, false);
                 human_closing(hp, h_pt, ball_xy) && !clearly_better(best_ai.unwrap_or(u32::MAX / 4), h_t)
             };
             if user_keeps {
                 chosen = controlled as u8;
-                chosen_pt = smooth_ball_intercept(&players[controlled], &waypoints, is_5v5);
+                chosen_pt = smooth_ball_intercept(&players[controlled], &waypoints);
             } else if let Some((best_c, best_i)) = best {
                 chosen = match inc_cost {
                     Some(ic) if ic > CHASE_CONTEST_TICKS && ic >= opp_best + CHASE_RELEASE_TICKS => 0,
@@ -5145,7 +5219,7 @@ fn elect_chaser(
                     None => 0,
                 };
                 if chosen != 0 {
-                    chosen_pt = smooth_ball_intercept(&players[chosen as usize], &waypoints, is_5v5);
+                    chosen_pt = smooth_ball_intercept(&players[chosen as usize], &waypoints);
                 }
             }
         }
@@ -5205,13 +5279,12 @@ fn plan_is_fresh(state: &MatchState, m: &TeamAiMemory) -> bool {
 /// controlled player of either side count as the chaser without that gate, because a person
 /// decides for himself; the virtual user decides like a sensible one.
 fn user_chase_contestable(state: &MatchState, side: TeamSide, idx: usize) -> bool {
-    let is_5v5 = state.format.players_per_side <= 6;
     let waypoints = sample_ball_3d_waypoints(state);
-    let t = best_intercept_from_waypoints(&state.players[side.index()][idx], &waypoints, is_5v5, false).1;
+    let t = best_intercept_from_waypoints(&state.players[side.index()][idx], &waypoints, false).1;
     let mut opp_best = u32::MAX / 4;
     for (oi, op) in state.players[side.opponent().index()].iter().enumerate() {
         if !op.sent_off {
-            opp_best = opp_best.min(best_intercept_from_waypoints(op, &waypoints, is_5v5, oi == 0).1);
+            opp_best = opp_best.min(best_intercept_from_waypoints(op, &waypoints, oi == 0).1);
         }
     }
     let opp_pass = state.ball.pass_in_flight.as_ref().is_some_and(|pf| pf.team != side);
@@ -5295,7 +5368,6 @@ const CHASE_NEAR_EXIT_MM: i64 = 1_900;
 /// call on the same tick returns the same point.
 fn chase_intent(state: &MatchState, side: TeamSide, idx: usize) -> AiMoveIntent {
     let p = &state.players[side.index()][idx];
-    let is_5v5 = state.format.players_per_side <= 6;
     let tick = state.tick;
     let count = state.players[side.index()].len();
     let (prev_pt, prev_tick, prev_near) = {
@@ -5318,7 +5390,7 @@ fn chase_intent(state: &MatchState, side: TeamSide, idx: usize) -> AiMoveIntent 
         let raw = if near {
             predict_ball_xy_at_ticks(state, 3)
         } else {
-            smooth_ball_intercept(p, &sample_ball_3d_waypoints(state), is_5v5)
+            smooth_ball_intercept(p, &sample_ball_3d_waypoints(state))
         };
         let band = Fp::from_milli(CHASE_DEADBAND_MM)
             .min(raw.dist(p.pos).mul(Fp::from_milli(CHASE_DEADBAND_REL_MILLI)));
@@ -5536,22 +5608,25 @@ const SUP_RING_PER_PLAYER: usize = 4;
 const SUP_COMMIT_TICKS: u32 = 60;
 /// Re-score cadence (ticks): half a lane lifetime of 0.9-1.3 s [peer-reviewed; 15-30 estimate].
 pub const SUP_RESCORE_TICKS: u32 = 20;
-/// Support Range `L` (mm): 14 m in 11v11 (the 13-24 m support band [peer-reviewed]); 9 m in 5v5
-/// on the 56 x 36 m pitch [estimate, pitch-scaled]. Diagonals sit at `L sqrt 2`.
-pub const SUP_RING_L_MM: (i64, i64) = (14_000, 9_000);
+/// Support Range `L` (mm): 14 m with ten outfielders on 105 x 68 m (the 13-24 m support band
+/// [peer-reviewed]), scaled by the space per outfielder (`MatchFormat::spacing`). Diagonals sit
+/// at `L sqrt 2`.
+pub const SUP_RING_L_MM: i64 = 14_000;
 /// sqrt 2 / 2 in permille (the diagonal components of a point at `L sqrt 2` are `L`).
 const HALF_SQRT2_PM: i64 = 707;
 /// Reject candidates within this distance (mm) of another teammate's reserved destination unless
-/// it is the player's own slot: 10 m [peer-reviewed]; 7.5 m in 5v5 [estimate, pitch-scaled; 6 m let the 5v5 nearest-teammate < 4 m share reach 15%].
-const SUP_RESERVE_EXCL_MM: (i64, i64) = (10_000, 7_500);
+/// it is the player's own slot: 10 m [peer-reviewed], scaled by the space per outfielder.
+const SUP_RESERVE_EXCL_MM: i64 = 10_000;
 /// A candidate may also not lie this close (mm) to where another teammate stands now (a teammate
-/// whose target is elsewhere still occupies the space until he leaves) [estimate].
-const SUP_MATE_POS_SEP_MM: (i64, i64) = (5_000, 5_000);
+/// whose target is elsewhere still occupies the space until he leaves) [estimate]. Absolute.
+const SUP_MATE_POS_SEP_MM: i64 = 5_000;
 /// Formation leash (mm): a candidate farther than this from the player's slot is not considered
-/// (Konami US 9,180,371's base-position condition) [patent; distance estimate].
-const SUP_LEASH_MM: (i64, i64) = (18_000, 10_000);
-/// Voronoi vertex search radius around the slot (mm): 25 m [code: Gliders2d]; 15 m in 5v5 [estimate].
-const SUP_VORONOI_RANGE_MM: (i64, i64) = (25_000, 15_000);
+/// (Konami US 9,180,371's base-position condition) [patent; distance estimate]. 18 m on the
+/// reference pitch, scaled with the pitch (`MatchFormat::pitch_scaled`).
+const SUP_LEASH_MM: i64 = 18_000;
+/// Voronoi vertex search radius around the slot (mm): 25 m [code: Gliders2d] on the reference
+/// pitch, scaled with the pitch.
+const SUP_VORONOI_RANGE_MM: i64 = 25_000;
 /// Pass-distance band of a ring / vertex / line candidate (mm): the analytics' option band 6-30 m.
 const SUP_BALL_BAND_MM: (i64, i64) = (6_000, 30_000);
 /// Average ground-pass speed for the ball's arrival time in the control race (m/s) [estimate; the
@@ -5571,15 +5646,6 @@ const SUP_BLOCKED_LANE_FACTOR: Fp = Fp::from_milli(350);
 const SUP_NUDGE_STEP: Fp = Fp::from_milli(2_000);
 const SUP_NUDGE_MAX: i8 = 2;
 
-/// `(11v11, 5v5)` constant pair selection.
-#[inline]
-const fn fmt_pick(is_5v5: bool, v: (i64, i64)) -> i64 {
-    if is_5v5 {
-        v.1
-    } else {
-        v.0
-    }
-}
 
 /// The opponents of `side` as space-race movers (keeper included).
 fn opp_movers(state: &MatchState, side: TeamSide) -> Vec<crate::space::Mover> {
@@ -5608,7 +5674,6 @@ fn sup_candidate_point(
     c: Vec2,
     stored: Vec2,
     fresh_vertex: bool,
-    is_5v5: bool,
 ) -> Option<Vec2> {
     let attack_sign = side.attack_sign(state.second_half_swapped());
     let hl = state.format.half_length() - Fp::from_milli(2_000);
@@ -5616,7 +5681,7 @@ fn sup_candidate_point(
     let pt = match kind {
         SUP_SLOT => slot,
         k if (SUP_RING_FIRST..SUP_RING_FIRST + SUP_RING_COUNT).contains(&k) => {
-            let l = fmt_pick(is_5v5, SUP_RING_L_MM);
+            let l = state.format.spacing(SUP_RING_L_MM);
             let s = attack_sign;
             let dg = l * HALF_SQRT2_PM * 1_414 / 1_000_000;
             let (dx, dy) = match k - SUP_RING_FIRST {
@@ -5638,7 +5703,7 @@ fn sup_candidate_point(
                     .filter(|o| !o.sent_off)
                     .map(|o| o.pos)
                     .collect();
-                let range = Fp::from_milli(fmt_pick(is_5v5, SUP_VORONOI_RANGE_MM));
+                let range = Fp::from_milli(state.format.pitch_scaled(SUP_VORONOI_RANGE_MM));
                 crate::space::nearest_voronoi_vertex(&sites, slot, range, hl, hw)?
             } else {
                 stored
@@ -5673,7 +5738,6 @@ fn sup_score(
     mate_targets: &[Vec2],
     mate_target_ticks: &[u32],
     chaser: u8,
-    is_5v5: bool,
 ) -> Fp {
     let attack_sign = side.attack_sign(state.second_half_swapped());
     let d_ball = pt.dist(c);
@@ -5682,13 +5746,13 @@ fn sup_score(
             return Fp::ZERO;
         }
     } else {
-        if pt.dist(slot) > Fp::from_milli(fmt_pick(is_5v5, SUP_LEASH_MM)) {
+        if pt.dist(slot) > Fp::from_milli(state.format.pitch_scaled(SUP_LEASH_MM)) {
             return Fp::ZERO;
         }
         if d_ball < Fp::from_milli(SUP_BALL_BAND_MM.0) || d_ball > Fp::from_milli(SUP_BALL_BAND_MM.1) {
             return Fp::ZERO;
         }
-        let excl = Fp::from_milli(fmt_pick(is_5v5, SUP_RESERVE_EXCL_MM));
+        let excl = Fp::from_milli(state.format.spacing(SUP_RESERVE_EXCL_MM));
         let carrier = state.ball.owner.and_then(|(os, oi)| (os == side).then_some(oi));
         for (j, mt) in mate_targets.iter().enumerate().skip(1) {
             if j == idx || Some(j) == carrier || j as u8 == chaser || state.players[side.index()].get(j).is_none_or(|m| m.sent_off) {
@@ -5700,7 +5764,7 @@ fn sup_score(
             let live = tt != 0 && state.tick.wrapping_sub(tt) <= 1;
             let reserved = if live { *mt } else { state.players[side.index()][j].pos };
             if pt.dist(reserved) < excl
-                || pt.dist(state.players[side.index()][j].pos) < Fp::from_milli(fmt_pick(is_5v5, SUP_MATE_POS_SEP_MM))
+                || pt.dist(state.players[side.index()][j].pos) < Fp::from_milli(SUP_MATE_POS_SEP_MM)
             {
                 return Fp::ZERO;
             }
@@ -5744,7 +5808,6 @@ fn support_candidate_target(
     mate_targets: &[Vec2],
     mate_target_ticks: &[u32],
     chaser: u8,
-    is_5v5: bool,
 ) -> Option<Vec2> {
     let stamp = state.tick.wrapping_add(1);
     um.touched = true;
@@ -5761,14 +5824,14 @@ fn support_candidate_target(
         if um.sup_kind == AI_NONE {
             return None;
         }
-        let pt = sup_candidate_point(state, side, um.sup_kind, slot, c, um.sup_pt, false, is_5v5);
+        let pt = sup_candidate_point(state, side, um.sup_kind, slot, c, um.sup_pt, false);
         um.sup_pt = pt.unwrap_or(um.sup_pt);
         return pt;
     }
     // Re-score.
     let defs = opp_movers(state, side);
     let mut ring: Vec<(Fp, u8)> = (SUP_RING_FIRST..SUP_RING_FIRST + SUP_RING_COUNT)
-        .filter_map(|k| sup_candidate_point(state, side, k, slot, c, Vec2::ZERO, false, is_5v5).map(|q| (q.dist(slot), k)))
+        .filter_map(|k| sup_candidate_point(state, side, k, slot, c, Vec2::ZERO, false).map(|q| (q.dist(slot), k)))
         .collect();
     ring.sort_unstable();
     let mut kinds: Vec<u8> = vec![SUP_SLOT];
@@ -5779,11 +5842,11 @@ fn support_candidate_target(
     kinds.push(SUP_VORONOI);
     kinds.push(SUP_OFFSIDE);
     let same_carrier = um.sup_carrier == carrier as u8;
-    let score = |k: u8, pt: Vec2| sup_score(state, side, idx, k, pt, slot, c, &defs, mate_targets, mate_target_ticks, chaser, is_5v5);
+    let score = |k: u8, pt: Vec2| sup_score(state, side, idx, k, pt, slot, c, &defs, mate_targets, mate_target_ticks, chaser);
     let mut best: Option<(Fp, u8, Vec2)> = None;
     let mut inc: Option<(Fp, Vec2)> = None;
     for &k in &kinds {
-        let Some(pt) = sup_candidate_point(state, side, k, slot, c, um.sup_pt, true, is_5v5) else {
+        let Some(pt) = sup_candidate_point(state, side, k, slot, c, um.sup_pt, true) else {
             continue;
         };
         let sc = score(k, pt);
@@ -5923,11 +5986,14 @@ const RUN_RELEASE_TTL: u32 = 40;
 const RUN_FORECAST_SPEED: Fp = Fp::from_int(5);
 /// Sprint speed used for the post-release look-ahead (m/s) [estimate].
 const RUN_RELEASE_SPEED_MPS: i64 = 7;
-/// The support-from-behind runner aims this far (mm) behind the onside limit [estimate].
-const RUN_SUPPORT_DEPTH_MM: (i64, i64) = (6_000, 4_000);
-/// End-point search radius around the runner (mm) [code: Gliders2d 25 m; estimate for 5v5].
-const RUN_END_RANGE_MM: (i64, i64) = (25_000, 14_000);
-/// Grid fallback end-points: depth beyond the true line (mm) and lateral offsets (mm).
+/// The support-from-behind runner aims this far (mm, reference pitch, `MatchFormat::along`)
+/// behind the onside limit [estimate].
+const RUN_SUPPORT_DEPTH_MM: i64 = 6_000;
+/// End-point search radius around the runner (mm) [code: Gliders2d 25 m] on the reference pitch,
+/// scaled with the pitch (`MatchFormat::pitch_scaled`).
+const RUN_END_RANGE_MM: i64 = 25_000;
+/// Grid fallback end-points: depth beyond the true line (mm, along the pitch) and lateral offsets
+/// (mm, across the pitch), reference-pitch values.
 const RUN_END_DEPTHS_MM: [i64; 2] = [5_000, 9_000];
 const RUN_END_LATERAL_MM: [i64; 3] = [-6_000, 0, 6_000];
 /// Decoy: a marker within 3 m moving with the runner; the decoy is worth it when removing that
@@ -5937,27 +6003,21 @@ const DECOY_GAIN_MIN: Fp = Fp::from_milli(100);
 /// Cross situation: carrier beyond 60% of the half, wider than the box half-width minus 2 m.
 const CROSS_PROG_PM: i64 = 600;
 /// Box runner spots `(depth from the goal line, y toward the ball side)` (mm): near post, back
-/// post, centre (FIFA 09 Crossing slider [official]; positions estimate). 5v5 scaled.
+/// post, centre (FIFA 09 Crossing slider [official]; positions estimate). Depths are penalty-area
+/// depths (`MatchFormat::box_deep`), lateral offsets are around the goal mouth (the same 7.32 m
+/// goal in every format).
 const BOX_SPOTS_MM: [(i64, i64); 3] = [(5_500, 2_000), (6_000, -3_500), (8_500, 0)];
-const BOX_SPOTS_5V5_MM: [(i64, i64); 3] = [(4_000, 1_500), (4_500, -2_500), (6_000, 0)];
 /// "Crossing" box-runner count (FIFA 09 slider: how many players get into the box) [official].
 pub const BOX_RUNNERS_MAX: usize = 3;
 
 /// `(rest_role, runner_role)` of the player in slot `slot_k`: the rest-defence player of the
-/// attacking shape (fixo, or the most defensive 5v5 slot) and the roles that make forward runs.
+/// attacking shape (the fixo) and the roles that make forward runs.
 fn attack_roles(ctx: &ShapeCtx, slot_k: u8, p: &PlayerState) -> (bool, bool) {
     let slot = ctx.slot(slot_k);
     let role = slot.map(|s| s.role);
-    let rest_role = match role {
-        Some(SlotRole::Fixo) => true,
-        Some(_) if ctx.is_5v5 => {
-            // Formations without a fixo: the most defensive slot keeps rest defence.
-            let min_depth = ctx.slots.iter().map(|s| s.attack_depth).min().unwrap_or(0);
-            slot.is_some_and(|s| s.attack_depth == min_depth)
-                && ctx.slots.iter().position(|s| s.attack_depth == min_depth) == Some(slot_k as usize)
-        }
-        _ => false,
-    };
+    // The fixo (a back line of one, `config::formation_shape`) is the rest-defence player; any
+    // other back line holds rest defence through the block, as centre-backs do.
+    let rest_role = matches!(role, Some(SlotRole::Fixo));
     let runner_role = matches!(
         role,
         Some(SlotRole::Striker | SlotRole::Pivo | SlotRole::Winger | SlotRole::Ala | SlotRole::WideMid)
@@ -5993,21 +6053,21 @@ fn lookahead(p: &PlayerState) -> Vec2 {
 /// runner released, against every opponent) x Value. Returns `(point, control x value)`.
 fn run_end_point(state: &MatchState, side: TeamSide, p: &PlayerState, c: Vec2, defs: &[crate::space::Mover]) -> Option<(Vec2, Fp)> {
     let attack_sign = side.attack_sign(state.second_half_swapped());
-    let is_5v5 = state.format.players_per_side <= 6;
+    let fmt = &state.format;
     let s = Fp::from_int(attack_sign as i32);
     let hl = state.format.half_length() - Fp::from_milli(3_000);
-    // End-points stay infield (6 m from the touchline, 3 m in 5v5): a through ball along the
-    // touchline runs out of play or away from the runner [estimate].
-    let hw = state.format.half_width() - Fp::from_milli(if is_5v5 { 3_000 } else { 6_000 });
+    // End-points stay infield, 6 m from the touchline: a through ball along the touchline runs
+    // out of play or away from the runner (the ball's roll, the same in every format) [estimate].
+    let hw = state.format.half_width() - Fp::from_milli(6_000);
     let line = compute_onside_limit_x(state, side) + s.mul(Fp::from_milli(350));
     let goal = Vec2::new(s.mul(state.format.half_length()), Fp::ZERO);
-    let range = Fp::from_milli(fmt_pick(is_5v5, RUN_END_RANGE_MM));
+    let range = Fp::from_milli(fmt.pitch_scaled(RUN_END_RANGE_MM));
     let sites: Vec<Vec2> = defs.iter().map(|d| d.pos).collect();
     let mut cands = crate::space::opponent_voronoi_vertices(&sites, hl, hw);
     for &dd in &RUN_END_DEPTHS_MM {
         for &dy in &RUN_END_LATERAL_MM {
-            let depth = if is_5v5 { dd * 6 / 10 } else { dd };
-            let lat = if is_5v5 { dy * 6 / 10 } else { dy };
+            let depth = fmt.along(dd);
+            let lat = fmt.across(dy);
             cands.push(Vec2::new(line + s.mul(Fp::from_milli(depth)), p.pos.y + Fp::from_milli(lat)));
         }
     }
@@ -6063,7 +6123,7 @@ fn update_run_arbiter(state: &MatchState, side: TeamSide) {
     // Read-only inputs first (the Schmitt trigger and the plan borrow the memory themselves).
     let passer_ready = passer_ready_schmitt(state, side);
     let ctx = ShapeCtx::new(state, side);
-    let is_5v5 = ctx.is_5v5;
+    let fmt = &state.format;
     let attack_sign = ctx.sign;
     let s = Fp::from_int(attack_sign as i32);
     let players = &state.players[side.index()];
@@ -6125,7 +6185,7 @@ fn update_run_arbiter(state: &MatchState, side: TeamSide) {
         }
     }
     if cross {
-        let spots = if is_5v5 { BOX_SPOTS_5V5_MM } else { BOX_SPOTS_MM };
+        let spots = BOX_SPOTS_MM;
         let ball_side = if c.y >= Fp::ZERO { 1 } else { -1 };
         let goal_x = s.mul(half_len);
         let mut taken: Vec<usize> = (0..n).filter(|&j| m.run_role[j] == RUN_BOX).collect();
@@ -6133,7 +6193,7 @@ fn update_run_arbiter(state: &MatchState, side: TeamSide) {
             if taken.len() >= BOX_RUNNERS_MAX {
                 break;
             }
-            let spot = Vec2::new(goal_x - s.mul(Fp::from_milli(depth)), Fp::from_milli(lat * ball_side));
+            let spot = Vec2::new(goal_x - s.mul(Fp::from_milli(fmt.box_deep(depth))), Fp::from_milli(lat * ball_side));
             let spot = Vec2::new(if attack_sign > 0 { spot.x.min(onside_x) } else { spot.x.max(onside_x) }, spot.y);
             if taken.iter().any(|&j| m.run_end[j].dist(spot) < Fp::from_milli(1_000)) {
                 continue;
@@ -6224,7 +6284,7 @@ fn update_run_arbiter(state: &MatchState, side: TeamSide) {
     };
     let pen = assign(m, RUN_PENETRATE, incumbent_pen, scored.first().copied());
     let sup_pick = scored.iter().find(|e| Some(e.1) != pen).copied().map(|(sc, j, end)| {
-        let depth = Fp::from_milli(fmt_pick(is_5v5, RUN_SUPPORT_DEPTH_MM));
+        let depth = Fp::from_milli(fmt.along(RUN_SUPPORT_DEPTH_MM));
         (sc, j, Vec2::new(onside_x - s.mul(depth), end.y.mul(Fp::from_milli(600))))
     });
     let incumbent_sup = incumbent_sup.filter(|&j| Some(j) != pen && m.run_role[j] == RUN_SUPPORT);
@@ -6358,8 +6418,9 @@ pub(crate) fn assign_called_run(state: &MatchState, side: TeamSide) -> Option<us
 
 // --- Near support: "players closest to the ball will come to support" (FIFA build-up [official]) ---
 
-/// Near-support candidate radii around the carrier (mm): 9-17 m in 11v11, 8-12.5 m in 5v5 (5v5 raised from 6.5 m so the pair and the carrier do not bunch) [estimate].
-const NEAR_RADII_MM: [(i64, i64); 3] = [(9_000, 8_000), (13_000, 10_000), (17_000, 12_500)];
+/// Near-support candidate radii around the carrier (mm): 9-17 m with ten outfielders on 105 x 68 m,
+/// scaled by the space per outfielder (`MatchFormat::spacing`) [estimate].
+const NEAR_RADII_MM: [i64; 3] = [9_000, 13_000, 17_000];
 /// Bearings sampled around the carrier (30 degrees apart): `(cos, sin)` in permille.
 const NEAR_BEARINGS_PM: [(i64, i64); 12] = [
     (1_000, 0), (866, 500), (500, 866), (0, 1_000), (-500, 866), (-866, 500),
@@ -6369,9 +6430,9 @@ const NEAR_BEARINGS_PM: [(i64, i64); 12] = [
 const NEAR_LANE_MIN: Fp = Fp::from_milli(600);
 /// The two near supporters' points are at least 30 degrees apart around the carrier (cos 30).
 const NEAR_ANGLE_COS: Fp = Fp::from_milli(866);
-/// Slot leash of a near supporter (mm): midfielders 25 m in 11v11 (13 m in 5v5), others the
-/// candidate leash [estimate].
-const NEAR_LEASH_MID_MM: (i64, i64) = (25_000, 13_000);
+/// Slot leash of a near supporter (mm): midfielders 25 m on the reference pitch, scaled with the
+/// pitch (`MatchFormat::pitch_scaled`), others the candidate leash [estimate].
+const NEAR_LEASH_MID_MM: i64 = 25_000;
 /// The near-support assignment is made when the carrier has fewer than 2 open options, held at
 /// least 60 ticks, and dropped once he has 3 or more [estimate].
 const NEAR_NEED_BELOW: usize = 2;
@@ -6380,10 +6441,12 @@ const NEAR_COMMIT_TICKS: u32 = 60;
 /// Travel scale of the near-support score (m): the score falls as `1 / (1 + d / 4 m)^2` with the
 /// supporter's distance to the point [estimate].
 const NEAR_TRAVEL_SCALE: Fp = Fp::from_int(4);
-/// Only supporters within this distance of the carrier (mm) are recruited for near support [estimate].
-const NEAR_RECRUIT_MM: (i64, i64) = (24_000, 15_000);
-/// Keep near points this far (mm) from the other teammates and from each other: 5 m in 11v11, 7 m in 5v5 [estimate].
-const NEAR_MATE_SEP_MM: (i64, i64) = (5_000, 7_000);
+/// Only supporters within this distance of the carrier (mm) are recruited for near support
+/// [estimate]; 24 m with ten outfielders on 105 x 68 m, scaled by the space per outfielder.
+const NEAR_RECRUIT_MM: i64 = 24_000;
+/// Keep near points this far (mm) from the other teammates and from each other: 5 m with ten
+/// outfielders on 105 x 68 m, scaled by the space per outfielder [estimate].
+const NEAR_MATE_SEP_MM: i64 = 5_000;
 
 /// The carrier support is organised around (round 4 second pass): our carrier at his position, or,
 /// while our pass is in flight, its intended receiver at the pass target (support anticipates the
@@ -6446,7 +6509,7 @@ fn update_near_support(state: &MatchState, side: TeamSide) {
     let carrier = focus.map(|(ci, _)| ci);
     let n_open = focus.map_or(0, |(ci, c)| carrier_open_options(state, side, ci, c));
     let ctx = ShapeCtx::new(state, side);
-    let is_5v5 = ctx.is_5v5;
+    let fmt = &state.format;
     let Ok(mut mems) = state.ai_memory.try_borrow_mut() else {
         return;
     };
@@ -6484,7 +6547,7 @@ fn update_near_support(state: &MatchState, side: TeamSide) {
                 && !attack_roles(&ctx, m.slot_of.get(j).copied().unwrap_or(AI_NONE), p).0
         })
         .map(|(j, p)| (p.pos.dist(c), j))
-        .filter(|&(d, _)| d <= Fp::from_milli(fmt_pick(is_5v5, NEAR_RECRUIT_MM)))
+        .filter(|&(d, _)| d <= Fp::from_milli(fmt.spacing(NEAR_RECRUIT_MM)))
         .collect();
     near.sort_unstable();
     let pair: Vec<usize> = near.iter().take(2).map(|&(_, j)| j).collect();
@@ -6496,9 +6559,9 @@ fn update_near_support(state: &MatchState, side: TeamSide) {
     let goal = Vec2::new(Fp::from_milli(attack_sign * state.format.half_length().to_milli()), Fp::ZERO);
     // Candidate points with their lane (receiver-independent).
     let mut pts: Vec<(Vec2, Fp)> = Vec::new();
-    let mate_sep = Fp::from_milli(fmt_pick(is_5v5, NEAR_MATE_SEP_MM));
-    for &(r11, r5) in &NEAR_RADII_MM {
-        let r = if is_5v5 { r5 } else { r11 };
+    let mate_sep = Fp::from_milli(fmt.spacing(NEAR_MATE_SEP_MM));
+    for &r_ref in &NEAR_RADII_MM {
+        let r = fmt.spacing(r_ref);
         for &(cx, sy) in &NEAR_BEARINGS_PM {
             let q = c + Vec2::from_milli(r * cx / 1_000, r * sy / 1_000);
             if q.x.abs() > hl || q.y.abs() > hw {
@@ -6525,9 +6588,9 @@ fn update_near_support(state: &MatchState, side: TeamSide) {
     let score = |j: usize, q: Vec2, lane: Fp| -> Fp {
         let p = &players[j];
         let leash = if p.role == PlayerRole::Midfielder {
-            fmt_pick(is_5v5, NEAR_LEASH_MID_MM)
+            fmt.pitch_scaled(NEAR_LEASH_MID_MM)
         } else {
-            fmt_pick(is_5v5, SUP_LEASH_MM)
+            fmt.pitch_scaled(SUP_LEASH_MM)
         };
         let home = m.target.get(j).copied().unwrap_or(p.pos);
         if q.dist(home) > Fp::from_milli(leash) {
@@ -6632,7 +6695,7 @@ fn outfield_shape_intent(state: &MatchState, side: TeamSide, idx: usize) -> AiMo
     let diff = diff_profile(side_difficulty(state, side));
     let p = &state.players[side.index()][idx];
     let style = player_style(p);
-    let is_5v5 = ctx.is_5v5;
+    let fmt = &state.format;
     let attack_sign = ctx.sign;
     let half_len = state.format.half_length();
     let ball_xy = state.ball.pos.xy();
@@ -6804,7 +6867,7 @@ fn outfield_shape_intent(state: &MatchState, side: TeamSide, idx: usize) -> AiMo
             trigger_sprint = press_trigger > 0;
         } else if me == cover {
             // Cover: goal-side behind whoever presses, never higher than the back line + 2 m.
-            let depth = Fp::from_milli(if is_5v5 { 4_500 } else { 6_500 });
+            let depth = Fp::from_milli(fmt.spacing(COVER_DEPTH_MM));
             let presser_pos = if presser != AI_NONE {
                 state.players[side.index()][presser as usize].pos
             } else if chaser != 0 {
@@ -6830,7 +6893,7 @@ fn outfield_shape_intent(state: &MatchState, side: TeamSide, idx: usize) -> AiMo
             let band = dwr_band(style.def_work_rate);
             let ball_p = ctx.prog(ball_xy.x);
             let opp_wide_cutback_threat = opp_owns
-                && (ball_xy.x - own_goal_x).abs() <= Fp::from_milli(if is_5v5 { 13_500 } else { 18_000 })
+                && (ball_xy.x - own_goal_x).abs() <= Fp::from_milli(18_000)
                 && ball_xy.y.abs() > goal_half_w + Fp::from_milli(1_600);
             // Back-liners hold the defend-block slot on the shared line in every defensive phase (the
             // rest-defence core never joins the counter-press).
@@ -6864,7 +6927,7 @@ fn outfield_shape_intent(state: &MatchState, side: TeamSide, idx: usize) -> AiMo
             if phase == AI_PHASE_COUNTER_PRESS && !is_rest {
                 // Counter-press: whoever is ahead of the ball gets goal-side of it (forwards to their
                 // work-rate holding line).
-                let hold = if is_front { FWD_HOLD_MM[usize::from(is_5v5)][band] } else { RECOVERY_EXIT_MM };
+                let hold = if is_front { fmt.along(FWD_HOLD_MM[band]) } else { RECOVERY_EXIT_MM };
                 tgt_p = tgt_p.min(ball_p - hold);
             }
             let mut tgt_yf = ctx.yf(anchor.y);
@@ -6882,7 +6945,7 @@ fn outfield_shape_intent(state: &MatchState, side: TeamSide, idx: usize) -> AiMo
             if opp_wide_cutback_threat && back_or_screen {
                 // Inside-box cutback zone marking: drop into the penalty-spot lane, mark box receivers.
                 let cutback_hub = Vec2::new(
-                    own_goal_x + Fp::from_milli(attack_sign * (if is_5v5 { 5_800 } else { 7_800 })),
+                    own_goal_x + Fp::from_milli(attack_sign * fmt.box_deep(7_800)),
                     ball_xy.y.mul(Fp::from_milli(220)),
                 );
                 let mut cutback_mark: Option<Vec2> = None;
@@ -6984,7 +7047,7 @@ fn outfield_shape_intent(state: &MatchState, side: TeamSide, idx: usize) -> AiMo
                 } else {
                     // A counter running at us also catches players not yet 3 m goal-side.
                     (counter_on && d > exit)
-                        || (d > 1_000 && estimate_ticks_to_point(p, raw, is_5v5) > RECOVERY_TRIGGER_TICKS)
+                        || (d > 1_000 && estimate_ticks_to_point(p, raw) > RECOVERY_TRIGGER_TICKS)
                 };
             // Back-liners caught upfield are exempt from the burst cap: full-backs sprint the most in
             // defensive transitions (Bortnik et al. 2024) and a capped one leaves the line uneven.
@@ -7025,45 +7088,23 @@ fn outfield_shape_intent(state: &MatchState, side: TeamSide, idx: usize) -> AiMo
                 m.near_idx.iter().position(|&j| j == idx as u8).and_then(|k| m.near_off.get(k).copied()),
             )
         };
-        let opp_goal_x = Fp::from_milli(attack_sign * half_len.to_milli());
-        if is_5v5 && rest_role && p.run_boost_ticks == 0 {
-            let pivot_proj = (ball_xy.x.to_milli() * attack_sign - 8_800)
-                .clamp(-(half_len.to_milli() - 7_500), 6_500);
+        if rest_role && p.run_boost_ticks == 0 {
+            // The fixo holds a pivot behind the ball: 14.5 m behind it on the reference pitch,
+            // within 12.4 m of our goal line and 10.7 m of halfway (fractions of the pitch length).
+            let pivot_proj = (ball_xy.x.to_milli() * attack_sign - fmt.along(14_500))
+                .clamp(-(half_len.to_milli() - fmt.along(12_400)), fmt.along(10_700));
             let cur_proj = att_target.x.to_milli() * attack_sign;
             att_target = Vec2::new(
                 Fp::from_milli(attack_sign * pivot_proj.min(cur_proj)),
                 att_target.y.lerp(ball_xy.y.mul(Fp::from_milli(340)), Fp::HALF),
             );
-        } else if is_5v5 {
-            let carrier_opt = state.ball.owner.and_then(|(os, oi)| (os == side).then_some(oi));
-            let mut central_box_occupied = false;
-            for (m_i, mate) in state.players[side.index()].iter().enumerate().skip(1) {
-                if m_i != idx
-                    && Some(m_i) != carrier_opt
-                    && !mate.sent_off
-                    && (mate.pos.x - opp_goal_x).abs() <= Fp::from_milli(11_500)
-                    && mate.pos.y.abs() <= Fp::from_milli(4_800)
-                {
-                    central_box_occupied = true;
-                }
-            }
-            if !central_box_occupied
-                && ball_xy.x.to_milli() * attack_sign > half_len.to_milli() / 3
-                && ball_xy.y.abs() > goal_half_w + Fp::from_milli(1_500)
-                && designated_support_triangle_idx(state, side) != Some(idx)
-            {
-                att_target = Vec2::new(
-                    opp_goal_x - Fp::from_milli(attack_sign * 6_800),
-                    -ball_xy.y.clamp(Fp::from_milli(-6_000), Fp::from_milli(6_000)).mul(Fp::from_milli(220)),
-                );
-            }
         }
         if we_own && designated_support_triangle_idx(state, side) == Some(idx) && !rest_role {
             let to_me = att_target - ball_xy;
             let dist_b = to_me.len();
-            if dist_b > Fp::from_milli(if is_5v5 { 13_800 } else { 14_500 }) {
+            if dist_b > Fp::from_milli(fmt.spacing(14_500)) {
                 let check_dir = to_me.normalize_or_zero();
-                att_target = ball_xy + check_dir.scale(Fp::from_milli(if is_5v5 { 9_500 } else { 11_800 }));
+                att_target = ball_xy + check_dir.scale(Fp::from_milli(fmt.spacing(11_800)));
             }
         }
         // Scored support candidates (round 4 work area 3; replaces the five fixed pockets): the
@@ -7089,7 +7130,6 @@ fn outfield_shape_intent(state: &MatchState, side: TeamSide, idx: usize) -> AiMo
                 &mate_targets,
                 &mate_target_ticks,
                 chaser,
-                is_5v5,
             ) {
                 att_target = t;
                 scored = true;
@@ -7103,20 +7143,21 @@ fn outfield_shape_intent(state: &MatchState, side: TeamSide, idx: usize) -> AiMo
             || (state.ball.owner.is_none() && state.ball.pass_in_flight.as_ref().is_some_and(|pf| pf.team == side));
         if in_possession && !scored {
             // GRF spacing is the fallback for players without a scored candidate.
-            att_target = support_spacing(state, side, idx, att_target, is_5v5);
+            att_target = support_spacing(state, side, idx, att_target);
         }
         let counter = phase == AI_PHASE_COUNTER_ATTACK;
         if p.run_boost_ticks > 0 || (runner_role && !rest_role && !scored && (passer_ready || counter) && !opp_owns) {
             let onside_limit_x = compute_onside_limit_x(state, side);
-            let run_push = Fp::from_milli(if p.run_boost_ticks > 0 {
-                if is_5v5 { 7_800 } else { 11_500 }
+            // Run push ahead of the slot: a length along the pitch (reference-pitch values).
+            let run_push = Fp::from_milli(fmt.along(if p.run_boost_ticks > 0 {
+                11_500
             } else if matches!(role, Some(SlotRole::Striker | SlotRole::Pivo)) {
-                if is_5v5 { 5_600 } else { 7_800 }
+                7_800
             } else if counter {
-                if is_5v5 { 5_000 } else { 8_000 }
+                8_000
             } else {
-                if is_5v5 { 3_800 } else { 5_600 }
-            });
+                5_600
+            }));
             let desired_x = att_target.x + Fp::from_int(attack_sign as i32).mul(run_push);
             att_target.x = if attack_sign > 0 {
                 desired_x.min(onside_limit_x)
@@ -7162,7 +7203,6 @@ fn outfield_shape_intent(state: &MatchState, side: TeamSide, idx: usize) -> AiMo
                 &mate_target_ticks,
                 &mate_res_yield,
                 chaser,
-                is_5v5,
             );
             att_target = t;
             um.res_yield = yielded_to;
@@ -7196,6 +7236,20 @@ fn outfield_shape_intent(state: &MatchState, side: TeamSide, idx: usize) -> AiMo
                 .normalize_or_zero();
                 raw = c_pos + away.scale(min_gap);
             }
+            // Recovery line: the cover or a second man still behind the carrier, whose straight
+            // run to his goal-side point would cross the 2.5 m engager radius, goes round the
+            // carrier on his own side first, so the cap holds on the way and not only at the end.
+            let to_goal = (own_goal - c_pos).normalize_or_zero();
+            if (me == cover || me == second || me == third)
+                && (p.pos - c_pos).dot(to_goal) < Fp::ZERO
+                && p.pos.dist(c_pos) < Fp::from_milli(4_500)
+                && closest_on_segment(p.pos, raw, c_pos).dist(c_pos) < Fp::from_milli(ENGAGER_RADIUS_MM)
+            {
+                let flank = Vec2::new(-to_goal.y, to_goal.x);
+                let rel = (p.pos - c_pos).dot(flank);
+                let side_sign = if rel > Fp::ZERO || (rel == Fp::ZERO && idx.is_multiple_of(2)) { Fp::ONE } else { Fp::NEG_ONE };
+                raw = c_pos + flank.scale(side_sign.mul(min_gap));
+            }
         }
     }
 
@@ -7219,7 +7273,7 @@ fn outfield_shape_intent(state: &MatchState, side: TeamSide, idx: usize) -> AiMo
         None
     };
     if let Some((a, b)) = path {
-        let (r, l) = yield_radius(is_5v5);
+        let (r, l) = (YIELD_RADIUS, YIELD_DISPLACEMENT);
         // Back-line players hold the line height while defending: they yield only by target, and
         // sideways (same depth) whenever that clears the radius.
         let holds_line = is_defensive_phase(phase) && role.is_some_and(|r| r.is_back_line());
@@ -7246,7 +7300,7 @@ fn outfield_shape_intent(state: &MatchState, side: TeamSide, idx: usize) -> AiMo
         let gk = &state.players[side.index()][0];
         let brain = &state.gk_brain[side.index()];
         let claim = if brain.target == Vec2::ZERO { ball_xy } else { brain.target };
-        if let Some((t, sg)) = keeper_corridor_yield(gk.pos, claim, raw, p.pos, is_5v5, um.gk_yield_sign) {
+        if let Some((t, sg)) = keeper_corridor_yield(gk.pos, claim, raw, p.pos, um.gk_yield_sign) {
             raw = t;
             yielding = true;
             um.gk_yield_sign = sg;
@@ -7265,7 +7319,11 @@ fn outfield_shape_intent(state: &MatchState, side: TeamSide, idx: usize) -> AiMo
     // not move the player) and an alpha-beta filter (role alpha, beta 0.02 ~ critically damped)
     // that tracks a moving slot without the first-order lag [peer-reviewed stability region; estimate].
     let continuous = prev_tick != 0 && prev_tick.wrapping_add(1) == state.tick;
-    let raw = if continuous && raw.dist(um.tgt_raw) < RETARGET_DEADBAND { um.tgt_raw } else { raw };
+    // The rest-offence outlet waits for a counter: he re-targets only when his point has moved by
+    // half his outlet distance (3 m on the reference pitch), not with every touch of the ball.
+    let outlet_now = is_defensive_phase(phase) && plan_idx(rest_offence) == Some(idx);
+    let deadband = if outlet_now { Fp::from_milli(ctx.fmt.along(OUTLET_DEADBAND_MM)) } else { RETARGET_DEADBAND };
+    let raw = if continuous && raw.dist(um.tgt_raw) < deadband { um.tgt_raw } else { raw };
     um.tgt_raw = raw;
     let target = if continuous {
         let pred = prev_target + um.tgt_vel;
@@ -7282,7 +7340,7 @@ fn outfield_shape_intent(state: &MatchState, side: TeamSide, idx: usize) -> AiMo
     // velocity is reset so it does not pull the target back in.
     let mut target = target;
     if let (true, Some((a, b))) = (yielding, path) {
-        let (r, _) = yield_radius(is_5v5);
+        let r = YIELD_RADIUS;
         let floor = r + YIELD_TARGET_MARGIN;
         let cl = closest_on_segment(a, b, target);
         let d = target.dist(cl);
@@ -7313,7 +7371,20 @@ fn outfield_shape_intent(state: &MatchState, side: TeamSide, idx: usize) -> AiMo
     } else {
         // Braking-consistent arrive: command the speed from which a ~9 m/s^2 stop (with margin)
         // ends at the target, v = 0.75 * sqrt(2 * 9 * d), as a fraction of a ~7 m/s top speed.
-        let v_ok = (dist - dead).mul(Fp::from_int(18)).sqrt().mul(Fp::from_milli(750));
+        // Routine repositioning (not pressing, chasing, covering or on a run) jogs instead: the
+        // speed from which a comfortable ~5 m/s^2 stop ends there, v = 0.75 * sqrt(2 * 5 * d)
+        // (3 m away: 4.1 m/s instead of 5.5 m/s). Off-ball players jog into position and sprint
+        // when a trigger asks for it [estimate].
+        let routine = !press_role
+            && me != chaser
+            && me != cover
+            && me != second
+            && me != third
+            && !reserved_run
+            && !counter_run
+            && p.run_boost_ticks == 0;
+        let stop_x2 = if routine { ROUTINE_ARRIVE_STOP_X2 } else { ARRIVE_STOP_X2 };
+        let v_ok = (dist - dead).mul(Fp::from_int(stop_x2)).sqrt().mul(Fp::from_milli(750));
         delta.normalize_or_zero().scale(v_ok.div(Fp::from_int(7)).min(Fp::ONE))
     };
 
@@ -7362,7 +7433,8 @@ fn outfield_shape_intent(state: &MatchState, side: TeamSide, idx: usize) -> AiMo
     }
 
     // Sprint & jockey decisions with hysteresis (no on/off toggling at a threshold).
-    let sprint_hi = Fp::from_milli(if is_5v5 { 3_900 } else { 5_200 });
+    // Sprint to a target more than 5.2 m away: a body decision, the same in every format.
+    let sprint_hi = Fp::from_milli(5_200);
     let was_sprint = (prev_flags & FLAG_SPRINT) != 0 && continuous;
     let dist_sprint = if was_sprint { dist > sprint_hi.mul(Fp::from_milli(550)) } else { dist > sprint_hi };
     let press_sprint = press_role
@@ -7401,14 +7473,14 @@ fn outfield_shape_intent(state: &MatchState, side: TeamSide, idx: usize) -> AiMo
     };
     if class == 3 {
         sprint = false;
-        let sprint_mult = if is_5v5 { 1_205 } else { 1_220 };
+        let sprint_mult = 1_000 + crate::avoidance::MAX_SPRINT_BONUS_PM;
         move_vec = move_vec.clamp_len(Fp::from_milli(CRUISE_TOP_SPEED_PM * sprint_mult / 1_000));
     } else if high_band && !force_sprint && !press_sprint {
         // High-speed band: sprint gait capped at a real 7 m/s (x 0.8 after a high-intensity peak),
         // relative to the stamina-scaled sprint top speed of sim.rs step_all_players, so a tired
         // player still reaches the band where his legs allow it.
         sprint = true;
-        let sprint_mult = if is_5v5 { 1_205 } else { 1_220 };
+        let sprint_mult = 1_000 + crate::avoidance::MAX_SPRINT_BONUS_PM;
         let top_mm_s = (5_450 + (p.attributes.pace as i64) * 26) * (760 + (p.stamina_permille as i64) * 240 / 1_000) / 1_000
             * sprint_mult
             / 1_000;
@@ -7423,8 +7495,8 @@ fn outfield_shape_intent(state: &MatchState, side: TeamSide, idx: usize) -> AiMo
         && plan_idx(chaser).is_some_and(|c| {
             // Only a plausible second chaser: intercept within 40 ticks of the elected chaser.
             let wp = sample_ball_3d_waypoints(state);
-            let mine = best_intercept_from_waypoints(p, &wp, is_5v5, false).1;
-            mine <= best_intercept_from_waypoints(&state.players[side.index()][c], &wp, is_5v5, false).1 + LOOSE_STANDOFF_TICKS
+            let mine = best_intercept_from_waypoints(p, &wp, false).1;
+            mine <= best_intercept_from_waypoints(&state.players[side.index()][c], &wp, false).1 + LOOSE_STANDOFF_TICKS
         })
     {
         // Exclusivity on a loose ball (a pass or clearance in flight): a recovery runner near it
@@ -7464,20 +7536,17 @@ fn outfield_shape_intent(state: &MatchState, side: TeamSide, idx: usize) -> AiMo
 }
 
 
-/// Teammate yield radius `R` and displacement `L` (metres, estimate on Konami's unspecified values).
-const fn yield_radius(is_5v5: bool) -> (Fp, Fp) {
-    if is_5v5 {
-        (Fp::from_milli(2_500), Fp::from_milli(1_500))
-    } else {
-        (Fp::from_milli(3_000), Fp::from_milli(2_000))
-    }
-}
+/// Teammate yield radius `R` and displacement `L` (metres, estimate on Konami's unspecified
+/// values): body clearance on a teammate's path, the same in every format.
+const YIELD_RADIUS: Fp = Fp::from_milli(3_000);
+const YIELD_DISPLACEMENT: Fp = Fp::from_milli(2_000);
 
 /// GRF `GetSupportPosition_ForceField` teammate term, in possession only: the six nearest teammates
-/// repel the target with weight 0.4 over a 10.5 m scale (6.5 m in 5v5), total shift capped.
-fn support_spacing(state: &MatchState, side: TeamSide, idx: usize, target: Vec2, is_5v5: bool) -> Vec2 {
-    let scale = Fp::from_milli(if is_5v5 { 6_500 } else { 10_500 });
-    let cap = Fp::from_milli(if is_5v5 { 2_000 } else { 3_000 });
+/// repel the target with weight 0.4 over a 10.5 m scale, total shift capped at 3 m (ten
+/// outfielders on 105 x 68 m; both scaled by the space per outfielder, `MatchFormat::spacing`).
+fn support_spacing(state: &MatchState, side: TeamSide, idx: usize, target: Vec2) -> Vec2 {
+    let scale = Fp::from_milli(state.format.spacing(10_500));
+    let cap = Fp::from_milli(state.format.spacing(3_000));
     let mut near: Vec<(Fp, usize)> = state.players[side.index()]
         .iter()
         .enumerate()
@@ -7509,7 +7578,8 @@ fn support_spacing(state: &MatchState, side: TeamSide, idx: usize, target: Vec2,
 const RES_YIELD_MARGIN: Fp = Fp::from_milli(1_500);
 
 /// One runner per destination (Konami US 8,616,946): if a teammate's committed target lies within
-/// 6 m (5 m in 5v5) of ours, the player who is farther from that destination (ties: higher index)
+/// 6 m of ours (ten outfielders on 105 x 68 m, scaled by the space per outfielder), the player who
+/// is farther from that destination (ties: higher index)
 /// moves his target out to that distance. The carrier and the chaser hold no destination.
 /// Round 4: an assignment with memory (`res_yield`, who yielded to whom last tick): whoever
 /// yielded last tick keeps yielding unless the other is farther by [`RES_YIELD_MARGIN`], so a
@@ -7524,10 +7594,9 @@ fn reserve_destination(
     mate_target_ticks: &[u32],
     res_yield: &[u8],
     chaser: u8,
-    is_5v5: bool,
 ) -> (Vec2, u8) {
     let mut yielded_to = AI_NONE;
-    let res = Fp::from_milli(if is_5v5 { 5_000 } else { 6_000 });
+    let res = Fp::from_milli(state.format.spacing(6_000));
     let players = &state.players[side.index()];
     let me = &players[idx];
     let carrier = state.ball.owner.and_then(|(os, oi)| (os == side).then_some(oi));
@@ -7586,12 +7655,12 @@ fn reserve_destination(
 }
 
 /// While the keeper is committed, the corridor from the keeper to his claim point (extended 1.5 m
-/// past it, half-width 1.8 m / 1.5 m in 5v5) is reserved: a defender whose target or position is
+/// past it, half-width 1.8 m, the same in every format) is reserved: a defender whose target or position is
 /// inside steps aside laterally to 1.2 m outside the corridor, on the side he is already on.
 /// Round 4: the side is sticky for the episode (`sticky` = the sign chosen earlier, `0` = free),
 /// so a defender near the keeper->claim line cannot flip sides; returns the target and the side.
-fn keeper_corridor_yield(gk: Vec2, claim: Vec2, target: Vec2, me: Vec2, is_5v5: bool, sticky: i8) -> Option<(Vec2, i8)> {
-    let half_w = Fp::from_milli(if is_5v5 { 1_500 } else { 1_800 });
+fn keeper_corridor_yield(gk: Vec2, claim: Vec2, target: Vec2, me: Vec2, sticky: i8) -> Option<(Vec2, i8)> {
+    let half_w = Fp::from_milli(1_800);
     let dir = (claim - gk).normalize_or_zero();
     if dir == Vec2::ZERO {
         return None;
@@ -7623,12 +7692,12 @@ fn keeper_corridor_yield(gk: Vec2, claim: Vec2, target: Vec2, me: Vec2, is_5v5: 
 /// Continuous loose-ball intercept for an outfield chaser: linearly interpolates the zero crossing
 /// of `(ticks needed - ticks available)` between consecutive 4-tick waypoints, so the chase target
 /// slides along the ball path instead of snapping between waypoints (a major source of flicker).
-pub fn smooth_ball_intercept(p: &PlayerState, waypoints: &[Vec3; 21], is_5v5: bool) -> Vec2 {
+pub fn smooth_ball_intercept(p: &PlayerState, waypoints: &[Vec3; 21]) -> Vec2 {
     let mut prev: Option<(i64, Vec2)> = None;
     for (i, pt3) in waypoints.iter().enumerate() {
         let t = ((i as u32 + 1) * 4) as i64;
         let pt = pt3.xy();
-        let slack = estimate_ticks_to_point(p, pt, is_5v5) as i64 - t;
+        let slack = estimate_ticks_to_point(p, pt) as i64 - t;
         if slack <= 0 && pt3.z <= Fp::from_milli(2_250) {
             return match prev {
                 Some((ps, ppt)) if ps > 0 => {
@@ -7862,7 +7931,6 @@ pub fn realistic_velocity_step(
     old_vel: Vec2,
     desired: Vec2,
     attrs: &crate::snapshot::PlayerAttributes,
-    _is_5v5: bool,
 ) -> Vec2 {
     let acc = attrs.acceleration as i64;
     let acc_cap = 6_000 + acc * 30; // mm/s^2

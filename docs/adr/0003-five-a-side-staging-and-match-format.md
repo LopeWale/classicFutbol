@@ -2,6 +2,8 @@
 
 Status: accepted · Date: 2026-11-18 · Updates gameplay staging in `01-requirements-review.md` §4 and `02-system-architecture.md` §12
 
+Amended 2026-12-01: one player model. The same footballer, ball and decision logic play every format. The sim no longer branches on the player count: format enters only through `MatchFormat` (pitch, markings, players per side as a quantity) and `RulesProfile` (Laws or Rush). See [`docs/one-player-model.md`](../one-player-model.md) for the classification of every former 5v5 / 11v11 branch, the sources, and the before / after analytics. The 5v5 numbers in Decision 1 below (56 x 36 m pitch, 4.0 m goal, offside disabled) predate the Rush pitch (63.7 x 46.6 m, 7.32 m goals, attacking-third offside) that `MatchFormat::five_a_side()` and the `Rush` rule book now use.
+
 ## Context
 
 The full product vision targets 11-a-side real-time football with classic FIFA-inspired feel alongside a persistent shared-world season ledger, custom controllers, and profile cartridges. Building full 22-player tactical spacing, offside traps, and full-pitch AI simultaneously with core ball physics, goalkeeper mechanics, rollback netcode, and ledger integration slows down gameplay iteration and obscures bugs in individual interactions.

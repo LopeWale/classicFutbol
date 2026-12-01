@@ -90,9 +90,9 @@ chances (FIFA's Long Shot Taker trait).
 | `tackle_cadence` | 30 | 23 | 20 | 12 | 7 |
 | `tackle_reach_mm` | 1004 | 1068 | 1100 | 1180 | 1228 |
 | `tackle_window_mm` | 0 | 450 | 520 | 580 | 620 |
-| `shape_err_pm` | 1540 | 1180 | 1000 | 550 | 280 |
-| `intercept_contest_ticks` | 6 | 10 | 18 | 22 | 26 |
-| `lane_block_leash_mm` | 2400 | 2800 | 3000 | 3500 | 3800 |
+| `shape_err_pm` | 1700 | 1180 | 1000 | 550 | 140 |
+| `intercept_contest_ticks` | 6 | 10 | 18 | 24 | 26 |
+| `lane_block_leash_mm` | 2400 | 2800 | 3000 | 3650 | 3800 |
 | `gk_claim_base` | 8 | 7 | 6 | 4 | 3 |
 | `gk_sweep_base` | 11 | 10 | 9 | 7 | 6 |
 | `gk_judgement_err_ticks` | 4 | 3 | 2 | 0 | 0 |
@@ -100,13 +100,24 @@ chances (FIFA's Long Shot Taker trait).
 | `mark_margin` | 11 | 9 | 8 | 6 | 5 |
 | `mark_dist_mm` | 1725 | 1475 | 1350 | 1100 | 975 |
 | `mark_pull_pm` | -150 | -50 | 0 | 100 | 150 |
-| `teammate_contain_zone_pm` (11v11; 5v5 x 2/3) | 0 | 0 | 0 | 667 | 1000 |
-| `shot_sky_pm` | 360 | 330 | 300 | 250 | 200 |
-| `shot_err_pm` | 1600 | 1300 | 1000 | 750 | 580 |
-| `pass_err_pm` | 2500 | 1700 | 1000 | 750 | 600 |
-| `pass_pace_err_pm` | 250 | 180 | 120 | 90 | 70 |
+| `teammate_contain_zone_pm` (of the half-length, any pitch) | 0 | 0 | 0 | 667 | 1000 |
+| `shot_sky_pm` | 360 | 330 | 300 | 250 | 170 |
+| `shot_err_pm` | 1600 | 1400 | 1000 | 750 | 480 |
+| `pass_err_pm` | 2500 | 1900 | 1000 | 750 | 500 |
+| `pass_pace_err_pm` | 250 | 180 | 120 | 90 | 60 |
 | `charge_err_units` | 4 | 3 | 2 | 1 | 0 |
 | `touch_adj_mm_s` | -7000 | -4000 | 0 | 0 | 0 |
+
+One-model retune (`docs/one-player-model.md`). Once the cover and second man stopped running
+through the 2.5 m engager radius on their way goal-side (the recovery line), World Class and
+Legendary no longer won the ball by putting three men on the carrier. Their edge was restored on
+the axes a level is meant to differ on. Legendary got lower positioning error (`shape_err_pm`
+280 → 140) and lower execution error (shot 580 → 480, pass 600 → 500, pace 70 → 60, sky 200 → 170).
+World Class got a quicker interception read (`intercept_contest_ticks` 22 → 24) and a longer
+lane-block leash (3.5 → 3.65 m). Semi-Pro's shot and pass error rose (1300 → 1400, 1700 → 1900),
+and so did Amateur's positioning error (1540 → 1700). After that, every level beats the one below
+it on goal difference in both formats, on seeds 1-3 and 4-6. Professional is the human side's
+reference and is unchanged, as are the World Class values the old Hard level fixed.
 
 What the knobs do:
 
