@@ -3587,7 +3587,15 @@ fn cpu_engage_move(
     // Arrive at the contain point instead of bang-bang stepping across it every tick.
     let to_pt = goal_side_pt - me.pos;
     let d_pt = to_pt.len();
-    let move_dir = if state.ball.owner.is_none() || d_pt > Fp::from_milli(900) {
+    // A loose ball on top of him (the near zone where he attacks the ball itself) and inside his
+    // turning circle: brake and turn onto it (`loose_ball_inside_turn`).
+    let arrive_brake = state.ball.owner.is_none()
+        && my_dist <= Fp::from_milli(CHASE_NEAR_ENTER_MM)
+        && state.ball.pos.z <= Fp::from_milli(900)
+        && loose_ball_inside_turn(me, goal_side_pt);
+    let move_dir = if arrive_brake {
+        to_pt.normalize_or_zero().scale(Fp::from_milli(ARRIVE_BRAKE_THROTTLE_PM))
+    } else if state.ball.owner.is_none() || d_pt > Fp::from_milli(900) {
         to_pt.normalize_or_zero()
     } else if d_pt <= Fp::from_milli(120) {
         Vec2::ZERO
@@ -3598,7 +3606,9 @@ fn cpu_engage_move(
     let sprint_close_dist = Fp::from_milli(level_profile(difficulty).sprint_close_mm);
     // Sprint/jockey hysteresis: a player already at sprint speed keeps sprinting until well inside.
     let at_sprint_speed = me.vel.len() > Fp::from_milli(6_000);
-    if my_dist > sprint_close_dist
+    if arrive_brake {
+        // No sprint and no jockey: a plain run at the braking throttle.
+    } else if my_dist > sprint_close_dist
         || state.ball.owner.is_none()
         || (at_sprint_speed && my_dist > sprint_close_dist.mul(Fp::from_milli(700)))
     {
@@ -5529,6 +5539,35 @@ const CHASE_NEAR_EXIT_MM: i64 = 1_900;
 /// attack the ball itself once on top of it. The accepted point is remembered per player
 /// (`steer_chase_*`, hashed) so it only moves when the new intercept moved materially; a second
 /// call on the same tick returns the same point.
+/// Throttle (share of top speed, no sprint) a loose-ball chaser brakes to when the ball lies
+/// inside his turning circle: a desired speed of about 2.9 m/s at pace 70, under the 4.5 m/s
+/// free-turn floor, so he can turn onto it.
+const ARRIVE_BRAKE_THROTTLE_PM: i64 = 400;
+
+/// Arrival on a loose ball (Reynolds, "Steering Behaviors For Autonomous Characters", GDC 1999:
+/// seek "will pass through the target, and then turn back for another try", arrival slows inside a
+/// radius). Above the free-turn speed a body's heading turns at most `grip / v`
+/// (`limit_turn_rate`), so its turning circle has radius `v^2 / grip` (1.35 m at 6 m/s, Agility
+/// 70). A target inside the circle on its side cannot be reached at this speed: a chaser that keeps
+/// sprinting at it circles it at that radius, just outside control reach, and two opposing chasers
+/// doing so can hold a loose ball for minutes. Returns `true` when `target` lies inside that circle,
+/// so the chaser brakes (no sprint, [`ARRIVE_BRAKE_THROTTLE_PM`]) and turns onto it, as a player
+/// does when the ball runs inside his stride. The callers apply it only in the chase's near zone
+/// (the ball itself within 1.5 m, no higher than 0.9 m): braking for an intercept point further
+/// along a pass turned the chaser across opponents' runs off the ball and more than doubled the
+/// impeding calls (`docs/loose-ball-orbit.md`). The same rule for every chaser, CPU or auto-pilot.
+fn loose_ball_inside_turn(me: &PlayerState, target: Vec2) -> bool {
+    let sp = me.vel.len().to_milli();
+    if sp <= crate::avoidance::TURN_FREE_BELOW_MM_S {
+        return false;
+    }
+    let r = Fp::from_milli(sp * sp / crate::avoidance::turn_grip_mm_s2(&me.attributes).max(1));
+    let vh = me.vel.normalize_or_zero();
+    let left = Vec2::new(-vh.y, vh.x);
+    let n = if left.dot(target - me.pos) >= Fp::ZERO { left } else { -left };
+    (me.pos + n.scale(r)).dist(target) < r
+}
+
 fn chase_intent(state: &MatchState, side: TeamSide, idx: usize) -> AiMoveIntent {
     let p = &state.players[side.index()][idx];
     let tick = state.tick;
@@ -5569,9 +5608,14 @@ fn chase_intent(state: &MatchState, side: TeamSide, idx: usize) -> AiMoveIntent 
         m.steer_chase_near[idx] = u8::from(near);
         pt
     };
+    // Arrival only in the near zone, where the target is the ball itself (not an intercept
+    // point further along a pass): `loose_ball_inside_turn`.
+    let near_now = state.ai_memory.borrow()[side.index()].steer_chase_near[idx] != 0;
+    let brake = state.ball.owner.is_none() && near_now && loose_ball_inside_turn(p, chase_pt);
+    let dir = (chase_pt - p.pos).normalize_or_zero();
     AiMoveIntent {
-        move_dir: (chase_pt - p.pos).normalize_or_zero(),
-        sprint: true,
+        move_dir: if brake { dir.scale(Fp::from_milli(ARRIVE_BRAKE_THROTTLE_PM)) } else { dir },
+        sprint: !brake,
         jockey: false,
         trigger_dive: None,
     }
@@ -8157,6 +8201,29 @@ mod difficulty_tests {
         for w in v.windows(2) {
             assert!(if rising { w[1] >= w[0] } else { w[1] <= w[0] }, "{name} not monotone: {v:?}");
         }
+    }
+
+    /// The arrive rule's turning circle (`loose_ball_inside_turn`): at 6 m/s along +x a ball
+    /// 1 m to the side lies inside the 1.35 m circle (Agility 70 grip 26.6 m/s^2), one 3 m ahead
+    /// does not, and below the 4.5 m/s free-turn speed no target is inside.
+    #[test]
+    fn arrive_rule_turning_circle() {
+        let snap = FixtureSnapshot::sample_five_a_side(1);
+        let sim = MatchSimulation::new(&snap).unwrap();
+        let mut p = sim.state().players[0][2].clone();
+        p.attributes.acceleration = 70;
+        p.attributes.dribbling = 70;
+        p.pos = Vec2::ZERO;
+        p.vel = Vec2::from_milli(6_000, 0);
+        let grip = crate::avoidance::turn_grip_mm_s2(&p.attributes);
+        let r_mm = 6_000 * 6_000 / grip;
+        assert!((1_300..=1_400).contains(&r_mm), "turning radius {r_mm} mm");
+        assert!(loose_ball_inside_turn(&p, Vec2::from_milli(0, 1_000)));
+        assert!(loose_ball_inside_turn(&p, Vec2::from_milli(300, -1_200)));
+        assert!(!loose_ball_inside_turn(&p, Vec2::from_milli(3_000, 0)));
+        assert!(!loose_ball_inside_turn(&p, Vec2::from_milli(0, 3_000)));
+        p.vel = Vec2::from_milli(4_000, 0);
+        assert!(!loose_ball_inside_turn(&p, Vec2::from_milli(0, 1_000)));
     }
 
     #[test]
