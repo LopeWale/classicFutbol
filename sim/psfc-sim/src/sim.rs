@@ -4776,7 +4776,6 @@ impl MatchSimulation {
         aim_dir: Vec2,
     ) {
         let s_idx = side.index();
-        let is_5v5 = self.state.format.players_per_side <= 6;
         let ctrl_cfg = self.state.control_settings[s_idx];
         let charge_norm = charge_norm_for(button, charge_ticks);
         let attack_sign = side.attack_sign(self.state.second_half_swapped());
@@ -5286,8 +5285,8 @@ impl MatchSimulation {
                     };
                     let space_dir = (aim_norm.scale(Fp::from_milli(720)) + base_lane.scale(Fp::from_milli(280)))
                         .normalize_or_zero();
-                    let lead_dist = Fp::from_milli(if is_5v5 { 2_400 } else { 2_800 })
-                        + charge_norm.mul(Fp::from_milli(if is_5v5 { 7_800 } else { 9_800 }));
+                    // Through-ball lead: an absolute distance into the runner's path.
+                    let lead_dist = Fp::from_milli(2_800) + charge_norm.mul(Fp::from_milli(9_800));
                     let mut raw_lead = mate.pos + space_dir.scale(lead_dist) + mate.vel.scale(Fp::from_milli(240));
                     // The keeper's claim zone in front of the (identical) goal: absolute.
                     let gk_safe_depth = half_len - Fp::from_milli(7_400);
@@ -7817,7 +7816,8 @@ impl MatchSimulation {
         {
             let opp_goal_x = Fp::from_milli(attack_sign * half_len.to_milli());
             let dist_opp_goal = (self.state.players[s_idx][idx].pos.x - opp_goal_x).abs();
-            if dist_opp_goal <= Fp::from_milli(if self.state.format.players_per_side <= 6 { 12_500 } else { 15_500 }) {
+            // A header goes for goal within 15.5 m of the goal line: the same goal in every format.
+            if dist_opp_goal <= Fp::from_milli(15_500) {
                 // Attacking downward bullet header toward goal mouth!
                 let opp_gk_y = self.state.players[side.opponent().index()][0].pos.y;
                 let corner_y = if opp_gk_y.abs() > Fp::from_milli(250) {
