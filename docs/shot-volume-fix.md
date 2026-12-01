@@ -232,7 +232,7 @@ cells are 11v11 Professional v Semi-Pro (+0.17 and +0.33; before +0.17 and +0.17
 Semi-Pro v Amateur on seeds 4-6 (+0.17). Legendary v Amateur wins by less than before in both
 formats (5v5 +3.67 / +3.83 against +9.67 / +10.50), because both sides take fewer shots.
 
-Held-out seeds 7-12 (after; `--seed-base 7` and `--seed-base 10`, not saved):
+Held-out seeds 7-12 (after; `match-analytics-shots-ladder-seeds7-9` and `-seeds10-12`):
 
 | format | pairing | seeds 7-9 | seeds 10-12 | seeds 7-12 pooled |
 |---|---|---|---|---|
@@ -279,9 +279,9 @@ Ratios on the parity preset (seeds 1-3), before → after; outside ±25% marked 
 On the preset's three seeds, 11v11 Professional is outside ±25% on shots, goals, xG and tackles
 won, and 5v5 Professional on goals. With 4.5-6.5 shots and 1-2 goals a side a match, six matches
 cannot resolve 25%: the same build gives 11v11 Professional shot ratios of 0.69 on seeds 1-3, 2.19
-on seeds 4-6 and 1.32 on seeds 7-12. Pooled over seeds 1-24 (`--seed-base 1`, `--seed-base 4`,
-`--seeds 6 --seed-base 7`, `--seeds 12 --seed-base 13`; 48 matches per format and level, not saved),
-every Professional ratio is inside ±25%:
+on seeds 4-6 and 1.32 on seeds 7-12. Pooled over seeds 1-24 (`match-analytics-shots-parity`,
+`-parity-seeds4-6`, `-parity-seeds7-12`, `-parity-seeds13-24`; 48 matches per format and level,
+each file weighted by its seed count), every Professional ratio is inside ±25%:
 
 | format | level | shots | goals | xG | tackles won | contact initiated | carrier contact |
 |---|---|---:|---:|---:|---:|---:|---:|
