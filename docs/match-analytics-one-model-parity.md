@@ -8,17 +8,17 @@ Ratio = human-path side / CPU side (1 = parity), pooled over the orientations pr
 
 | metric | human-path side | CPU side | ratio | ratio, human at home | ratio, human away |
 |---|---:|---:|---:|---:|---:|
-| match.shots | 7.17 | 6 | **1.19** | 1.32 | 1.06 |
-| match.shots_on_target | 3.67 | 3 | **1.22** | 1 | 1.67 |
-| match.goals | 1.33 | 1.67 | **0.80** | 1.17 | 0.25 |
-| shot.xg | 1.42 | 1.30 | **1.10** | 1.30 | 0.84 |
-| match.possession_pct | 50.89 | 49.11 | **1.04** | 1.08 | 0.99 |
-| def.tackles_won_per_10min | 10.83 | 9.33 | **1.16** | 1.08 | 1.32 |
-| ref.fouls_per_10min | 1.33 | 1.33 | **1.00** | 0.67 | 2 |
-| def.interceptions_per_10min | 34.32 | 36.49 | **0.94** | 0.94 | 0.94 |
-| contact.initiated_per_10min | 65.81 | 67.65 | **0.97** | 0.97 | 0.97 |
-| contact.carrier_episodes_per_10min | 14.00 | 13.83 | **1.01** | 1.08 | 0.91 |
-| contact.controlled_player_episodes_per_10min | 94.97 | 96.14 | **0.99** | 0.99 | 0.98 |
+| match.shots | 6.67 | 7.67 | **0.87** | 1 | 0.79 |
+| match.shots_on_target | 3.67 | 3.67 | **1** | 1.25 | 0.86 |
+| match.goals | 1.50 | 2 | **0.75** | 0.43 | 1.20 |
+| shot.xg | 1.23 | 1.41 | **0.87** | 0.99 | 0.78 |
+| match.possession_pct | 51.34 | 48.66 | **1.06** | 1.23 | 0.90 |
+| def.tackles_won_per_10min | 10.83 | 11.17 | **0.97** | 0.72 | 1.33 |
+| ref.fouls_per_10min | 1.67 | 2 | **0.83** | 0.43 | 1.40 |
+| def.interceptions_per_10min | 35.50 | 37.33 | **0.95** | 1.05 | 0.86 |
+| contact.initiated_per_10min | 71.33 | 75 | **0.95** | 0.74 | 1.23 |
+| contact.carrier_episodes_per_10min | 15.17 | 15.33 | **0.99** | 1.73 | 0.63 |
+| contact.controlled_player_episodes_per_10min | 107.7 | 107.8 | **1.00** | 0.99 | 1.01 |
 
 ## Human-path parity: 11v11 world_class, auto-piloted side vs CPU side (10 min; configs 11v11_autopilot-world_class_vs_world_class_10min_3x1, 11v11_world_class_vs_autopilot-world_class_10min_3x1)
 
@@ -26,17 +26,17 @@ Ratio = human-path side / CPU side (1 = parity), pooled over the orientations pr
 
 | metric | human-path side | CPU side | ratio | ratio, human at home | ratio, human away |
 |---|---:|---:|---:|---:|---:|
-| match.shots | 4.33 | 5.33 | **0.81** | 0.56 | 1.06 |
-| match.shots_on_target | 2.17 | 2.67 | **0.81** | 0.38 | 1.25 |
-| match.goals | 0.50 | 0.83 | **0.60** | 0 | 1 |
-| shot.xg | 0.77 | 1.13 | **0.68** | 0.56 | 0.77 |
-| match.possession_pct | 49.16 | 50.84 | **0.97** | 0.94 | 1.00 |
-| def.tackles_won_per_10min | 15.33 | 14.50 | **1.06** | 1.09 | 1.02 |
-| ref.fouls_per_10min | 1.83 | 1.50 | **1.22** | 1.67 | 1 |
-| def.interceptions_per_10min | 34 | 34.33 | **0.99** | 0.89 | 1.10 |
-| contact.initiated_per_10min | 72.33 | 82.17 | **0.88** | 0.95 | 0.81 |
-| contact.carrier_episodes_per_10min | 24.33 | 18.50 | **1.32** | 1.06 | 1.63 |
-| contact.controlled_player_episodes_per_10min | 106 | 110.2 | **0.96** | 0.97 | 0.95 |
+| match.shots | 5.33 | 3.50 | **1.52** | 2.83 | 1 |
+| match.shots_on_target | 2.33 | 1.67 | **1.40** | 1.20 | 1.60 |
+| match.goals | 1 | 0.50 | **2** | 1 | n/a |
+| shot.xg | 0.85 | 0.53 | **1.60** | 2.17 | 1.28 |
+| match.possession_pct | 52.75 | 47.25 | **1.12** | 1.26 | 0.99 |
+| def.tackles_won_per_10min | 13.66 | 17.32 | **0.79** | 0.62 | 0.98 |
+| ref.fouls_per_10min | 0.67 | 1.17 | **0.57** | 0.50 | 0.67 |
+| def.interceptions_per_10min | 35.15 | 32.65 | **1.08** | 1.20 | 0.96 |
+| contact.initiated_per_10min | 75.29 | 70.80 | **1.06** | 1.07 | 1.06 |
+| contact.carrier_episodes_per_10min | 22.66 | 19.65 | **1.15** | 1.49 | 0.93 |
+| contact.controlled_player_episodes_per_10min | 106.6 | 107.8 | **0.99** | 1.00 | 0.98 |
 
 ## Human-path parity: 5v5 professional, auto-piloted side vs CPU side (10 min; configs 5v5_autopilot-professional_vs_professional_10min_3x1, 5v5_professional_vs_autopilot-professional_10min_3x1)
 
@@ -44,17 +44,17 @@ Ratio = human-path side / CPU side (1 = parity), pooled over the orientations pr
 
 | metric | human-path side | CPU side | ratio | ratio, human at home | ratio, human away |
 |---|---:|---:|---:|---:|---:|
-| match.shots | 16.17 | 18.83 | **0.86** | 0.72 | 1.02 |
-| match.shots_on_target | 10.83 | 8.83 | **1.23** | 0.74 | 1.91 |
-| match.goals | 4.50 | 2.50 | **1.80** | 0.75 | 6 |
-| shot.xg | 2.94 | 3.93 | **0.75** | 0.58 | 0.96 |
-| match.possession_pct | 49.20 | 50.80 | **0.97** | 0.94 | 0.99 |
-| def.tackles_won_per_10min | 15.65 | 16.64 | **0.94** | 0.81 | 1.09 |
-| ref.fouls_per_10min | 0.33 | 0.33 | **1.00** | n/a | 1.00 |
-| def.interceptions_per_10min | 21.80 | 21.47 | **1.02** | 0.93 | 1.12 |
-| contact.initiated_per_10min | 50.43 | 50.43 | **1.00** | 1.02 | 0.98 |
-| contact.carrier_episodes_per_10min | 18.80 | 18.80 | **1.00** | 1.04 | 0.97 |
-| contact.controlled_player_episodes_per_10min | 66.07 | 65.57 | **1.01** | 1.02 | 1.00 |
+| match.shots | 17.67 | 16.17 | **1.09** | 0.89 | 1.34 |
+| match.shots_on_target | 7.17 | 8.50 | **0.84** | 0.80 | 0.88 |
+| match.goals | 2.83 | 2.83 | **1** | 0.67 | 1.38 |
+| shot.xg | 3.39 | 3.21 | **1.05** | 0.83 | 1.31 |
+| match.possession_pct | 50.51 | 49.49 | **1.02** | 0.98 | 1.06 |
+| def.tackles_won_per_10min | 13.66 | 15.66 | **0.87** | 0.57 | 1.28 |
+| ref.fouls_per_10min | 0.67 | 0.83 | **0.80** | 1 | 0.50 |
+| def.interceptions_per_10min | 21.99 | 19.16 | **1.15** | 1.27 | 1.06 |
+| contact.initiated_per_10min | 49.14 | 56.47 | **0.87** | 0.87 | 0.87 |
+| contact.carrier_episodes_per_10min | 15.33 | 17.82 | **0.86** | 1.16 | 0.65 |
+| contact.controlled_player_episodes_per_10min | 73.47 | 71.96 | **1.02** | 1.04 | 1.00 |
 
 ## Human-path parity: 5v5 world_class, auto-piloted side vs CPU side (10 min; configs 5v5_autopilot-world_class_vs_world_class_10min_3x1, 5v5_world_class_vs_autopilot-world_class_10min_3x1)
 
@@ -62,17 +62,17 @@ Ratio = human-path side / CPU side (1 = parity), pooled over the orientations pr
 
 | metric | human-path side | CPU side | ratio | ratio, human at home | ratio, human away |
 |---|---:|---:|---:|---:|---:|
-| match.shots | 11.17 | 13.17 | **0.85** | 0.52 | 1.41 |
-| match.shots_on_target | 6.67 | 7.83 | **0.85** | 0.46 | 1.42 |
-| match.goals | 3.17 | 4 | **0.79** | 0.43 | 1.30 |
-| shot.xg | 2.33 | 2.84 | **0.82** | 0.53 | 1.30 |
-| match.possession_pct | 49.40 | 50.60 | **0.98** | 0.92 | 1.04 |
-| def.tackles_won_per_10min | 21.00 | 25.16 | **0.83** | 0.74 | 0.92 |
-| ref.fouls_per_10min | 0.50 | 2.00 | **0.25** | 0.13 | 0.50 |
-| def.interceptions_per_10min | 20.17 | 15.83 | **1.27** | 1.11 | 1.48 |
-| contact.initiated_per_10min | 67.83 | 64.83 | **1.05** | 1.01 | 1.08 |
-| contact.carrier_episodes_per_10min | 23.67 | 25.50 | **0.93** | 0.72 | 1.13 |
-| contact.controlled_player_episodes_per_10min | 84.66 | 88.83 | **0.95** | 0.92 | 0.99 |
+| match.shots | 9.17 | 11.83 | **0.77** | 0.57 | 1.03 |
+| match.shots_on_target | 4.50 | 7.50 | **0.60** | 0.54 | 0.67 |
+| match.goals | 1.83 | 2.50 | **0.73** | 0.89 | 0.50 |
+| shot.xg | 1.96 | 2.72 | **0.72** | 0.52 | 0.97 |
+| match.possession_pct | 50.71 | 49.29 | **1.03** | 0.96 | 1.11 |
+| def.tackles_won_per_10min | 21 | 26.17 | **0.80** | 0.67 | 0.95 |
+| ref.fouls_per_10min | 0.33 | 1.50 | **0.22** | 0.33 | 0.17 |
+| def.interceptions_per_10min | 20.67 | 15.67 | **1.32** | 1.48 | 1.19 |
+| contact.initiated_per_10min | 57.67 | 63.33 | **0.91** | 0.94 | 0.88 |
+| contact.carrier_episodes_per_10min | 21.83 | 24.17 | **0.90** | 0.93 | 0.87 |
+| contact.controlled_player_episodes_per_10min | 78.83 | 82.83 | **0.95** | 0.93 | 0.97 |
 
 ## Reference bands (per team)
 
@@ -89,14 +89,14 @@ Values are home / away seed means; `low` / `high` mark a value outside the band 
 
 | config | shots_per_team_per_10min | sot_pct | fouls_per_team_per_10min | yellows_per_team_per_10min | reds_per_team_per_10min | pass_completion_pct |
 |---|---|---|---|---|---|---|
-| 5v5_autopilot-professional_vs_professional_10min_3x1 | 14.67 **high** / 20.33 **high** | 52.78 **high** / 50.11 **high** | 0 **low** / 0 **low** | 0 **low** / 0 **low** | 0 / 0 | 85.12 / 87.16 |
-| 5v5_professional_vs_autopilot-professional_10min_3x1 | 17.33 **high** / 17.67 **high** | 41.80 / 80.04 **high** | 0.67 / 0.67 | 0.33 / 0 **low** | 0 / 0 | 87.44 / 87.44 |
-| 5v5_autopilot-world_class_vs_world_class_10min_3x1 | 8.67 / 16.67 **high** | 48.02 / 57.51 **high** | 0.33 / 2.67 **high** | 0 **low** / 1 **high** | 0 / 0 | 87.00 / 85.05 |
-| 5v5_world_class_vs_autopilot-world_class_10min_3x1 | 9.67 / 13.67 **high** | 64.62 **high** / 69.68 **high** | 1.33 / 0.67 | 0 **low** / 0 **low** | 0 / 0 | 87.26 / 89.24 |
-| 11v11_autopilot-professional_vs_professional_10min_3x1 | 8.33 **high** / 6.33 | 49.64 / 63.49 **high** | 1.33 / 2 | 0.33 / 0 **low** | 0 / 0 | 75.63 **low** / 75.30 **low** |
-| 11v11_professional_vs_autopilot-professional_10min_3x1 | 5.67 / 6 | 35.83 **low** / 58.73 **high** | 0.67 / 1.33 | 0.33 / 0 **low** | 0 / 0 | 74.46 **low** / 73.69 **low** |
-| 11v11_autopilot-world_class_vs_world_class_10min_3x1 | 3 **low** / 5.33 | 27.78 **low** / 58.33 **high** | 1.67 / 1 | 0 **low** / 0.33 | 0 / 0 | 73.55 **low** / 75.30 **low** |
-| 11v11_world_class_vs_autopilot-world_class_10min_3x1 | 5.33 / 5.67 | 46.30 / 59.17 **high** | 2 / 2 | 0.67 **high** / 0 **low** | 0 / 0 | 77.32 **low** / 77.37 **low** |
+| 5v5_autopilot-professional_vs_professional_10min_3x1 | 15.67 **high** / 17.67 **high** | 42.41 / 47.83 | 1 / 1 | 0.33 / 0.33 | 0 / 0 | 90.48 **high** / 88.36 |
+| 5v5_professional_vs_autopilot-professional_10min_3x1 | 14.67 **high** / 19.67 **high** | 58.12 **high** / 39.99 **low** | 0.67 / 0.33 | 0 **low** / 0 **low** | 0 / 0 | 84.75 / 86.71 |
+| 5v5_autopilot-world_class_vs_world_class_10min_3x1 | 7.67 **low** / 13.33 **high** | 58.73 **high** / 58.80 **high** | 0.33 / 1 | 0 **low** / 0 **low** | 0 / 0 | 89.03 / 86.13 |
+| 5v5_world_class_vs_autopilot-world_class_10min_3x1 | 10.33 / 10.67 | 66.47 **high** / 44.19 | 2 / 0.33 | 0.67 **high** / 0 **low** | 0 / 0 | 84.67 / 88.71 |
+| 11v11_autopilot-professional_vs_professional_10min_3x1 | 5.67 / 5.67 | 61.11 **high** / 50.40 | 1 / 2.33 **high** | 0.33 / 0.33 | 0 / 0 | 75.34 **low** / 73.32 **low** |
+| 11v11_professional_vs_autopilot-professional_10min_3x1 | 9.67 **high** / 7.67 **high** | 50 / 54.04 | 1.67 / 2.33 **high** | 0 **low** / 0.33 | 0 / 0 | 76.70 **low** / 72.32 **low** |
+| 11v11_autopilot-world_class_vs_world_class_10min_3x1 | 5.67 / 2 **low** | 30 **low** / 91.67 **high** | 0.67 / 1.33 | 0 **low** / 0.33 | 0 / 0 | 76.85 **low** / 73.44 **low** |
+| 11v11_world_class_vs_autopilot-world_class_10min_3x1 | 5 / 5 | 33.33 **low** / 50.56 | 1 / 0.67 | 0.33 / 0 **low** | 0 / 0 | 77.70 **low** / 74.84 **low** |
 
 ## 5v5 autopilot-professional vs professional (10 min x 3 seeds from 1)
 
@@ -106,376 +106,381 @@ Gameplay version: `0.1.0-5v5`
 
 | seed | final state_hash | score (H-A) |
 |---|---|---|
-| 1 | `42b7af8090362bb6` | |
-| 2 | `178bec64fe49ce24` | |
-| 3 | `02236a11cea27eac` | |
+| 1 | `8fba10512b87f099` | |
+| 2 | `933e8d94616c6529` | |
+| 3 | `eb6d928757ef2583` | |
 
-Match meta (mean over seeds): goals_total = 7, open_play_minutes = 10, open_play_pct_of_ticks = 92.55, shots_total = 35, ticks_simulated = 38906.7
+Match meta (mean over seeds): goals_total = 5, open_play_minutes = 10, open_play_pct_of_ticks = 94.25, shots_total = 33.33, ticks_simulated = 38197.3
 
 ### Match
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| fouls | 0 | 0 | **0** |
-| goals | 3 | 4 | **3.50** |
-| offsides | 1 | 1.33 | **1.17** |
-| passes_completed_pct | 85.17 | 87.30 | **86.24** |
-| possession_pct | 48.55 | 51.45 | **50** |
-| shots | 14.67 | 20.33 | **17.50** |
-| shots_on_target | 7.67 | 10.33 | **9** |
+| fouls | 1 | 1 | **1** |
+| goals | 2 | 3 | **2.50** |
+| offsides | 1.33 | 0.33 | **0.83** |
+| passes_completed_pct | 89.93 | 89.26 | **89.59** |
+| possession_pct | 49.61 | 50.39 | **50** |
+| shots | 15.67 | 17.67 | **16.67** |
+| shots_on_target | 6.67 | 8.33 | **7.50** |
 
 ### Shooting and xG
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| count | 14.67 | 20.33 | **17.50** |
-| goals_per_shot | 0.20 | 0.23 | **0.21** |
-| mean_distance_m | 11.51 | 9.95 | **10.73** |
-| outside_box_pct | 42.36 | 19.02 | **30.69** |
+| count | 15.67 | 17.67 | **16.67** |
+| goals_per_shot | 0.13 | 0.17 | **0.15** |
+| mean_distance_m | 11.42 | 10.83 | **11.12** |
+| outside_box_pct | 47.07 | 37.63 | **42.35** |
 | penalties | 0 | 0 | **0** |
-| per_10min | 14.67 | 20.33 | **17.50** |
-| sot_pct | 52.78 | 50.11 | **51.44** |
-| xg | 2.52 | 4.34 | **3.43** |
-| xg_per_10min | 2.52 | 4.34 | **3.43** |
-| xg_per_shot | 0.17 | 0.22 | **0.20** |
+| per_10min | 15.67 | 17.67 | **16.67** |
+| sot_pct | 42.41 | 47.83 | **45.12** |
+| xg | 2.76 | 3.35 | **3.06** |
+| xg_per_10min | 2.76 | 3.35 | **3.06** |
+| xg_per_shot | 0.18 | 0.19 | **0.18** |
 
 ### Pass mix and completion
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| attempts_per_10min | 179 | 195 | **187** |
-| clearances_per_10min | 3.67 | 1.67 | **2.67** |
-| completion.ground_pct | 91.02 | 93.36 | **92.19** |
-| completion.lofted_pct | 44.37 | 50.16 | **47.27** |
-| completion.switch_pct | 61.67 | 23.33 | **42.50** |
-| completion.through_pct | 81.71 | 81.65 | **81.68** |
-| completion_pct | 85.12 | 87.16 | **86.14** |
-| forward_share_pct | 56.99 | 55.72 | **56.36** |
-| ground_share_pct | 54.18 | 56.92 | **55.55** |
-| intercepted_pct | 13.24 | 11.30 | **12.27** |
-| lofted_share_pct | 4.85 | 3.92 | **4.39** |
-| mean_length_m | 12.53 | 12.46 | **12.49** |
-| restart_passes_per_10min | 13.33 | 9.33 | **11.33** |
-| switch_share_pct | 2.03 | 1.55 | **1.79** |
-| through_share_pct | 40.96 | 39.16 | **40.06** |
+| attempts_per_10min | 195.3 | 192.7 | **194** |
+| clearances_per_10min | 4 | 1.67 | **2.83** |
+| completion.ground_pct | 96.51 | 95.41 | **95.96** |
+| completion.lofted_pct | 58.89 | 41.43 | **50.16** |
+| completion.switch_pct | 68.25 | 44.44 | **56.35** |
+| completion.through_pct | 85.82 | 84.08 | **84.95** |
+| completion_pct | 90.48 | 88.36 | **89.42** |
+| forward_share_pct | 56.72 | 55.34 | **56.03** |
+| ground_share_pct | 49.59 | 53.62 | **51.60** |
+| intercepted_pct | 8.20 | 10.60 | **9.40** |
+| lofted_share_pct | 2.82 | 4.32 | **3.57** |
+| mean_length_m | 13.06 | 12.45 | **12.75** |
+| restart_passes_per_10min | 10 | 9.33 | **9.67** |
+| switch_share_pct | 3.20 | 1.22 | **2.21** |
+| through_share_pct | 47.59 | 42.06 | **44.83** |
 
 ### Defending: tackles and interceptions
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| interception_events_per_10min | 22.33 | 22.33 | **22.33** |
-| interceptions_per_10min | 22 | 23.67 | **22.83** |
-| tackle_attempts_per_10min | 26.33 | 27.67 | **27** |
-| tackle_success_pct | 55.52 | 65.04 | **60.28** |
-| tackles_won_per_10min | 14.67 | 18 | **16.33** |
+| interception_events_per_10min | 19.67 | 14.67 | **17.17** |
+| interceptions_per_10min | 20.33 | 16 | **18.17** |
+| tackle_attempts_per_10min | 21.67 | 29.33 | **25.50** |
+| tackle_success_pct | 47.67 | 61.21 | **54.44** |
+| tackles_won_per_10min | 10.33 | 18 | **14.17** |
 
 ### Closing down and pressure
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| closing_down_mean_s | 0.32 | 0.27 | **0.30** |
-| closing_down_median_s | 0.08 | 0.08 | **0.08** |
-| closing_down_unpressed_pct | 45.38 | 43.64 | **44.51** |
-| pressure_share_pct | 33.82 | 38.22 | **36.02** |
-| receptions_per_10min | 222.7 | 207.7 | **215.2** |
+| closing_down_mean_s | 0.32 | 0.31 | **0.31** |
+| closing_down_median_s | 0.06 | 0.12 | **0.09** |
+| closing_down_unpressed_pct | 47.18 | 49.27 | **48.22** |
+| pressure_share_pct | 31.18 | 29.23 | **30.21** |
+| receptions_per_10min | 212.7 | 223.3 | **218** |
 
 ### Punishing errors
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| goal_pct_of_high_turnovers | 2.08 | 3.72 | **2.90** |
-| goals_within_10s_per_10min | 0.33 | 0.67 | **0.50** |
-| high_turnovers_won_per_10min | 10 | 15 | **12.50** |
-| shot_pct_of_high_turnovers | 46.84 | 48.66 | **47.75** |
-| shots_within_10s_per_10min | 4 | 8.33 | **6.17** |
+| goal_pct_of_high_turnovers | 0 | 8.93 | **4.46** |
+| goals_within_10s_per_10min | 0 | 1.33 | **0.67** |
+| high_turnovers_won_per_10min | 7 | 11.33 | **9.17** |
+| shot_pct_of_high_turnovers | 21.43 | 54.46 | **37.95** |
+| shots_within_10s_per_10min | 2.33 | 5.67 | **4** |
 
 ### Referee events
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| advantages_played | 0 | 0 | **0** |
+| advantages_played | 0.67 | 0.33 | **0.50** |
 | blue_cards | 0 | 0 | **0** |
-| fouls | 0 | 0 | **0** |
-| fouls.challenge_per_10min | 0 | 0 | **0** |
+| fouls | 1 | 1 | **1** |
+| fouls.challenge_per_10min | 1 | 0.67 | **0.83** |
 | fouls.double_touch_per_10min | 0 | 0 | **0** |
-| fouls.holding_pushing_per_10min | 0 | 0 | **0** |
+| fouls.holding_pushing_per_10min | 0 | 0.33 | **0.17** |
 | fouls.impeding_per_10min | 0 | 0 | **0** |
 | fouls.other_per_10min | 0 | 0 | **0** |
-| fouls_per_10min | 0 | 0 | **0** |
+| fouls_per_10min | 1 | 1 | **1** |
+| fouls_per_yellow | 3 | 2 | **2.50** |
 | keeper_8s | 0 | 0 | **0** |
 | penalties_awarded | 0 | 0 | **0** |
 | penalties_conceded | 0 | 0 | **0** |
 | red_cards | 0 | 0 | **0** |
 | red_cards_per_10min | 0 | 0 | **0** |
-| yellow_cards | 0 | 0 | **0** |
-| yellow_cards_per_10min | 0 | 0 | **0** |
+| yellow_cards | 0.33 | 0.33 | **0.33** |
+| yellow_cards_per_10min | 0.33 | 0.33 | **0.33** |
 
 ### Contact episodes
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| carrier_episodes_per_10min | 18 | 17.33 | **17.67** |
-| controlled_player_episodes_per_10min | 67.33 | 66.33 | **66.83** |
-| episodes_per_10min | 105 | 105 | **105** |
-| initiated_per_10min | 53 | 52 | **52.50** |
-| off_ball_episodes_per_10min | 69.67 | 69.67 | **69.67** |
+| carrier_episodes_per_10min | 17.33 | 15 | **16.17** |
+| controlled_player_episodes_per_10min | 68.33 | 65.67 | **67** |
+| episodes_per_10min | 102.3 | 102.3 | **102.3** |
+| initiated_per_10min | 47.67 | 54.67 | **51.17** |
+| off_ball_episodes_per_10min | 70 | 70 | **70** |
 
 ### Goalkeeper
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| catch_share_pct | 26.26 | 46.03 | **36.15** |
-| catches | 3.33 | 3 | **3.17** |
-| claims_non_save | 0.67 | 0.33 | **0.50** |
-| dive.count | 11.67 | 11.33 | **11.50** |
-| dive.down_max_ticks | 35 | 36.33 | **35.67** |
-| dive.down_mean_ticks | 15.56 | 14.86 | **15.21** |
-| dive.duration_max_ticks | 50 | 50 | **50** |
-| dive.duration_mean_ticks | 24.05 | 27.09 | **25.57** |
+| catch_share_pct | 53.02 | 45.30 | **49.16** |
+| catches | 4 | 3.67 | **3.83** |
+| claims_non_save | 0 | 1.33 | **0.67** |
+| dive.count | 10.67 | 9.67 | **10.17** |
+| dive.down_max_ticks | 45.67 | 39.33 | **42.50** |
+| dive.down_mean_ticks | 21.73 | 17.41 | **19.57** |
+| dive.duration_max_ticks | 68.33 | 55.67 | **62** |
+| dive.duration_mean_ticks | 33.80 | 29.58 | **31.69** |
 | dive.frozen_ticks | 0 | 0 | **0** |
 | dive.frozen_ticks_per_10min | 0 | 0 | **0** |
-| dive.gt90_count | 0 | 0 | **0** |
-| dive.in_goal_scored_pct | 13.89 | 11.67 | **12.78** |
-| dive.live_ball_down.airborne_ticks_per_10min | 126.7 | 132.3 | **129.5** |
-| dive.live_ball_down.dead_ball_ticks_per_10min | 151 | 156.3 | **153.7** |
+| dive.gt90_count | 0.33 | 0 | **0.17** |
+| dive.in_goal_scored_pct | 15.60 | 10.74 | **13.17** |
+| dive.live_ball_down.airborne_ticks_per_10min | 123.3 | 112.7 | **118** |
+| dive.live_ball_down.dead_ball_ticks_per_10min | 135 | 126.7 | **130.8** |
 | dive.live_ball_down.gather_ticks_per_10min | 0 | 0 | **0** |
 | dive.live_ball_down.redive_ticks_per_10min | 0 | 0 | **0** |
-| dive.live_ball_down.scramble_ticks_per_10min | 17 | 23 | **20** |
-| dive.live_ball_down_ticks | 168 | 179.3 | **173.7** |
-| dive.live_ball_down_ticks_per_10min | 168 | 179.3 | **173.7** |
-| dive.per_10min | 11.67 | 11.33 | **11.50** |
+| dive.live_ball_down.scramble_ticks_per_10min | 18 | 10.33 | **14.17** |
+| dive.live_ball_down_ticks | 153 | 137 | **145** |
+| dive.live_ball_down_ticks_per_10min | 153 | 137 | **145** |
+| dive.per_10min | 10.67 | 9.67 | **10.17** |
 | dive.reset_by_kickoff_pct | 0 | 0 | **0** |
-| dive.to_normal_mean_ticks | 49.89 | 53.91 | **51.90** |
-| excursion_mean_s | 0 | 0.19 | **0.10** |
+| dive.to_normal_mean_ticks | 68.53 | 60.80 | **64.67** |
+| excursion_mean_s | 0.05 | 0 | **0.02** |
 | excursions_gt1s_per_10min | 0 | 0 | **0** |
-| gathers | 4 | 3.33 | **3.67** |
-| goals_conceded | 4 | 3 | **3.50** |
-| goals_conceded_gk_gt3m_off_line | 2.33 | 2.33 | **2.33** |
+| gathers | 4 | 5 | **4.50** |
+| goals_conceded | 3 | 2 | **2.50** |
+| goals_conceded_gk_gt3m_off_line | 1.33 | 1.33 | **1.33** |
 | goals_conceded_no_shot_found | 0 | 0 | **0** |
 | hands.gt6s_count | 0 | 0 | **0** |
 | hands.gt8s_count | 0 | 0 | **0** |
-| hands.hold_max_s | 1.40 | 1.83 | **1.62** |
-| hands.hold_mean_s | 1.49 | 1.47 | **1.48** |
-| hands.holds | 4 | 3.33 | **3.67** |
-| line_dist_at_conceded_shot_mean_m | 3.07 | 2.63 | **2.85** |
-| line_dist_max_m | 5.30 | 5.67 | **5.48** |
-| line_dist_mean_m | 3.07 | 3.12 | **3.10** |
-| parries | 4.67 | 3.33 | **4** |
+| hands.hold_max_s | 2.21 | 1.93 | **2.07** |
+| hands.hold_mean_s | 1.69 | 1.31 | **1.50** |
+| hands.holds | 4 | 4.33 | **4.17** |
+| line_dist_at_conceded_shot_mean_m | 2.96 | 3.31 | **3.13** |
+| line_dist_max_m | 5.39 | 5.37 | **5.38** |
+| line_dist_mean_m | 3.10 | 3.11 | **3.11** |
+| parries | 3 | 4 | **3.50** |
 | parry_central_rest_pct | 0 | 0 | **0** |
-| pct_outside_6yd | 0 | 0.03 | **0.02** |
+| pct_outside_6yd | 0.01 | 0 | **0.00** |
 | pct_outside_box | 0 | 0 | **0** |
 | rebound_goals_conceded | 0 | 0 | **0** |
-| rush_count | 0 | 0.33 | **0.17** |
-| rush_per_10min | 0 | 0.33 | **0.17** |
-| saves | 9.33 | 6.67 | **8** |
-| tips_over | 1.33 | 0.33 | **0.83** |
+| rush_count | 0.33 | 0 | **0.17** |
+| rush_per_10min | 0.33 | 0 | **0.17** |
+| saves | 7.67 | 8 | **7.83** |
+| tips_over | 0.67 | 0.33 | **0.50** |
 
 ### Defence and shape
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| attacking.anchor_dist_m.defender | 8.67 | 8.97 | **8.82** |
-| attacking.anchor_dist_m.forward | 12.77 | 11.94 | **12.36** |
-| attacking.anchor_dist_m.goalkeeper | 1.14 | 1.10 | **1.12** |
-| attacking.anchor_dist_m.midfielder | 15.04 | 14.70 | **14.87** |
-| attacking.anchor_dist_shape_m.defender | 5.29 | 4.91 | **5.10** |
-| attacking.anchor_dist_shape_m.forward | 9.17 | 9.18 | **9.18** |
-| attacking.anchor_dist_shape_m.midfielder | 9.74 | 8.83 | **9.28** |
-| attacking.bbox_area_m2 | 331.9 | 335.9 | **333.9** |
-| attacking.bbox_depth_m | 19.91 | 20.21 | **20.06** |
-| attacking.bbox_width_m | 16.51 | 16.63 | **16.57** |
-| attacking.length_m | 19.91 | 20.21 | **20.06** |
-| attacking.nearest_mate_mean_m | 10.73 | 10.87 | **10.80** |
-| attacking.nearest_mate_p10_m | 4.54 | 4.50 | **4.52** |
-| attacking.pct_of_open_play | 49.03 | 50.97 | **50** |
-| attacking.stretch_m | 9.55 | 9.69 | **9.62** |
-| attacking.width_m | 16.51 | 16.63 | **16.57** |
-| defending.anchor_dist_m.defender | 8.13 | 8.52 | **8.33** |
-| defending.anchor_dist_m.forward | 15.12 | 14.19 | **14.66** |
-| defending.anchor_dist_m.goalkeeper | 1.29 | 1.28 | **1.28** |
-| defending.anchor_dist_m.midfielder | 13.89 | 13.24 | **13.57** |
-| defending.anchor_dist_shape_m.defender | 7.51 | 7.44 | **7.48** |
-| defending.anchor_dist_shape_m.forward | 8.84 | 9.03 | **8.93** |
-| defending.anchor_dist_shape_m.midfielder | 7.89 | 7.48 | **7.68** |
-| defending.bbox_area_m2 | 254.5 | 283.9 | **269.2** |
-| defending.bbox_depth_m | 15.82 | 16.77 | **16.30** |
-| defending.bbox_width_m | 15.76 | 16.61 | **16.18** |
-| defending.length_m | 15.82 | 16.77 | **16.30** |
-| defending.line_x_std_m | 4.46 | 5.10 | **4.78** |
-| defending.line_x_variance_m2 | 29.70 | 37.96 | **33.83** |
-| defending.nearest_mate_mean_m | 9.54 | 10.06 | **9.80** |
-| defending.nearest_mate_p10_m | 4.66 | 4.88 | **4.77** |
-| defending.pct_of_open_play | 50.97 | 49.03 | **50** |
-| defending.pct_outfield_behind_ball | 60.87 | 64.77 | **62.82** |
-| defending.stretch_m | 8.17 | 8.66 | **8.42** |
-| defending.swarm2_pct | 0.65 | 0.34 | **0.49** |
+| attacking.anchor_dist_m.defender | 8.63 | 8.92 | **8.77** |
+| attacking.anchor_dist_m.forward | 12.41 | 12.86 | **12.64** |
+| attacking.anchor_dist_m.goalkeeper | 1.12 | 1.14 | **1.13** |
+| attacking.anchor_dist_m.midfielder | 16.12 | 16.81 | **16.47** |
+| attacking.anchor_dist_shape_m.defender | 4.75 | 4.91 | **4.83** |
+| attacking.anchor_dist_shape_m.forward | 9.17 | 9.42 | **9.30** |
+| attacking.anchor_dist_shape_m.midfielder | 10.85 | 11.50 | **11.18** |
+| attacking.bbox_area_m2 | 363.6 | 341.2 | **352.4** |
+| attacking.bbox_depth_m | 20.57 | 19.54 | **20.05** |
+| attacking.bbox_width_m | 17.35 | 17.29 | **17.32** |
+| attacking.length_m | 20.57 | 19.54 | **20.05** |
+| attacking.nearest_mate_mean_m | 11.11 | 10.87 | **10.99** |
+| attacking.nearest_mate_p10_m | 4.47 | 4.63 | **4.55** |
+| attacking.pct_of_open_play | 49.84 | 50.16 | **50** |
+| attacking.stretch_m | 9.97 | 9.62 | **9.79** |
+| attacking.width_m | 17.35 | 17.29 | **17.32** |
+| defending.anchor_dist_m.defender | 7.91 | 8.04 | **7.98** |
+| defending.anchor_dist_m.forward | 15.07 | 14.47 | **14.77** |
+| defending.anchor_dist_m.goalkeeper | 1.26 | 1.28 | **1.27** |
+| defending.anchor_dist_m.midfielder | 14.96 | 15.19 | **15.08** |
+| defending.anchor_dist_shape_m.defender | 7.27 | 7.05 | **7.16** |
+| defending.anchor_dist_shape_m.forward | 8.87 | 8.59 | **8.73** |
+| defending.anchor_dist_shape_m.midfielder | 9.32 | 9.98 | **9.65** |
+| defending.bbox_area_m2 | 279.8 | 282.1 | **281.0** |
+| defending.bbox_depth_m | 16.46 | 16.94 | **16.70** |
+| defending.bbox_width_m | 16.47 | 16.16 | **16.32** |
+| defending.length_m | 16.46 | 16.94 | **16.70** |
+| defending.line_x_std_m | 4.91 | 4.75 | **4.83** |
+| defending.line_x_variance_m2 | 35.61 | 31.56 | **33.59** |
+| defending.nearest_mate_mean_m | 10.01 | 10.10 | **10.05** |
+| defending.nearest_mate_p10_m | 5.12 | 5.19 | **5.16** |
+| defending.pct_of_open_play | 50.16 | 49.84 | **50** |
+| defending.pct_outfield_behind_ball | 62.91 | 64.95 | **63.93** |
+| defending.stretch_m | 8.50 | 8.56 | **8.53** |
+| defending.swarm2_pct | 0.03 | 0.09 | **0.06** |
 | defending.swarm3_pct | 0 | 0 | **0** |
-| defending.width_m | 15.76 | 16.61 | **16.18** |
+| defending.width_m | 16.47 | 16.16 | **16.32** |
 
 ### Defensive transition
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| count_per_10min | 44.33 | 40.33 | **42.33** |
-| counterpress_pct | 52.64 | 54.76 | **53.70** |
-| forward_recovery_speed_mps_0_5s | 6.00 | 6.31 | **6.16** |
-| forward_sprint_share_0_5s | 50.90 | 56.61 | **53.76** |
-| forward_sprint_share_0_5s_7mps | 38.92 | 44.57 | **41.75** |
-| forwards_staying_high_mean | 0.92 | 0.87 | **0.89** |
-| in_shape_at_turnover_pct | 44.08 | 45.47 | **44.77** |
-| mid_recovery_speed_mps_0_5s | 6.35 | 6.48 | **6.42** |
-| mid_sprint_share_0_5s | 57.07 | 59.56 | **58.31** |
-| mid_sprint_share_0_5s_7mps | 47.15 | 49.71 | **48.43** |
-| outfield_stamina_end_permille | 978 | 983.6 | **980.8** |
-| pct_outfield_behind_ball_at_3s | 57.59 | 65.31 | **61.45** |
-| pct_outfield_behind_ball_at_6s | 64.47 | 61.90 | **63.19** |
+| count_per_10min | 36 | 34 | **35** |
+| counterpress_pct | 40.93 | 46.36 | **43.65** |
+| forward_recovery_speed_mps_0_5s | 5.82 | 5.99 | **5.91** |
+| forward_sprint_share_0_5s | 49.22 | 52.36 | **50.79** |
+| forward_sprint_share_0_5s_7mps | 36.79 | 39.94 | **38.37** |
+| forwards_staying_high_mean | 0.86 | 0.84 | **0.85** |
+| in_shape_at_turnover_pct | 43.89 | 37.54 | **40.71** |
+| mid_recovery_speed_mps_0_5s | 6.05 | 6.06 | **6.06** |
+| mid_sprint_share_0_5s | 51.86 | 53.94 | **52.90** |
+| mid_sprint_share_0_5s_7mps | 40.87 | 42.07 | **41.47** |
+| outfield_stamina_end_permille | 984.1 | 988.2 | **986.2** |
+| pct_outfield_behind_ball_at_3s | 58.87 | 71.06 | **64.97** |
+| pct_outfield_behind_ball_at_6s | 60.35 | 63.63 | **61.99** |
 | time_to_shape_capped_pct | 0 | 0 | **0** |
-| time_to_shape_excluded_pct | 11.25 | 19.72 | **15.49** |
-| time_to_shape_s | 0.92 | 0.86 | **0.89** |
+| time_to_shape_excluded_pct | 15.59 | 15.05 | **15.32** |
+| time_to_shape_s | 0.94 | 0.96 | **0.95** |
 | time_to_shape_static_capped_pct | 0 | 0 | **0** |
-| time_to_shape_static_excluded_pct | 40.59 | 38.27 | **39.43** |
-| time_to_shape_static_s | 0.83 | 1.15 | **0.99** |
+| time_to_shape_static_excluded_pct | 32.13 | 29.02 | **30.57** |
+| time_to_shape_static_s | 0.93 | 0.92 | **0.92** |
 
 ### Attacking support
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| carrier_pct_of_open_play | 22.75 | 24.35 | **23.55** |
-| cluster_pct | 2.06 | 2.61 | **2.33** |
-| depth_m | 19.79 | 19.85 | **19.82** |
-| forward_options_mean | 0.24 | 0.18 | **0.21** |
-| nearest_option_dist_m | 12.60 | 12.33 | **12.47** |
-| open_options_mean | 1.15 | 1.21 | **1.18** |
+| carrier_pct_of_open_play | 22.93 | 23.52 | **23.22** |
+| cluster_pct | 1.64 | 2.31 | **1.97** |
+| depth_m | 20.55 | 19.64 | **20.09** |
+| forward_options_mean | 0.25 | 0.20 | **0.22** |
+| nearest_option_dist_m | 12.96 | 12.84 | **12.90** |
+| open_options_mean | 1.29 | 1.32 | **1.31** |
 | open_options_p10 | 0 | 0 | **0** |
-| pass_target_open_pct | 60.69 | 61.32 | **61.01** |
-| passes_completed_tracked | 150.3 | 165.7 | **158** |
-| release_pass_completed_pct | 68.33 | 57.47 | **62.90** |
-| releases_per_10min | 26.33 | 29.33 | **27.83** |
+| pass_target_open_pct | 65.22 | 64.78 | **65.00** |
+| passes_completed_tracked | 173.3 | 164.3 | **168.8** |
+| release_pass_completed_pct | 68.89 | 63.98 | **66.44** |
+| releases_per_10min | 28 | 27.33 | **27.67** |
 | run_abandon_per_10min | 0 | 0 | **0** |
-| runs_in_behind_per_10min | 5.67 | 7.33 | **6.50** |
-| ticks_with_le1_option_pct | 60.94 | 59.22 | **60.08** |
-| width_m | 16.19 | 16.57 | **16.38** |
+| runs_in_behind_per_10min | 3 | 3.67 | **3.33** |
+| ticks_with_le1_option_pct | 55.14 | 53.36 | **54.25** |
+| width_m | 17.15 | 17.50 | **17.32** |
 
 ### Movement smoothness
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| accel_from_pos_mean_mps2 | 13.13 | 13.07 | **13.10** |
-| accel_gt10_pct | 50.61 | 49.78 | **50.20** |
-| accel_mean_mps2 | 13.02 | 12.98 | **13.00** |
-| class_time_pct.0 | 12.33 | 12.78 | **12.56** |
-| class_time_pct.1 | 7.80 | 7.15 | **7.47** |
-| class_time_pct.2 | 61.75 | 60.41 | **61.08** |
-| class_time_pct.3 | 18.12 | 19.65 | **18.89** |
-| dspeed_max_mps_per_tick | 7.24 | 6.98 | **7.11** |
-| heading_change_p95_deg_per_tick_gt3mps | 4.70 | 4.69 | **4.70** |
-| heading_change_pct.0_10 | 97.94 | 98.04 | **97.99** |
-| heading_change_pct.10_45 | 2.06 | 1.95 | **2.00** |
+| accel_from_pos_mean_mps2 | 12.25 | 12.20 | **12.23** |
+| accel_gt10_pct | 45.74 | 45.38 | **45.56** |
+| accel_mean_mps2 | 12.15 | 12.14 | **12.14** |
+| class_time_pct.0 | 12.53 | 12.45 | **12.49** |
+| class_time_pct.1 | 7.44 | 7.46 | **7.45** |
+| class_time_pct.2 | 62.25 | 61.21 | **61.73** |
+| class_time_pct.3 | 17.78 | 18.87 | **18.32** |
+| dspeed_max_mps_per_tick | 6.47 | 6.76 | **6.62** |
+| heading_change_p95_deg_per_tick_gt3mps | 4.49 | 4.49 | **4.49** |
+| heading_change_pct.0_10 | 98.03 | 98.06 | **98.04** |
+| heading_change_pct.10_45 | 1.96 | 1.93 | **1.95** |
 | heading_change_pct.45_90 | 0.01 | 0.01 | **0.01** |
 | heading_change_pct.gt90 | 0.00 | 0.00 | **0.00** |
-| heading_sign_flips_per_player_min | 14.47 | 13.50 | **13.99** |
-| lateral_accel_mean_mps2 | 9.02 | 9.12 | **9.07** |
-| reversals_per_player_min | 0.02 | 0.01 | **0.02** |
-| side_flips_by_class.0_per_player_min | 115.7 | 104.6 | **110.1** |
-| side_flips_by_class.0_share_pct | 42.29 | 41.97 | **42.13** |
-| side_flips_by_class.1_per_player_min | 28.84 | 28.06 | **28.45** |
-| side_flips_by_class.1_share_pct | 6.67 | 6.30 | **6.49** |
-| side_flips_by_class.2_per_player_min | 23.07 | 22.00 | **22.53** |
-| side_flips_by_class.2_share_pct | 42.14 | 41.73 | **41.93** |
-| side_flips_by_class.3_per_player_min | 16.58 | 16.20 | **16.39** |
-| side_flips_by_class.3_share_pct | 8.90 | 10.00 | **9.45** |
-| side_flips_cause.desired_per_player_min | 15.54 | 14.68 | **15.11** |
-| side_flips_cause.filter_per_player_min | 14.96 | 14.44 | **14.70** |
-| side_flips_cause.limiter_per_player_min | 1.36 | 1.11 | **1.24** |
-| side_flips_cause.sampler_per_player_min | 1.89 | 1.61 | **1.75** |
-| side_flips_per_player_min | 33.75 | 31.85 | **32.80** |
-| side_flips_schmitt_per_player_min | 44.75 | 45.18 | **44.97** |
-| side_flips_speed_ge3_per_player_min | 42.45 | 41.04 | **41.74** |
-| side_flips_speed_lt3_per_player_min | 14.40 | 11.90 | **13.15** |
-| speed_oscillation_pct | 4.95 | 4.83 | **4.89** |
-| turn_rate_mean_deg_per_s | 114.3 | 113.1 | **113.7** |
+| heading_sign_flips_per_player_min | 14.38 | 13.37 | **13.88** |
+| lateral_accel_mean_mps2 | 8.25 | 8.25 | **8.25** |
+| reversals_per_player_min | 0.01 | 0.02 | **0.01** |
+| side_flips_by_class.0_per_player_min | 119.1 | 105.1 | **112.1** |
+| side_flips_by_class.0_share_pct | 46.42 | 43.29 | **44.85** |
+| side_flips_by_class.1_per_player_min | 23.55 | 25.47 | **24.51** |
+| side_flips_by_class.1_share_pct | 5.45 | 6.29 | **5.87** |
+| side_flips_by_class.2_per_player_min | 20.61 | 20.55 | **20.58** |
+| side_flips_by_class.2_share_pct | 39.89 | 41.65 | **40.77** |
+| side_flips_by_class.3_per_player_min | 14.89 | 14.10 | **14.49** |
+| side_flips_by_class.3_share_pct | 8.24 | 8.77 | **8.51** |
+| side_flips_cause.desired_per_player_min | 16.06 | 14.13 | **15.09** |
+| side_flips_cause.filter_per_player_min | 13.17 | 13.11 | **13.14** |
+| side_flips_cause.limiter_per_player_min | 1.31 | 1.29 | **1.30** |
+| side_flips_cause.sampler_per_player_min | 1.61 | 1.69 | **1.65** |
+| side_flips_per_player_min | 32.14 | 30.22 | **31.18** |
+| side_flips_schmitt_per_player_min | 43.48 | 42.91 | **43.20** |
+| side_flips_speed_ge3_per_player_min | 41.94 | 39.56 | **40.75** |
+| side_flips_speed_lt3_per_player_min | 12.90 | 11.82 | **12.36** |
+| speed_oscillation_pct | 5.01 | 5.03 | **5.02** |
+| turn_rate_mean_deg_per_s | 107.9 | 107.0 | **107.4** |
 
 ### Collisions and push-out
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| any.depth_max_m | 0 | 0 | **0** |
-| any.depth_mean_m | 0 | 0 | **0** |
-| any.events_per_min | 0 | 0 | **0** |
+| any.depth_max_m | 0.15 | 0.15 | **0.15** |
+| any.depth_mean_m | 0.15 | 0.15 | **0.15** |
+| any.events_per_min | 0.10 | 0.10 | **0.10** |
 | any.stuck_mean_ticks | 0 | 0 | **0** |
 | any.stuck_pairs | 0 | 0 | **0** |
-| any.ticks_gt1cm_per_min | 0 | 0 | **0** |
-| any.ticks_per_min | 0 | 0 | **0** |
-| correction_vel_corrected_p50_mps | 0.40 | 0.44 | **0.42** |
-| correction_vel_corrected_p99_mps | 12.60 | 12.85 | **12.73** |
-| correction_vel_corrected_pct | 0.08 | 0.08 | **0.08** |
-| correction_vel_max_mps | 13.39 | 13.45 | **13.42** |
+| any.ticks_gt1cm_per_min | 0.07 | 0.07 | **0.07** |
+| any.ticks_per_min | 0.23 | 0.23 | **0.23** |
+| correction_vel_corrected_p50_mps | 0.41 | 0.41 | **0.41** |
+| correction_vel_corrected_p99_mps | 12.91 | 12.52 | **12.72** |
+| correction_vel_corrected_pct | 0.09 | 0.10 | **0.09** |
+| correction_vel_max_mps | 13.38 | 13.35 | **13.37** |
 | correction_vel_p50_mps | 0.00 | 0.00 | **0.00** |
 | correction_vel_p95_mps | 0.00 | 0.00 | **0.00** |
 | correction_vel_p99_mps | 0.00 | 0.00 | **0.00** |
-| correction_vel_pct_gt_0_3 | 0.05 | 0.05 | **0.05** |
-| opponent.depth_max_m | 0 | 0 | **0** |
-| opponent.depth_mean_m | 0 | 0 | **0** |
-| opponent.events_per_min | 0 | 0 | **0** |
+| correction_vel_pct_gt_0_3 | 0.06 | 0.06 | **0.06** |
+| opponent.depth_max_m | 0.00 | 0.00 | **0.00** |
+| opponent.depth_mean_m | 0.00 | 0.00 | **0.00** |
+| opponent.events_per_min | 0.03 | 0.03 | **0.03** |
 | opponent.stuck_mean_ticks | 0 | 0 | **0** |
 | opponent.stuck_pairs | 0 | 0 | **0** |
 | opponent.ticks_gt1cm_per_min | 0 | 0 | **0** |
-| opponent.ticks_per_min | 0 | 0 | **0** |
-| teammate.depth_max_m | 0 | 0 | **0** |
-| teammate.depth_mean_m | 0 | 0 | **0** |
-| teammate.events_per_min | 0 | 0 | **0** |
+| opponent.ticks_per_min | 0.17 | 0.17 | **0.17** |
+| teammate.depth_max_m | 0.07 | 0.07 | **0.07** |
+| teammate.depth_mean_m | 0.07 | 0.07 | **0.07** |
+| teammate.events_per_min | 0.03 | 0.03 | **0.03** |
 | teammate.stuck_mean_ticks | 0 | 0 | **0** |
 | teammate.stuck_pairs | 0 | 0 | **0** |
-| teammate.ticks_gt1cm_per_min | 0 | 0 | **0** |
-| teammate.ticks_per_min | 0 | 0 | **0** |
+| teammate.ticks_gt1cm_per_min | 0.03 | 0.03 | **0.03** |
+| teammate.ticks_per_min | 0.03 | 0.03 | **0.03** |
 
 ### Collision depth
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
+| depth.carrier_episode_mean_ticks | 5 | 5 | **5** |
 | depth.carrier_ticks_gt10cm_per_10min | 0 | 0 | **0** |
 | depth.carrier_ticks_gt5cm_per_10min | 0 | 0 | **0** |
 | depth.jostle_pair_ticks_per_10min | 0 | 0 | **0** |
-| depth.max_cm | 0 | 0 | **0** |
-| depth.restart_onset_episodes_per_10min | 0 | 0 | **0** |
+| depth.max_cm | 15.00 | 15.00 | **15.00** |
+| depth.mean_cm | 14.92 | 14.92 | **14.92** |
+| depth.onset_closing_speed_mean_mps | 6.35 | 6.35 | **6.35** |
+| depth.onset_closing_speed_shallow_mean_mps | 6.35 | 6.35 | **6.35** |
+| depth.restart_onset_episodes_per_10min | 0.67 | 0.67 | **0.67** |
 | depth.running_ticks_gt10cm_per_10min | 0 | 0 | **0** |
 | depth.running_ticks_gt5cm_per_10min | 0 | 0 | **0** |
-| depth.ticks_gt10cm_per_10min | 0 | 0 | **0** |
-| depth.ticks_gt5cm_per_10min | 0 | 0 | **0** |
+| depth.ticks_gt10cm_per_10min | 0.67 | 0.67 | **0.67** |
+| depth.ticks_gt5cm_per_10min | 0.67 | 0.67 | **0.67** |
 
 ### Coordination
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| cruise_over72_pct | 34.63 | 34.26 | **34.45** |
-| dual_chaser_pct_of_loose | 20.61 | 19.66 | **20.13** |
-| dual_chaser_ticks_per_min | 379.2 | 361.9 | **370.6** |
-| engagers3_pct_of_carrier_ticks | 0 | 0 | **0** |
-| engagers3_ticks_per_min | 0 | 0 | **0** |
-| mark_steal_per_defender_min | 0.17 | 0.14 | **0.15** |
-| max_simultaneous_chasers | 3.67 | 4 | **3.83** |
+| cruise_over72_pct | 29.66 | 29.30 | **29.48** |
+| dual_chaser_pct_of_loose | 18.22 | 17.58 | **17.90** |
+| dual_chaser_ticks_per_min | 337.1 | 325.2 | **331.2** |
+| engagers3_pct_of_carrier_ticks | 0 | 0.08 | **0.04** |
+| engagers3_ticks_per_min | 0 | 0.67 | **0.33** |
+| mark_steal_per_defender_min | 0.07 | 0.17 | **0.12** |
+| max_simultaneous_chasers | 4 | 3.67 | **3.83** |
 
 ### Aerial
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| headers | 4.67 | 7 | **5.83** |
-| headers_clear | 1 | 1.67 | **1.33** |
-| headers_pass | 2.33 | 3 | **2.67** |
-| headers_shot | 1.33 | 2.33 | **1.83** |
-| jumps_gk | 9.33 | 10.33 | **9.83** |
-| jumps_outfield | 12.33 | 13.33 | **12.83** |
+| headers | 4.67 | 7.33 | **6** |
+| headers_clear | 0.67 | 1 | **0.83** |
+| headers_pass | 2.33 | 3.67 | **3** |
+| headers_shot | 1.67 | 2.67 | **2.17** |
+| jumps_gk | 9 | 8.67 | **8.83** |
+| jumps_outfield | 12.33 | 13 | **12.67** |
 | max_airborne_outfield | 1 | 1 | **1** |
 
 ### Team shape vs envelope (teams mean)
 
 | metric | in possession | out of possession | 11v11 envelope (m) |
 |---|---:|---:|---|
-| length_m | 20.06 | 16.30 | 31-46 |
-| width_m | 16.57 | 16.18 | 35-48 |
-| stretch_m | 9.62 | 8.42 | 7-16 |
-| nearest_mate_mean_m | 10.80 | 9.80 | none published (in-possession mean near 9-10 m, estimate) |
-| nearest_mate_p10_m | 4.52 | 4.77 | none published (in-possession mean near 9-10 m, estimate) |
+| length_m | 20.05 | 16.70 | 31-46 |
+| width_m | 17.32 | 16.32 | 35-48 |
+| stretch_m | 9.79 | 8.53 | 7-16 |
+| nearest_mate_mean_m | 10.99 | 10.05 | none published (in-possession mean near 9-10 m, estimate) |
+| nearest_mate_p10_m | 4.55 | 5.16 | none published (in-possession mean near 9-10 m, estimate) |
 
 Note: 5v5 has no published team-shape envelope; the 11v11 ranges are printed for reference only and do not apply to a 4-outfielder team on a small pitch.
 
@@ -487,869 +492,105 @@ Gameplay version: `0.1.0-5v5`
 
 | seed | final state_hash | score (H-A) |
 |---|---|---|
-| 1 | `f07b00f6bf136970` | |
-| 2 | `385b7074f58904a2` | |
-| 3 | `e991d3a99c229918` | |
+| 1 | `f21a9bf7c053fdd3` | |
+| 2 | `3bf83b79c1292fea` | |
+| 3 | `97c02360a8bc5e51` | |
 
-Match meta (mean over seeds): goals_total = 7, open_play_minutes = 10.03, open_play_pct_of_ticks = 92.72, shots_total = 35, ticks_simulated = 38957.7
-
-### Match
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| fouls | 0.67 | 0.67 | **0.67** |
-| goals | 1 | 6 | **3.50** |
-| offsides | 0 | 1 | **0.50** |
-| passes_completed_pct | 87.70 | 86.93 | **87.31** |
-| possession_pct | 50.15 | 49.85 | **50** |
-| shots | 17.33 | 17.67 | **17.50** |
-| shots_on_target | 7.33 | 14 | **10.67** |
-
-### Shooting and xG
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| count | 17.33 | 17.67 | **17.50** |
-| goals_per_shot | 0.05 | 0.37 | **0.21** |
-| mean_distance_m | 10.70 | 10.96 | **10.83** |
-| outside_box_pct | 26.02 | 39.38 | **32.70** |
-| penalties | 0.33 | 0 | **0.17** |
-| per_10min | 17.28 | 17.63 | **17.46** |
-| sot_pct | 41.80 | 80.04 | **60.92** |
-| xg | 3.51 | 3.36 | **3.44** |
-| xg_per_10min | 3.50 | 3.35 | **3.43** |
-| xg_per_shot | 0.20 | 0.18 | **0.19** |
-
-### Pass mix and completion
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| attempts_per_10min | 189.2 | 184.5 | **186.8** |
-| clearances_per_10min | 3.32 | 3.66 | **3.49** |
-| completion.ground_pct | 93.67 | 93.27 | **93.47** |
-| completion.lofted_pct | 62.70 | 49.01 | **55.85** |
-| completion.switch_pct | 61.11 | 47.50 | **54.31** |
-| completion.through_pct | 81.53 | 83.69 | **82.61** |
-| completion_pct | 87.44 | 87.44 | **87.44** |
-| forward_share_pct | 53.57 | 55.80 | **54.68** |
-| ground_share_pct | 56.07 | 53.75 | **54.91** |
-| intercepted_pct | 11.66 | 10.65 | **11.16** |
-| lofted_share_pct | 4.32 | 3.83 | **4.07** |
-| mean_length_m | 12.39 | 13.05 | **12.72** |
-| restart_passes_per_10min | 14.30 | 6.97 | **10.64** |
-| switch_share_pct | 1.63 | 3.01 | **2.32** |
-| through_share_pct | 39.60 | 42.42 | **41.01** |
-
-### Defending: tackles and interceptions
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| interception_events_per_10min | 16.28 | 22.60 | **19.44** |
-| interceptions_per_10min | 19.28 | 21.60 | **20.44** |
-| tackle_attempts_per_10min | 28.92 | 25.27 | **27.09** |
-| tackle_success_pct | 52.36 | 65.28 | **58.82** |
-| tackles_won_per_10min | 15.29 | 16.63 | **15.96** |
-
-### Closing down and pressure
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| closing_down_mean_s | 0.25 | 0.29 | **0.27** |
-| closing_down_median_s | 0.07 | 0.07 | **0.07** |
-| closing_down_unpressed_pct | 44.29 | 43.25 | **43.77** |
-| pressure_share_pct | 37.87 | 34.45 | **36.16** |
-| receptions_per_10min | 213.7 | 218.8 | **216.2** |
-
-### Punishing errors
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| goal_pct_of_high_turnovers | 0 | 20.43 | **10.22** |
-| goals_within_10s_per_10min | 0 | 2.66 | **1.33** |
-| high_turnovers_won_per_10min | 10.97 | 13.97 | **12.47** |
-| shot_pct_of_high_turnovers | 38.25 | 42.75 | **40.50** |
-| shots_within_10s_per_10min | 3.99 | 6.65 | **5.32** |
-
-### Referee events
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| advantages_played | 0.67 | 0.67 | **0.67** |
-| blue_cards | 0 | 0 | **0** |
-| fouls | 0.67 | 0.67 | **0.67** |
-| fouls.challenge_per_10min | 0.67 | 0.33 | **0.50** |
-| fouls.double_touch_per_10min | 0 | 0 | **0** |
-| fouls.holding_pushing_per_10min | 0 | 0 | **0** |
-| fouls.impeding_per_10min | 0 | 0.33 | **0.17** |
-| fouls.other_per_10min | 0 | 0 | **0** |
-| fouls_per_10min | 0.67 | 0.66 | **0.66** |
-| fouls_per_yellow | 1 | NaN | **1** |
-| keeper_8s | 0 | 0 | **0** |
-| penalties_awarded | 0.33 | 0 | **0.17** |
-| penalties_conceded | 0 | 0.33 | **0.17** |
-| red_cards | 0 | 0 | **0** |
-| red_cards_per_10min | 0 | 0 | **0** |
-| yellow_cards | 0.33 | 0 | **0.17** |
-| yellow_cards_per_10min | 0.33 | 0 | **0.17** |
-
-### Contact episodes
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| carrier_episodes_per_10min | 20.27 | 19.61 | **19.94** |
-| controlled_player_episodes_per_10min | 64.81 | 64.81 | **64.81** |
-| episodes_per_10min | 96.73 | 96.73 | **96.73** |
-| initiated_per_10min | 48.86 | 47.87 | **48.36** |
-| off_ball_episodes_per_10min | 56.85 | 56.85 | **56.85** |
-
-### Goalkeeper
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| catch_share_pct | 39.05 | 61.36 | **50.21** |
-| catches | 2.67 | 5 | **3.83** |
-| claims_non_save | 0.33 | 0.67 | **0.50** |
-| dive.count | 14 | 9.67 | **11.83** |
-| dive.down_max_ticks | 36.67 | 41.67 | **39.17** |
-| dive.down_mean_ticks | 17.20 | 20.86 | **19.03** |
-| dive.duration_max_ticks | 49.33 | 62.33 | **55.83** |
-| dive.duration_mean_ticks | 25.83 | 33.33 | **29.58** |
-| dive.frozen_ticks | 0 | 0 | **0** |
-| dive.frozen_ticks_per_10min | 0 | 0 | **0** |
-| dive.gt90_count | 0 | 0 | **0** |
-| dive.in_goal_scored_pct | 20.56 | 3.03 | **11.79** |
-| dive.live_ball_down.airborne_ticks_per_10min | 166.3 | 91.44 | **128.9** |
-| dive.live_ball_down.dead_ball_ticks_per_10min | 182.3 | 103.1 | **142.7** |
-| dive.live_ball_down.gather_ticks_per_10min | 0 | 0 | **0** |
-| dive.live_ball_down.redive_ticks_per_10min | 0 | 0 | **0** |
-| dive.live_ball_down.scramble_ticks_per_10min | 21.96 | 7.98 | **14.97** |
-| dive.live_ball_down_ticks | 204.7 | 111.3 | **158** |
-| dive.live_ball_down_ticks_per_10min | 204.2 | 111.1 | **157.7** |
-| dive.per_10min | 13.97 | 9.64 | **11.80** |
-| dive.reset_by_kickoff_pct | 0 | 0 | **0** |
-| dive.to_normal_mean_ticks | 53.93 | 68.19 | **61.06** |
-| excursion_mean_s | 0.14 | 0 | **0.07** |
-| excursions_gt1s_per_10min | 0 | 0 | **0** |
-| gathers | 3 | 5.67 | **4.33** |
-| goals_conceded | 6 | 1 | **3.50** |
-| goals_conceded_gk_gt3m_off_line | 3.67 | 0.67 | **2.17** |
-| goals_conceded_no_shot_found | 0 | 0 | **0** |
-| hands.gt6s_count | 0 | 0 | **0** |
-| hands.gt8s_count | 0 | 0 | **0** |
-| hands.hold_max_s | 1.73 | 2.19 | **1.96** |
-| hands.hold_mean_s | 1.57 | 1.71 | **1.64** |
-| hands.holds | 2.67 | 5.67 | **4.17** |
-| line_dist_at_conceded_shot_mean_m | 3.02 | 1.67 | **2.34** |
-| line_dist_max_m | 5.43 | 5.29 | **5.36** |
-| line_dist_mean_m | 3.12 | 3.09 | **3.11** |
-| parries | 6.67 | 3 | **4.83** |
-| parry_central_rest_pct | 0 | 0 | **0** |
-| pct_outside_6yd | 0.05 | 0 | **0.02** |
-| pct_outside_box | 0 | 0 | **0** |
-| rebound_goals_conceded | 0 | 0 | **0** |
-| rush_count | 0.67 | 0 | **0.33** |
-| rush_per_10min | 0.67 | 0 | **0.33** |
-| saves | 9.67 | 8.67 | **9.17** |
-| tips_over | 0.33 | 0.67 | **0.50** |
-
-### Defence and shape
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| attacking.anchor_dist_m.defender | 8.60 | 8.40 | **8.50** |
-| attacking.anchor_dist_m.forward | 12.45 | 12.64 | **12.55** |
-| attacking.anchor_dist_m.goalkeeper | 1.11 | 1.14 | **1.12** |
-| attacking.anchor_dist_m.midfielder | 14.57 | 14.84 | **14.70** |
-| attacking.anchor_dist_shape_m.defender | 5.08 | 4.91 | **5.00** |
-| attacking.anchor_dist_shape_m.forward | 9.39 | 9.15 | **9.27** |
-| attacking.anchor_dist_shape_m.midfielder | 9.11 | 9.77 | **9.44** |
-| attacking.bbox_area_m2 | 338.2 | 345.8 | **342.0** |
-| attacking.bbox_depth_m | 19.63 | 19.88 | **19.76** |
-| attacking.bbox_width_m | 17.03 | 17.17 | **17.10** |
-| attacking.length_m | 19.63 | 19.88 | **19.76** |
-| attacking.nearest_mate_mean_m | 10.89 | 10.96 | **10.92** |
-| attacking.nearest_mate_p10_m | 4.56 | 4.70 | **4.63** |
-| attacking.pct_of_open_play | 50.27 | 49.73 | **50** |
-| attacking.stretch_m | 9.59 | 9.67 | **9.63** |
-| attacking.width_m | 17.03 | 17.17 | **17.10** |
-| defending.anchor_dist_m.defender | 8.26 | 7.76 | **8.01** |
-| defending.anchor_dist_m.forward | 14.19 | 14.63 | **14.41** |
-| defending.anchor_dist_m.goalkeeper | 1.27 | 1.29 | **1.28** |
-| defending.anchor_dist_m.midfielder | 13.84 | 14.01 | **13.92** |
-| defending.anchor_dist_shape_m.defender | 7.31 | 7.33 | **7.32** |
-| defending.anchor_dist_shape_m.forward | 8.71 | 8.87 | **8.79** |
-| defending.anchor_dist_shape_m.midfielder | 8.14 | 8.50 | **8.32** |
-| defending.bbox_area_m2 | 293.9 | 274.4 | **284.2** |
-| defending.bbox_depth_m | 17.20 | 16.35 | **16.78** |
-| defending.bbox_width_m | 16.61 | 16.44 | **16.52** |
-| defending.length_m | 17.20 | 16.35 | **16.78** |
-| defending.line_x_std_m | 5.10 | 4.56 | **4.83** |
-| defending.line_x_variance_m2 | 37.65 | 30.77 | **34.21** |
-| defending.nearest_mate_mean_m | 10.24 | 9.99 | **10.11** |
-| defending.nearest_mate_p10_m | 5.04 | 5.20 | **5.12** |
-| defending.pct_of_open_play | 49.73 | 50.27 | **50** |
-| defending.pct_outfield_behind_ball | 64.09 | 64.39 | **64.24** |
-| defending.stretch_m | 8.75 | 8.45 | **8.60** |
-| defending.swarm2_pct | 0.74 | 0.23 | **0.49** |
-| defending.swarm3_pct | 0 | 0 | **0** |
-| defending.width_m | 16.61 | 16.44 | **16.52** |
-
-### Defensive transition
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| count_per_10min | 43.88 | 39.89 | **41.88** |
-| counterpress_pct | 46.79 | 53.23 | **50.01** |
-| forward_recovery_speed_mps_0_5s | 6.15 | 6.17 | **6.16** |
-| forward_sprint_share_0_5s | 53.72 | 53.15 | **53.43** |
-| forward_sprint_share_0_5s_7mps | 42.01 | 40.54 | **41.27** |
-| forwards_staying_high_mean | 0.88 | 0.84 | **0.86** |
-| in_shape_at_turnover_pct | 40.72 | 36.90 | **38.81** |
-| mid_recovery_speed_mps_0_5s | 6.52 | 6.53 | **6.52** |
-| mid_sprint_share_0_5s | 58.95 | 58.73 | **58.84** |
-| mid_sprint_share_0_5s_7mps | 49.57 | 50.35 | **49.96** |
-| outfield_stamina_end_permille | 965.8 | 985.8 | **975.8** |
-| pct_outfield_behind_ball_at_3s | 66.44 | 63.04 | **64.74** |
-| pct_outfield_behind_ball_at_6s | 67.71 | 67.14 | **67.43** |
-| time_to_shape_capped_pct | 0 | 0 | **0** |
-| time_to_shape_excluded_pct | 10.66 | 10.00 | **10.33** |
-| time_to_shape_s | 0.96 | 1.04 | **1.00** |
-| time_to_shape_static_capped_pct | 0 | 0 | **0** |
-| time_to_shape_static_excluded_pct | 33.42 | 30.58 | **32.00** |
-| time_to_shape_static_s | 0.81 | 0.81 | **0.81** |
-
-### Attacking support
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| carrier_pct_of_open_play | 24.08 | 23.04 | **23.56** |
-| cluster_pct | 2.57 | 2.81 | **2.69** |
-| depth_m | 19.49 | 19.64 | **19.56** |
-| forward_options_mean | 0.19 | 0.20 | **0.20** |
-| nearest_option_dist_m | 12.48 | 12.66 | **12.57** |
-| open_options_mean | 1.25 | 1.22 | **1.23** |
-| open_options_p10 | 0 | 0 | **0** |
-| pass_target_open_pct | 63.34 | 63.34 | **63.34** |
-| passes_completed_tracked | 163 | 157.3 | **160.2** |
-| release_pass_completed_pct | 54.85 | 55.92 | **55.39** |
-| releases_per_10min | 25.92 | 20.27 | **23.10** |
-| run_abandon_per_10min | 0 | 0 | **0** |
-| runs_in_behind_per_10min | 2.99 | 4.32 | **3.66** |
-| ticks_with_le1_option_pct | 55.67 | 55.91 | **55.79** |
-| width_m | 17.06 | 17.22 | **17.14** |
-
-### Movement smoothness
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| accel_from_pos_mean_mps2 | 12.76 | 13.06 | **12.91** |
-| accel_gt10_pct | 49.07 | 49.75 | **49.41** |
-| accel_mean_mps2 | 12.67 | 12.96 | **12.81** |
-| class_time_pct.0 | 12.42 | 12.50 | **12.46** |
-| class_time_pct.1 | 7.61 | 7.38 | **7.50** |
-| class_time_pct.2 | 60.52 | 60.97 | **60.75** |
-| class_time_pct.3 | 19.44 | 19.14 | **19.29** |
-| dspeed_max_mps_per_tick | 6.74 | 6.70 | **6.72** |
-| heading_change_p95_deg_per_tick_gt3mps | 4.58 | 4.67 | **4.62** |
-| heading_change_pct.0_10 | 98.14 | 97.98 | **98.06** |
-| heading_change_pct.10_45 | 1.85 | 2.02 | **1.93** |
-| heading_change_pct.45_90 | 0.01 | 0.01 | **0.01** |
-| heading_change_pct.gt90 | 0.00 | 0.00 | **0.00** |
-| heading_sign_flips_per_player_min | 13.02 | 14.04 | **13.53** |
-| lateral_accel_mean_mps2 | 8.76 | 8.95 | **8.86** |
-| reversals_per_player_min | 0.01 | 0.05 | **0.03** |
-| side_flips_by_class.0_per_player_min | 103.0 | 111.3 | **107.2** |
-| side_flips_by_class.0_share_pct | 41.47 | 42.25 | **41.86** |
-| side_flips_by_class.1_per_player_min | 27.26 | 26.04 | **26.65** |
-| side_flips_by_class.1_share_pct | 6.68 | 5.80 | **6.24** |
-| side_flips_by_class.2_per_player_min | 20.95 | 23.05 | **22.00** |
-| side_flips_by_class.2_share_pct | 41.03 | 42.66 | **41.85** |
-| side_flips_by_class.3_per_player_min | 17.21 | 15.91 | **16.56** |
-| side_flips_by_class.3_share_pct | 10.82 | 9.29 | **10.05** |
-| side_flips_cause.desired_per_player_min | 14.14 | 15.67 | **14.90** |
-| side_flips_cause.filter_per_player_min | 13.95 | 14.55 | **14.25** |
-| side_flips_cause.limiter_per_player_min | 1.01 | 1.16 | **1.09** |
-| side_flips_cause.sampler_per_player_min | 1.80 | 1.57 | **1.69** |
-| side_flips_per_player_min | 30.91 | 32.95 | **31.93** |
-| side_flips_schmitt_per_player_min | 43.81 | 44.41 | **44.11** |
-| side_flips_speed_ge3_per_player_min | 39.87 | 41.79 | **40.83** |
-| side_flips_speed_lt3_per_player_min | 11.27 | 13.14 | **12.20** |
-| speed_oscillation_pct | 4.83 | 4.84 | **4.84** |
-| turn_rate_mean_deg_per_s | 109.5 | 112.3 | **110.9** |
-
-### Collisions and push-out
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| any.depth_max_m | 0 | 0 | **0** |
-| any.depth_mean_m | 0 | 0 | **0** |
-| any.events_per_min | 0 | 0 | **0** |
-| any.stuck_mean_ticks | 0 | 0 | **0** |
-| any.stuck_pairs | 0 | 0 | **0** |
-| any.ticks_gt1cm_per_min | 0 | 0 | **0** |
-| any.ticks_per_min | 0 | 0 | **0** |
-| correction_vel_corrected_p50_mps | 0.61 | 0.62 | **0.61** |
-| correction_vel_corrected_p99_mps | 12.51 | 12.79 | **12.65** |
-| correction_vel_corrected_pct | 0.09 | 0.08 | **0.08** |
-| correction_vel_max_mps | 13.60 | 13.28 | **13.44** |
-| correction_vel_p50_mps | 0.00 | 0.00 | **0.00** |
-| correction_vel_p95_mps | 0.00 | 0.00 | **0.00** |
-| correction_vel_p99_mps | 0.00 | 0.00 | **0.00** |
-| correction_vel_pct_gt_0_3 | 0.06 | 0.06 | **0.06** |
-| opponent.depth_max_m | 0 | 0 | **0** |
-| opponent.depth_mean_m | 0 | 0 | **0** |
-| opponent.events_per_min | 0 | 0 | **0** |
-| opponent.stuck_mean_ticks | 0 | 0 | **0** |
-| opponent.stuck_pairs | 0 | 0 | **0** |
-| opponent.ticks_gt1cm_per_min | 0 | 0 | **0** |
-| opponent.ticks_per_min | 0 | 0 | **0** |
-| teammate.depth_max_m | 0 | 0 | **0** |
-| teammate.depth_mean_m | 0 | 0 | **0** |
-| teammate.events_per_min | 0 | 0 | **0** |
-| teammate.stuck_mean_ticks | 0 | 0 | **0** |
-| teammate.stuck_pairs | 0 | 0 | **0** |
-| teammate.ticks_gt1cm_per_min | 0 | 0 | **0** |
-| teammate.ticks_per_min | 0 | 0 | **0** |
-
-### Collision depth
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| depth.carrier_ticks_gt10cm_per_10min | 0 | 0 | **0** |
-| depth.carrier_ticks_gt5cm_per_10min | 0 | 0 | **0** |
-| depth.jostle_pair_ticks_per_10min | 0 | 0 | **0** |
-| depth.max_cm | 0 | 0 | **0** |
-| depth.restart_onset_episodes_per_10min | 0 | 0 | **0** |
-| depth.running_ticks_gt10cm_per_10min | 0 | 0 | **0** |
-| depth.running_ticks_gt5cm_per_10min | 0 | 0 | **0** |
-| depth.ticks_gt10cm_per_10min | 0 | 0 | **0** |
-| depth.ticks_gt5cm_per_10min | 0 | 0 | **0** |
-
-### Coordination
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| cruise_over72_pct | 34.84 | 34.14 | **34.49** |
-| dual_chaser_pct_of_loose | 19.17 | 17.77 | **18.47** |
-| dual_chaser_ticks_per_min | 349.2 | 323.8 | **336.5** |
-| engagers3_pct_of_carrier_ticks | 0.14 | 0 | **0.07** |
-| engagers3_ticks_per_min | 1.16 | 0 | **0.58** |
-| mark_steal_per_defender_min | 0.03 | 0.10 | **0.07** |
-| max_simultaneous_chasers | 3.67 | 3.67 | **3.67** |
-
-### Aerial
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| headers | 5 | 3.67 | **4.33** |
-| headers_clear | 0.33 | 1.67 | **1** |
-| headers_pass | 3 | 0.67 | **1.83** |
-| headers_shot | 1.67 | 1.33 | **1.50** |
-| jumps_gk | 9.67 | 9.33 | **9.50** |
-| jumps_outfield | 10 | 10.67 | **10.33** |
-| max_airborne_outfield | 1 | 1 | **1** |
-
-### Team shape vs envelope (teams mean)
-
-| metric | in possession | out of possession | 11v11 envelope (m) |
-|---|---:|---:|---|
-| length_m | 19.76 | 16.78 | 31-46 |
-| width_m | 17.10 | 16.52 | 35-48 |
-| stretch_m | 9.63 | 8.60 | 7-16 |
-| nearest_mate_mean_m | 10.92 | 10.11 | none published (in-possession mean near 9-10 m, estimate) |
-| nearest_mate_p10_m | 4.63 | 5.12 | none published (in-possession mean near 9-10 m, estimate) |
-
-Note: 5v5 has no published team-shape envelope; the 11v11 ranges are printed for reference only and do not apply to a 4-outfielder team on a small pitch.
-
-## 5v5 autopilot-world_class vs world_class (10 min x 3 seeds from 1)
-
-Command: `psfc-replay analyze --format 5v5 --seeds 3 --seed-base 1 --minutes 10 --home-difficulty world_class --away-difficulty world_class --home-controller autopilot`
-
-Gameplay version: `0.1.0-5v5`
-
-| seed | final state_hash | score (H-A) |
-|---|---|---|
-| 1 | `0260c0cb889c9d7f` | |
-| 2 | `5f83834da9efea81` | |
-| 3 | `40fe6cd9dff0cf38` | |
-
-Match meta (mean over seeds): goals_total = 6.67, open_play_minutes = 10.00, open_play_pct_of_ticks = 92.15, shots_total = 25.33, ticks_simulated = 39083
+Match meta (mean over seeds): goals_total = 6.33, open_play_minutes = 10.01, open_play_pct_of_ticks = 92.40, shots_total = 34.33, ticks_simulated = 39008
 
 ### Match
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| fouls | 0.33 | 2.67 | **1.50** |
-| goals | 2 | 4.67 | **3.33** |
-| offsides | 0 | 0.67 | **0.33** |
-| passes_completed_pct | 87.55 | 85.59 | **86.57** |
-| possession_pct | 47.85 | 52.15 | **50** |
-| shots | 8.67 | 16.67 | **12.67** |
-| shots_on_target | 4.33 | 9.33 | **6.83** |
+| fouls | 0.67 | 0.33 | **0.50** |
+| goals | 2.67 | 3.67 | **3.17** |
+| offsides | 1.33 | 1 | **1.17** |
+| passes_completed_pct | 85.70 | 86.21 | **85.95** |
+| possession_pct | 48.60 | 51.40 | **50** |
+| shots | 14.67 | 19.67 | **17.17** |
+| shots_on_target | 8.67 | 7.67 | **8.17** |
 
 ### Shooting and xG
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| count | 8.67 | 16.67 | **12.67** |
-| goals_per_shot | 0.23 | 0.31 | **0.27** |
-| mean_distance_m | 10.55 | 10.18 | **10.37** |
-| outside_box_pct | 28.17 | 26.83 | **27.50** |
-| penalties | 0.33 | 0 | **0.17** |
-| per_10min | 8.67 | 16.66 | **12.66** |
-| sot_pct | 48.02 | 57.51 | **52.76** |
-| xg | 1.86 | 3.53 | **2.70** |
-| xg_per_10min | 1.86 | 3.53 | **2.70** |
-| xg_per_shot | 0.22 | 0.21 | **0.22** |
+| count | 14.67 | 19.67 | **17.17** |
+| goals_per_shot | 0.18 | 0.18 | **0.18** |
+| mean_distance_m | 10.25 | 10.60 | **10.43** |
+| outside_box_pct | 39.60 | 32.55 | **36.07** |
+| penalties | 0 | 0.33 | **0.17** |
+| per_10min | 14.65 | 19.65 | **17.15** |
+| sot_pct | 58.12 | 39.99 | **49.05** |
+| xg | 3.07 | 4.01 | **3.54** |
+| xg_per_10min | 3.07 | 4.01 | **3.54** |
+| xg_per_shot | 0.21 | 0.20 | **0.21** |
 
 ### Pass mix and completion
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| attempts_per_10min | 215.3 | 192.6 | **204.0** |
-| clearances_per_10min | 2.33 | 2 | **2.17** |
-| completion.ground_pct | 89.36 | 88.73 | **89.04** |
-| completion.lofted_pct | 56.67 | 51.43 | **54.05** |
-| completion.switch_pct | 56.11 | 57.14 | **56.63** |
-| completion.through_pct | 85.86 | 80.87 | **83.36** |
-| completion_pct | 87.00 | 85.05 | **86.02** |
-| forward_share_pct | 52.33 | 48.01 | **50.17** |
-| ground_share_pct | 59.44 | 58.16 | **58.80** |
-| intercepted_pct | 8.20 | 10.28 | **9.24** |
-| lofted_share_pct | 3.09 | 4.61 | **3.85** |
-| mean_length_m | 12.58 | 12.65 | **12.61** |
-| restart_passes_per_10min | 17.66 | 12.00 | **14.83** |
-| switch_share_pct | 4.02 | 2.97 | **3.50** |
-| through_share_pct | 37.47 | 37.23 | **37.35** |
+| attempts_per_10min | 181.9 | 189.8 | **185.8** |
+| clearances_per_10min | 5.00 | 4.66 | **4.83** |
+| completion.ground_pct | 92.85 | 90.11 | **91.48** |
+| completion.lofted_pct | 45.08 | 48.13 | **46.61** |
+| completion.switch_pct | 44.05 | 77.78 | **60.91** |
+| completion.through_pct | 78.15 | 85.56 | **81.85** |
+| completion_pct | 84.75 | 86.71 | **85.73** |
+| forward_share_pct | 50.33 | 53.00 | **51.67** |
+| ground_share_pct | 54.82 | 57.16 | **55.99** |
+| intercepted_pct | 13.33 | 11.72 | **12.52** |
+| lofted_share_pct | 4.89 | 4.43 | **4.66** |
+| mean_length_m | 12.61 | 12.81 | **12.71** |
+| restart_passes_per_10min | 15.65 | 12.99 | **14.32** |
+| switch_share_pct | 2.37 | 2.19 | **2.28** |
+| through_share_pct | 40.29 | 38.41 | **39.35** |
 
 ### Defending: tackles and interceptions
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| interception_events_per_10min | 16.66 | 13.66 | **15.16** |
-| interceptions_per_10min | 19.66 | 17.66 | **18.66** |
-| tackle_attempts_per_10min | 31.99 | 36.33 | **34.16** |
-| tackle_success_pct | 56.60 | 68.06 | **62.33** |
-| tackles_won_per_10min | 18.33 | 24.66 | **21.50** |
+| interception_events_per_10min | 22.65 | 23.98 | **23.31** |
+| interceptions_per_10min | 22.31 | 23.65 | **22.98** |
+| tackle_attempts_per_10min | 24.98 | 30.64 | **27.81** |
+| tackle_success_pct | 53.72 | 58.00 | **55.86** |
+| tackles_won_per_10min | 13.32 | 16.99 | **15.15** |
 
 ### Closing down and pressure
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| closing_down_mean_s | 0.35 | 0.32 | **0.33** |
-| closing_down_median_s | 0.07 | 0.12 | **0.09** |
-| closing_down_unpressed_pct | 46.20 | 47.85 | **47.03** |
-| pressure_share_pct | 33.12 | 29.33 | **31.23** |
-| receptions_per_10min | 215.3 | 242.3 | **228.8** |
+| closing_down_mean_s | 0.23 | 0.34 | **0.29** |
+| closing_down_median_s | 0.04 | 0.13 | **0.09** |
+| closing_down_unpressed_pct | 40.74 | 44.69 | **42.71** |
+| pressure_share_pct | 39.95 | 31.08 | **35.52** |
+| receptions_per_10min | 218.1 | 209.2 | **213.6** |
 
 ### Punishing errors
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| goal_pct_of_high_turnovers | 4.17 | 16.36 | **10.27** |
-| goals_within_10s_per_10min | 0.33 | 2.00 | **1.17** |
-| high_turnovers_won_per_10min | 6.33 | 14.00 | **10.17** |
-| shot_pct_of_high_turnovers | 38.10 | 48.18 | **43.14** |
-| shots_within_10s_per_10min | 2.00 | 7.33 | **4.67** |
+| goal_pct_of_high_turnovers | 12.04 | 11.83 | **11.94** |
+| goals_within_10s_per_10min | 1.33 | 1.67 | **1.50** |
+| high_turnovers_won_per_10min | 10.99 | 15.32 | **13.16** |
+| shot_pct_of_high_turnovers | 25.93 | 37.35 | **31.64** |
+| shots_within_10s_per_10min | 3.00 | 5.66 | **4.33** |
 
 ### Referee events
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| advantages_played | 0.67 | 0 | **0.33** |
+| advantages_played | 0 | 0 | **0** |
 | blue_cards | 0 | 0 | **0** |
-| fouls | 0.33 | 2.67 | **1.50** |
-| fouls.challenge_per_10min | 0.33 | 2.00 | **1.17** |
+| fouls | 0.67 | 0.33 | **0.50** |
+| fouls.challenge_per_10min | 0 | 0.33 | **0.17** |
 | fouls.double_touch_per_10min | 0 | 0 | **0** |
-| fouls.holding_pushing_per_10min | 0 | 0.33 | **0.17** |
-| fouls.impeding_per_10min | 0 | 0.33 | **0.17** |
-| fouls.other_per_10min | 0 | 0 | **0** |
-| fouls_per_10min | 0.33 | 2.67 | **1.50** |
-| fouls_per_yellow | NaN | 2 | **2** |
-| keeper_8s | 0 | 0 | **0** |
-| penalties_awarded | 0.33 | 0 | **0.17** |
-| penalties_conceded | 0 | 0.33 | **0.17** |
-| red_cards | 0 | 0 | **0** |
-| red_cards_per_10min | 0 | 0 | **0** |
-| yellow_cards | 0 | 1 | **0.50** |
-| yellow_cards_per_10min | 0 | 1.00 | **0.50** |
-
-### Contact episodes
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| carrier_episodes_per_10min | 18.00 | 24.99 | **21.50** |
-| controlled_player_episodes_per_10min | 79.98 | 87.32 | **83.65** |
-| episodes_per_10min | 130.6 | 130.6 | **130.6** |
-| initiated_per_10min | 65.65 | 64.99 | **65.32** |
-| off_ball_episodes_per_10min | 87.65 | 87.65 | **87.65** |
-
-### Goalkeeper
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| catch_share_pct | 48.15 | 33.33 | **40.74** |
-| catches | 2.33 | 1.67 | **2** |
-| claims_non_save | 0.67 | 0.67 | **0.67** |
-| dive.count | 11 | 5.67 | **8.33** |
-| dive.down_max_ticks | 56.67 | 49 | **52.83** |
-| dive.down_mean_ticks | 25.78 | 22.53 | **24.15** |
-| dive.duration_max_ticks | 91.67 | 74.33 | **83** |
-| dive.duration_mean_ticks | 37.67 | 38.66 | **38.17** |
-| dive.frozen_ticks | 0 | 0 | **0** |
-| dive.frozen_ticks_per_10min | 0 | 0 | **0** |
-| dive.gt90_count | 1 | 0.67 | **0.83** |
-| dive.in_goal_scored_pct | 29.23 | 19.17 | **24.20** |
-| dive.live_ball_down.airborne_ticks_per_10min | 110.6 | 66.99 | **88.82** |
-| dive.live_ball_down.dead_ball_ticks_per_10min | 123.0 | 80.66 | **101.8** |
-| dive.live_ball_down.gather_ticks_per_10min | 0 | 0 | **0** |
-| dive.live_ball_down.redive_ticks_per_10min | 0 | 0 | **0** |
-| dive.live_ball_down.scramble_ticks_per_10min | 10.00 | 1.67 | **5.83** |
-| dive.live_ball_down_ticks | 133 | 82.33 | **107.7** |
-| dive.live_ball_down_ticks_per_10min | 133.0 | 82.32 | **107.6** |
-| dive.per_10min | 11.00 | 5.67 | **8.33** |
-| dive.reset_by_kickoff_pct | 0 | 0 | **0** |
-| dive.to_normal_mean_ticks | 76.84 | 73.86 | **75.35** |
-| excursion_mean_s | 0.26 | 0 | **0.13** |
-| excursions_gt1s_per_10min | 0 | 0 | **0** |
-| gathers | 3 | 2.33 | **2.67** |
-| goals_conceded | 4.67 | 2 | **3.33** |
-| goals_conceded_gk_gt3m_off_line | 4 | 1.67 | **2.83** |
-| goals_conceded_no_shot_found | 0 | 0 | **0** |
-| hands.gt6s_count | 0 | 0 | **0** |
-| hands.gt8s_count | 0 | 0 | **0** |
-| hands.hold_max_s | 1.53 | 1.44 | **1.49** |
-| hands.hold_mean_s | 1.67 | 1.54 | **1.60** |
-| hands.holds | 2.33 | 1.67 | **2** |
-| line_dist_at_conceded_shot_mean_m | 4.08 | 3.17 | **3.62** |
-| line_dist_max_m | 5.54 | 5.36 | **5.45** |
-| line_dist_mean_m | 3.06 | 3.12 | **3.09** |
-| parries | 3 | 1.33 | **2.17** |
-| parry_central_rest_pct | 10 | 0 | **5** |
-| pct_outside_6yd | 0.06 | 0 | **0.03** |
-| pct_outside_box | 0 | 0 | **0** |
-| rebound_goals_conceded | 0.67 | 0 | **0.33** |
-| rush_count | 1 | 0 | **0.50** |
-| rush_per_10min | 1.00 | 0 | **0.50** |
-| saves | 6 | 3.67 | **4.83** |
-| tips_over | 0.67 | 0.67 | **0.67** |
-
-### Defence and shape
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| attacking.anchor_dist_m.defender | 8.74 | 10.61 | **9.67** |
-| attacking.anchor_dist_m.forward | 12.64 | 11.67 | **12.15** |
-| attacking.anchor_dist_m.goalkeeper | 1.14 | 1.10 | **1.12** |
-| attacking.anchor_dist_m.midfielder | 15.21 | 14.77 | **14.99** |
-| attacking.anchor_dist_shape_m.defender | 5.92 | 6.36 | **6.14** |
-| attacking.anchor_dist_shape_m.forward | 9.60 | 9.75 | **9.68** |
-| attacking.anchor_dist_shape_m.midfielder | 9.98 | 8.77 | **9.38** |
-| attacking.bbox_area_m2 | 327.8 | 337.6 | **332.7** |
-| attacking.bbox_depth_m | 18.95 | 19.23 | **19.09** |
-| attacking.bbox_width_m | 16.84 | 16.99 | **16.91** |
-| attacking.length_m | 18.95 | 19.23 | **19.09** |
-| attacking.nearest_mate_mean_m | 10.45 | 10.76 | **10.61** |
-| attacking.nearest_mate_p10_m | 4.04 | 4.15 | **4.10** |
-| attacking.pct_of_open_play | 50.05 | 49.95 | **50** |
-| attacking.stretch_m | 9.35 | 9.45 | **9.40** |
-| attacking.width_m | 16.84 | 16.99 | **16.91** |
-| defending.anchor_dist_m.defender | 8.40 | 8.22 | **8.31** |
-| defending.anchor_dist_m.forward | 15.82 | 14.03 | **14.93** |
-| defending.anchor_dist_m.goalkeeper | 1.47 | 1.33 | **1.40** |
-| defending.anchor_dist_m.midfielder | 13.99 | 13.09 | **13.54** |
-| defending.anchor_dist_shape_m.defender | 8.78 | 7.75 | **8.26** |
-| defending.anchor_dist_shape_m.forward | 9.69 | 9.46 | **9.57** |
-| defending.anchor_dist_shape_m.midfielder | 8.69 | 7.64 | **8.17** |
-| defending.bbox_area_m2 | 249.6 | 277.9 | **263.8** |
-| defending.bbox_depth_m | 15.13 | 16.45 | **15.79** |
-| defending.bbox_width_m | 15.90 | 16.20 | **16.05** |
-| defending.length_m | 15.13 | 16.45 | **15.79** |
-| defending.line_x_std_m | 4.15 | 4.87 | **4.51** |
-| defending.line_x_variance_m2 | 27.45 | 36.03 | **31.74** |
-| defending.nearest_mate_mean_m | 9.28 | 9.84 | **9.56** |
-| defending.nearest_mate_p10_m | 3.62 | 4.18 | **3.90** |
-| defending.pct_of_open_play | 49.95 | 50.05 | **50** |
-| defending.pct_outfield_behind_ball | 59.97 | 69.83 | **64.90** |
-| defending.stretch_m | 8.07 | 8.45 | **8.26** |
-| defending.swarm2_pct | 2.56 | 1.63 | **2.09** |
-| defending.swarm3_pct | 0.16 | 0 | **0.08** |
-| defending.width_m | 15.90 | 16.20 | **16.05** |
-
-### Defensive transition
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| count_per_10min | 38.99 | 35.66 | **37.33** |
-| counterpress_pct | 41.21 | 40.71 | **40.96** |
-| forward_recovery_speed_mps_0_5s | 6.22 | 6.43 | **6.33** |
-| forward_sprint_share_0_5s | 53.83 | 57.73 | **55.78** |
-| forward_sprint_share_0_5s_7mps | 43.06 | 46.17 | **44.61** |
-| forwards_staying_high_mean | 0.93 | 0.98 | **0.95** |
-| in_shape_at_turnover_pct | 42.65 | 48.17 | **45.41** |
-| mid_recovery_speed_mps_0_5s | 6.60 | 6.48 | **6.54** |
-| mid_sprint_share_0_5s | 60.01 | 56.88 | **58.45** |
-| mid_sprint_share_0_5s_7mps | 50.98 | 48.44 | **49.71** |
-| outfield_stamina_end_permille | 966.6 | 991.1 | **978.8** |
-| pct_outfield_behind_ball_at_3s | 58.49 | 70.09 | **64.29** |
-| pct_outfield_behind_ball_at_6s | 65.04 | 65.87 | **65.45** |
-| time_to_shape_capped_pct | 0 | 0 | **0** |
-| time_to_shape_excluded_pct | 18.34 | 10.36 | **14.35** |
-| time_to_shape_s | 0.99 | 0.65 | **0.82** |
-| time_to_shape_static_capped_pct | 0 | 0 | **0** |
-| time_to_shape_static_excluded_pct | 38.78 | 16.49 | **27.63** |
-| time_to_shape_static_s | 1.05 | 0.96 | **1.01** |
-
-### Attacking support
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| carrier_pct_of_open_play | 20.60 | 22.74 | **21.67** |
-| cluster_pct | 4.80 | 4.33 | **4.56** |
-| depth_m | 18.91 | 19.44 | **19.17** |
-| forward_options_mean | 0.29 | 0.19 | **0.24** |
-| nearest_option_dist_m | 12.30 | 12.88 | **12.59** |
-| open_options_mean | 1.38 | 1.24 | **1.31** |
-| open_options_p10 | 0 | 0 | **0** |
-| pass_target_open_pct | 64.26 | 60.52 | **62.39** |
-| passes_completed_tracked | 184.7 | 159.7 | **172.2** |
-| release_pass_completed_pct | 62.02 | 64.50 | **63.26** |
-| releases_per_10min | 27.66 | 38.66 | **33.16** |
-| run_abandon_per_10min | 0.33 | 0 | **0.17** |
-| runs_in_behind_per_10min | 4.67 | 5.00 | **4.83** |
-| ticks_with_le1_option_pct | 51.65 | 57.44 | **54.54** |
-| width_m | 16.62 | 16.90 | **16.76** |
-
-### Movement smoothness
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| accel_from_pos_mean_mps2 | 14.07 | 13.83 | **13.95** |
-| accel_gt10_pct | 54.61 | 53.24 | **53.92** |
-| accel_mean_mps2 | 13.96 | 13.75 | **13.86** |
-| class_time_pct.0 | 12.59 | 12.59 | **12.59** |
-| class_time_pct.1 | 9.34 | 8.45 | **8.89** |
-| class_time_pct.2 | 60.67 | 59.90 | **60.28** |
-| class_time_pct.3 | 17.40 | 19.07 | **18.23** |
-| dspeed_max_mps_per_tick | 6.11 | 6.51 | **6.31** |
-| heading_change_p95_deg_per_tick_gt3mps | 4.75 | 4.75 | **4.75** |
-| heading_change_pct.0_10 | 97.95 | 97.95 | **97.95** |
-| heading_change_pct.10_45 | 2.04 | 2.05 | **2.04** |
-| heading_change_pct.45_90 | 0.01 | 0.01 | **0.01** |
-| heading_change_pct.gt90 | 0.00 | 0.00 | **0.00** |
-| heading_sign_flips_per_player_min | 16.62 | 15.18 | **15.90** |
-| lateral_accel_mean_mps2 | 9.44 | 9.44 | **9.44** |
-| reversals_per_player_min | 0.01 | 0.01 | **0.01** |
-| side_flips_by_class.0_per_player_min | 127.1 | 115.3 | **121.2** |
-| side_flips_by_class.0_share_pct | 42.13 | 40.76 | **41.45** |
-| side_flips_by_class.1_per_player_min | 33.73 | 37.12 | **35.42** |
-| side_flips_by_class.1_share_pct | 8.29 | 8.81 | **8.55** |
-| side_flips_by_class.2_per_player_min | 25.70 | 23.89 | **24.79** |
-| side_flips_by_class.2_share_pct | 41.02 | 40.24 | **40.63** |
-| side_flips_by_class.3_per_player_min | 18.81 | 18.98 | **18.89** |
-| side_flips_by_class.3_share_pct | 8.56 | 10.19 | **9.37** |
-| side_flips_cause.desired_per_player_min | 18.06 | 15.17 | **16.61** |
-| side_flips_cause.filter_per_player_min | 16.36 | 16.57 | **16.46** |
-| side_flips_cause.limiter_per_player_min | 1.42 | 1.41 | **1.41** |
-| side_flips_cause.sampler_per_player_min | 2.16 | 2.39 | **2.28** |
-| side_flips_per_player_min | 38.00 | 35.54 | **36.77** |
-| side_flips_schmitt_per_player_min | 47.10 | 47.55 | **47.33** |
-| side_flips_speed_ge3_per_player_min | 47.79 | 44.99 | **46.39** |
-| side_flips_speed_lt3_per_player_min | 14.47 | 13.85 | **14.16** |
-| speed_oscillation_pct | 5.13 | 5.06 | **5.10** |
-| turn_rate_mean_deg_per_s | 116.8 | 115.8 | **116.3** |
-
-### Collisions and push-out
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| any.depth_max_m | 0 | 0 | **0** |
-| any.depth_mean_m | 0 | 0 | **0** |
-| any.events_per_min | 0 | 0 | **0** |
-| any.stuck_mean_ticks | 0 | 0 | **0** |
-| any.stuck_pairs | 0 | 0 | **0** |
-| any.ticks_gt1cm_per_min | 0 | 0 | **0** |
-| any.ticks_per_min | 0 | 0 | **0** |
-| correction_vel_corrected_p50_mps | 0.39 | 0.40 | **0.40** |
-| correction_vel_corrected_p99_mps | 12.39 | 12.07 | **12.23** |
-| correction_vel_corrected_pct | 0.12 | 0.11 | **0.12** |
-| correction_vel_max_mps | 13.03 | 13.37 | **13.20** |
-| correction_vel_p50_mps | 0.00 | 0.00 | **0.00** |
-| correction_vel_p95_mps | 0.00 | 0.00 | **0.00** |
-| correction_vel_p99_mps | 0.00 | 0.00 | **0.00** |
-| correction_vel_pct_gt_0_3 | 0.07 | 0.07 | **0.07** |
-| opponent.depth_max_m | 0 | 0 | **0** |
-| opponent.depth_mean_m | 0 | 0 | **0** |
-| opponent.events_per_min | 0 | 0 | **0** |
-| opponent.stuck_mean_ticks | 0 | 0 | **0** |
-| opponent.stuck_pairs | 0 | 0 | **0** |
-| opponent.ticks_gt1cm_per_min | 0 | 0 | **0** |
-| opponent.ticks_per_min | 0 | 0 | **0** |
-| teammate.depth_max_m | 0 | 0 | **0** |
-| teammate.depth_mean_m | 0 | 0 | **0** |
-| teammate.events_per_min | 0 | 0 | **0** |
-| teammate.stuck_mean_ticks | 0 | 0 | **0** |
-| teammate.stuck_pairs | 0 | 0 | **0** |
-| teammate.ticks_gt1cm_per_min | 0 | 0 | **0** |
-| teammate.ticks_per_min | 0 | 0 | **0** |
-
-### Collision depth
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| depth.carrier_ticks_gt10cm_per_10min | 0 | 0 | **0** |
-| depth.carrier_ticks_gt5cm_per_10min | 0 | 0 | **0** |
-| depth.jostle_pair_ticks_per_10min | 0 | 0 | **0** |
-| depth.max_cm | 0 | 0 | **0** |
-| depth.restart_onset_episodes_per_10min | 0 | 0 | **0** |
-| depth.running_ticks_gt10cm_per_10min | 0 | 0 | **0** |
-| depth.running_ticks_gt5cm_per_10min | 0 | 0 | **0** |
-| depth.ticks_gt10cm_per_10min | 0 | 0 | **0** |
-| depth.ticks_gt5cm_per_10min | 0 | 0 | **0** |
-
-### Coordination
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| cruise_over72_pct | 38.04 | 36.11 | **37.07** |
-| dual_chaser_pct_of_loose | 20.02 | 18.71 | **19.36** |
-| dual_chaser_ticks_per_min | 399.8 | 373.4 | **386.6** |
-| engagers3_pct_of_carrier_ticks | 1.21 | 0.40 | **0.80** |
-| engagers3_ticks_per_min | 10.30 | 3.10 | **6.70** |
-| mark_steal_per_defender_min | 0.07 | 0.12 | **0.09** |
-| max_simultaneous_chasers | 4 | 4.33 | **4.17** |
-
-### Aerial
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| headers | 4 | 6.33 | **5.17** |
-| headers_clear | 0.33 | 1 | **0.67** |
-| headers_pass | 2 | 1.33 | **1.67** |
-| headers_shot | 1.67 | 4 | **2.83** |
-| jumps_gk | 6 | 4.33 | **5.17** |
-| jumps_outfield | 9.67 | 11 | **10.33** |
-| max_airborne_outfield | 1 | 1 | **1** |
-
-### Team shape vs envelope (teams mean)
-
-| metric | in possession | out of possession | 11v11 envelope (m) |
-|---|---:|---:|---|
-| length_m | 19.09 | 15.79 | 31-46 |
-| width_m | 16.91 | 16.05 | 35-48 |
-| stretch_m | 9.40 | 8.26 | 7-16 |
-| nearest_mate_mean_m | 10.61 | 9.56 | none published (in-possession mean near 9-10 m, estimate) |
-| nearest_mate_p10_m | 4.10 | 3.90 | none published (in-possession mean near 9-10 m, estimate) |
-
-Note: 5v5 has no published team-shape envelope; the 11v11 ranges are printed for reference only and do not apply to a 4-outfielder team on a small pitch.
-
-## 5v5 world_class vs autopilot-world_class (10 min x 3 seeds from 1)
-
-Command: `psfc-replay analyze --format 5v5 --seeds 3 --seed-base 1 --minutes 10 --home-difficulty world_class --away-difficulty world_class --away-controller autopilot`
-
-Gameplay version: `0.1.0-5v5`
-
-| seed | final state_hash | score (H-A) |
-|---|---|---|
-| 1 | `4f70392b03c0a898` | |
-| 2 | `cbc13af56aa1fdd7` | |
-| 3 | `306274cf5d8d954f` | |
-
-Match meta (mean over seeds): goals_total = 7.67, open_play_minutes = 10, open_play_pct_of_ticks = 91.68, shots_total = 23.33, ticks_simulated = 39300
-
-### Match
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| fouls | 1.33 | 0.67 | **1** |
-| goals | 3.33 | 4.33 | **3.83** |
-| offsides | 1 | 1 | **1** |
-| passes_completed_pct | 87.84 | 89.15 | **88.50** |
-| possession_pct | 49.05 | 50.95 | **50** |
-| shots | 9.67 | 13.67 | **11.67** |
-| shots_on_target | 6.33 | 9 | **7.67** |
-
-### Shooting and xG
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| count | 9.67 | 13.67 | **11.67** |
-| goals_per_shot | 0.37 | 0.27 | **0.32** |
-| mean_distance_m | 9.74 | 10.42 | **10.08** |
-| outside_box_pct | 17.35 | 28.53 | **22.94** |
-| penalties | 0 | 0 | **0** |
-| per_10min | 9.67 | 13.67 | **11.67** |
-| sot_pct | 64.62 | 69.68 | **67.15** |
-| xg | 2.16 | 2.80 | **2.48** |
-| xg_per_10min | 2.16 | 2.80 | **2.48** |
-| xg_per_shot | 0.22 | 0.20 | **0.21** |
-
-### Pass mix and completion
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| attempts_per_10min | 215 | 206 | **210.5** |
-| clearances_per_10min | 3 | 3 | **3** |
-| completion.ground_pct | 91.96 | 90.89 | **91.43** |
-| completion.lofted_pct | 28.72 | 73.15 | **50.93** |
-| completion.switch_pct | 22.22 | 74.60 | **48.41** |
-| completion.through_pct | 83.32 | 87.28 | **85.30** |
-| completion_pct | 87.26 | 89.24 | **88.25** |
-| forward_share_pct | 50.77 | 46.76 | **48.76** |
-| ground_share_pct | 61.80 | 60.12 | **60.96** |
-| intercepted_pct | 9.70 | 6.86 | **8.28** |
-| lofted_share_pct | 3.21 | 3.17 | **3.19** |
-| mean_length_m | 12.49 | 12.37 | **12.43** |
-| restart_passes_per_10min | 18.33 | 10.33 | **14.33** |
-| switch_share_pct | 1.12 | 1.73 | **1.43** |
-| through_share_pct | 35.00 | 36.71 | **35.85** |
-
-### Defending: tackles and interceptions
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| interception_events_per_10min | 11.67 | 17.33 | **14.50** |
-| interceptions_per_10min | 14 | 20.67 | **17.33** |
-| tackle_attempts_per_10min | 39.33 | 37 | **38.17** |
-| tackle_success_pct | 65.33 | 64.37 | **64.85** |
-| tackles_won_per_10min | 25.67 | 23.67 | **24.67** |
-
-### Closing down and pressure
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| closing_down_mean_s | 0.30 | 0.31 | **0.31** |
-| closing_down_median_s | 0.05 | 0.09 | **0.07** |
-| closing_down_unpressed_pct | 47.61 | 47.45 | **47.53** |
-| pressure_share_pct | 34.04 | 30.86 | **32.45** |
-| receptions_per_10min | 238.7 | 242.3 | **240.5** |
-
-### Punishing errors
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| goal_pct_of_high_turnovers | 3.33 | 16.26 | **9.80** |
-| goals_within_10s_per_10min | 0.33 | 2 | **1.17** |
-| high_turnovers_won_per_10min | 9.67 | 11.33 | **10.50** |
-| shot_pct_of_high_turnovers | 13.70 | 47.31 | **30.51** |
-| shots_within_10s_per_10min | 1.33 | 5.33 | **3.33** |
-
-### Referee events
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| advantages_played | 0 | 1 | **0.50** |
-| blue_cards | 0 | 0 | **0** |
-| fouls | 1.33 | 0.67 | **1** |
-| fouls.challenge_per_10min | 1.33 | 0.67 | **1** |
-| fouls.double_touch_per_10min | 0 | 0 | **0** |
-| fouls.holding_pushing_per_10min | 0 | 0 | **0** |
+| fouls.holding_pushing_per_10min | 0.67 | 0 | **0.33** |
 | fouls.impeding_per_10min | 0 | 0 | **0** |
 | fouls.other_per_10min | 0 | 0 | **0** |
-| fouls_per_10min | 1.33 | 0.67 | **1** |
+| fouls_per_10min | 0.67 | 0.33 | **0.50** |
 | keeper_8s | 0 | 0 | **0** |
-| penalties_awarded | 0 | 0 | **0** |
-| penalties_conceded | 0 | 0 | **0** |
+| penalties_awarded | 0 | 0.33 | **0.17** |
+| penalties_conceded | 0.33 | 0 | **0.17** |
 | red_cards | 0 | 0 | **0** |
 | red_cards_per_10min | 0 | 0 | **0** |
 | yellow_cards | 0 | 0 | **0** |
@@ -1359,206 +600,206 @@ Match meta (mean over seeds): goals_total = 7.67, open_play_minutes = 10, open_p
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| carrier_episodes_per_10min | 26 | 29.33 | **27.67** |
-| controlled_player_episodes_per_10min | 90.33 | 89.33 | **89.83** |
-| episodes_per_10min | 134.7 | 134.7 | **134.7** |
-| initiated_per_10min | 64.67 | 70 | **67.33** |
-| off_ball_episodes_per_10min | 79.33 | 79.33 | **79.33** |
+| carrier_episodes_per_10min | 20.65 | 13.32 | **16.99** |
+| controlled_player_episodes_per_10min | 78.26 | 78.60 | **78.43** |
+| episodes_per_10min | 108.9 | 108.9 | **108.9** |
+| initiated_per_10min | 58.28 | 50.62 | **54.45** |
+| off_ball_episodes_per_10min | 74.92 | 74.92 | **74.92** |
 
 ### Goalkeeper
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| catch_share_pct | 35.71 | 17.50 | **26.61** |
-| catches | 2.67 | 1 | **1.83** |
-| claims_non_save | 0.33 | 0.33 | **0.33** |
-| dive.count | 9.33 | 6.33 | **7.83** |
-| dive.down_max_ticks | 33.67 | 40.33 | **37** |
-| dive.down_mean_ticks | 16.71 | 20.43 | **18.57** |
-| dive.duration_max_ticks | 50 | 57.33 | **53.67** |
-| dive.duration_mean_ticks | 24.00 | 28.68 | **26.34** |
+| catch_share_pct | 26.95 | 27.31 | **27.13** |
+| catches | 2.67 | 2.33 | **2.50** |
+| claims_non_save | 0.67 | 1.33 | **1** |
+| dive.count | 13.33 | 10 | **11.67** |
+| dive.down_max_ticks | 36.67 | 36.33 | **36.50** |
+| dive.down_mean_ticks | 15.88 | 15.01 | **15.45** |
+| dive.duration_max_ticks | 54 | 47.33 | **50.67** |
+| dive.duration_mean_ticks | 26.18 | 27.84 | **27.01** |
 | dive.frozen_ticks | 0 | 0 | **0** |
 | dive.frozen_ticks_per_10min | 0 | 0 | **0** |
-| dive.gt90_count | 0 | 0.33 | **0.17** |
-| dive.in_goal_scored_pct | 16.95 | 22.22 | **19.59** |
-| dive.live_ball_down.airborne_ticks_per_10min | 107.7 | 80.67 | **94.17** |
-| dive.live_ball_down.dead_ball_ticks_per_10min | 113.3 | 86.33 | **99.83** |
+| dive.gt90_count | 0 | 0 | **0** |
+| dive.in_goal_scored_pct | 10.25 | 9.09 | **9.67** |
+| dive.live_ball_down.airborne_ticks_per_10min | 174.9 | 124.6 | **149.7** |
+| dive.live_ball_down.dead_ball_ticks_per_10min | 212.9 | 151.2 | **182.1** |
 | dive.live_ball_down.gather_ticks_per_10min | 0 | 0 | **0** |
 | dive.live_ball_down.redive_ticks_per_10min | 0 | 0 | **0** |
-| dive.live_ball_down.scramble_ticks_per_10min | 20.33 | 16.33 | **18.33** |
-| dive.live_ball_down_ticks | 133.7 | 102.7 | **118.2** |
-| dive.live_ball_down_ticks_per_10min | 133.7 | 102.7 | **118.2** |
-| dive.per_10min | 9.33 | 6.33 | **7.83** |
+| dive.live_ball_down.scramble_ticks_per_10min | 29.31 | 22.31 | **25.81** |
+| dive.live_ball_down_ticks | 242.3 | 173.7 | **208** |
+| dive.live_ball_down_ticks_per_10min | 242.2 | 173.5 | **207.9** |
+| dive.per_10min | 13.33 | 9.99 | **11.66** |
 | dive.reset_by_kickoff_pct | 0 | 0 | **0** |
-| dive.to_normal_mean_ticks | 51.28 | 55.16 | **53.22** |
-| excursion_mean_s | 0.51 | 0.19 | **0.35** |
-| excursions_gt1s_per_10min | 0.33 | 0 | **0.17** |
-| gathers | 3 | 1.33 | **2.17** |
-| goals_conceded | 4.33 | 3.33 | **3.83** |
-| goals_conceded_gk_gt3m_off_line | 2 | 2.67 | **2.33** |
+| dive.to_normal_mean_ticks | 46.98 | 49.75 | **48.37** |
+| excursion_mean_s | 0.28 | 0.34 | **0.31** |
+| excursions_gt1s_per_10min | 0 | 0.33 | **0.17** |
+| gathers | 3.33 | 3.67 | **3.50** |
+| goals_conceded | 3.67 | 2.67 | **3.17** |
+| goals_conceded_gk_gt3m_off_line | 2.67 | 1.33 | **2** |
 | goals_conceded_no_shot_found | 0 | 0 | **0** |
 | hands.gt6s_count | 0 | 0 | **0** |
 | hands.gt8s_count | 0 | 0 | **0** |
-| hands.hold_max_s | 1.83 | 1.64 | **1.74** |
-| hands.hold_mean_s | 1.36 | 2.32 | **1.84** |
-| hands.holds | 2.67 | 1 | **1.83** |
-| line_dist_at_conceded_shot_mean_m | 2.70 | 4.60 | **3.65** |
-| line_dist_max_m | 5.58 | 5.50 | **5.54** |
-| line_dist_mean_m | 3.11 | 3.09 | **3.10** |
-| parries | 4.67 | 3 | **3.83** |
-| parry_central_rest_pct | 0 | 0 | **0** |
-| pct_outside_6yd | 0.15 | 0.03 | **0.09** |
+| hands.hold_max_s | 1.76 | 1.58 | **1.67** |
+| hands.hold_mean_s | 1.40 | 1.24 | **1.32** |
+| hands.holds | 3.33 | 2.67 | **3** |
+| line_dist_at_conceded_shot_mean_m | 3.14 | 3.19 | **3.17** |
+| line_dist_max_m | 5.66 | 5.95 | **5.81** |
+| line_dist_mean_m | 3.05 | 3.08 | **3.06** |
+| parries | 4.67 | 5 | **4.83** |
+| parry_central_rest_pct | 4.76 | 15.28 | **10.02** |
+| pct_outside_6yd | 0.05 | 0.06 | **0.05** |
 | pct_outside_box | 0 | 0 | **0** |
-| rebound_goals_conceded | 0.33 | 0.33 | **0.33** |
-| rush_count | 1.33 | 0.67 | **1** |
-| rush_per_10min | 1.33 | 0.67 | **1** |
-| saves | 7.33 | 5 | **6.17** |
-| tips_over | 0 | 1 | **0.50** |
+| rebound_goals_conceded | 0 | 0 | **0** |
+| rush_count | 0.33 | 0.33 | **0.33** |
+| rush_per_10min | 0.33 | 0.33 | **0.33** |
+| saves | 10 | 8.67 | **9.33** |
+| tips_over | 2.67 | 1.33 | **2** |
 
 ### Defence and shape
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| attacking.anchor_dist_m.defender | 9.42 | 8.92 | **9.17** |
-| attacking.anchor_dist_m.forward | 12.79 | 12.04 | **12.42** |
-| attacking.anchor_dist_m.goalkeeper | 1.16 | 1.11 | **1.13** |
-| attacking.anchor_dist_m.midfielder | 15.23 | 15.87 | **15.55** |
-| attacking.anchor_dist_shape_m.defender | 6.06 | 5.61 | **5.84** |
-| attacking.anchor_dist_shape_m.forward | 10.07 | 9.33 | **9.70** |
-| attacking.anchor_dist_shape_m.midfielder | 9.92 | 10.64 | **10.28** |
-| attacking.bbox_area_m2 | 315.0 | 322.1 | **318.5** |
-| attacking.bbox_depth_m | 18.29 | 19.50 | **18.89** |
-| attacking.bbox_width_m | 16.66 | 16.23 | **16.45** |
-| attacking.length_m | 18.29 | 19.50 | **18.89** |
-| attacking.nearest_mate_mean_m | 10.27 | 10.52 | **10.40** |
-| attacking.nearest_mate_p10_m | 3.93 | 4.08 | **4.00** |
-| attacking.pct_of_open_play | 50.08 | 49.92 | **50** |
-| attacking.stretch_m | 9.11 | 9.38 | **9.24** |
-| attacking.width_m | 16.66 | 16.23 | **16.45** |
-| defending.anchor_dist_m.defender | 8.27 | 8.28 | **8.28** |
-| defending.anchor_dist_m.forward | 14.84 | 14.39 | **14.61** |
-| defending.anchor_dist_m.goalkeeper | 1.38 | 1.37 | **1.37** |
-| defending.anchor_dist_m.midfielder | 14.50 | 13.50 | **14.00** |
-| defending.anchor_dist_shape_m.defender | 8.26 | 8.27 | **8.26** |
-| defending.anchor_dist_shape_m.forward | 9.60 | 9.24 | **9.42** |
-| defending.anchor_dist_shape_m.midfielder | 9.30 | 8.62 | **8.96** |
-| defending.bbox_area_m2 | 249.0 | 259.2 | **254.1** |
-| defending.bbox_depth_m | 15.40 | 15.72 | **15.56** |
-| defending.bbox_width_m | 15.61 | 15.95 | **15.78** |
-| defending.length_m | 15.40 | 15.72 | **15.56** |
-| defending.line_x_std_m | 4.36 | 4.49 | **4.43** |
-| defending.line_x_variance_m2 | 30.12 | 31.01 | **30.56** |
-| defending.nearest_mate_mean_m | 9.32 | 9.57 | **9.44** |
-| defending.nearest_mate_p10_m | 3.60 | 4.00 | **3.80** |
-| defending.pct_of_open_play | 49.92 | 50.08 | **50** |
-| defending.pct_outfield_behind_ball | 62.66 | 67.06 | **64.86** |
-| defending.stretch_m | 8.06 | 8.20 | **8.13** |
-| defending.swarm2_pct | 3.45 | 3.09 | **3.27** |
-| defending.swarm3_pct | 0.05 | 0.02 | **0.04** |
-| defending.width_m | 15.61 | 15.95 | **15.78** |
+| attacking.anchor_dist_m.defender | 9.00 | 9.77 | **9.39** |
+| attacking.anchor_dist_m.forward | 12.91 | 13.24 | **13.07** |
+| attacking.anchor_dist_m.goalkeeper | 1.13 | 1.13 | **1.13** |
+| attacking.anchor_dist_m.midfielder | 15.93 | 16.67 | **16.30** |
+| attacking.anchor_dist_shape_m.defender | 5.22 | 5.30 | **5.26** |
+| attacking.anchor_dist_shape_m.forward | 9.60 | 10.06 | **9.83** |
+| attacking.anchor_dist_shape_m.midfielder | 9.95 | 10.38 | **10.16** |
+| attacking.bbox_area_m2 | 354.9 | 341.9 | **348.4** |
+| attacking.bbox_depth_m | 20.00 | 20.13 | **20.06** |
+| attacking.bbox_width_m | 17.48 | 16.85 | **17.16** |
+| attacking.length_m | 20.00 | 20.13 | **20.06** |
+| attacking.nearest_mate_mean_m | 11.08 | 10.78 | **10.93** |
+| attacking.nearest_mate_p10_m | 4.54 | 4.08 | **4.31** |
+| attacking.pct_of_open_play | 49.08 | 50.92 | **50** |
+| attacking.stretch_m | 9.81 | 9.72 | **9.76** |
+| attacking.width_m | 17.48 | 16.85 | **17.16** |
+| defending.anchor_dist_m.defender | 8.40 | 8.32 | **8.36** |
+| defending.anchor_dist_m.forward | 16.48 | 15.40 | **15.94** |
+| defending.anchor_dist_m.goalkeeper | 1.38 | 1.32 | **1.35** |
+| defending.anchor_dist_m.midfielder | 15.16 | 13.45 | **14.31** |
+| defending.anchor_dist_shape_m.defender | 7.79 | 7.59 | **7.69** |
+| defending.anchor_dist_shape_m.forward | 9.66 | 9.13 | **9.40** |
+| defending.anchor_dist_shape_m.midfielder | 9.04 | 7.48 | **8.26** |
+| defending.bbox_area_m2 | 258.3 | 273.0 | **265.7** |
+| defending.bbox_depth_m | 15.59 | 16.04 | **15.81** |
+| defending.bbox_width_m | 16.13 | 16.51 | **16.32** |
+| defending.length_m | 15.59 | 16.04 | **15.81** |
+| defending.line_x_std_m | 4.66 | 4.71 | **4.68** |
+| defending.line_x_variance_m2 | 32.22 | 32.38 | **32.30** |
+| defending.nearest_mate_mean_m | 9.53 | 9.93 | **9.73** |
+| defending.nearest_mate_p10_m | 4.63 | 4.89 | **4.76** |
+| defending.pct_of_open_play | 50.92 | 49.08 | **50** |
+| defending.pct_outfield_behind_ball | 60.91 | 65.03 | **62.97** |
+| defending.stretch_m | 8.22 | 8.42 | **8.32** |
+| defending.swarm2_pct | 0.12 | 0.16 | **0.14** |
+| defending.swarm3_pct | 0 | 0 | **0** |
+| defending.width_m | 16.13 | 16.51 | **16.32** |
 
 ### Defensive transition
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| count_per_10min | 38 | 37 | **37.50** |
-| counterpress_pct | 45.61 | 51.82 | **48.71** |
-| forward_recovery_speed_mps_0_5s | 6.27 | 6.31 | **6.29** |
-| forward_sprint_share_0_5s | 55.06 | 54.92 | **54.99** |
-| forward_sprint_share_0_5s_7mps | 43.45 | 42.98 | **43.21** |
-| forwards_staying_high_mean | 0.90 | 0.83 | **0.86** |
-| in_shape_at_turnover_pct | 42.67 | 37.35 | **40.01** |
-| mid_recovery_speed_mps_0_5s | 6.45 | 6.42 | **6.44** |
-| mid_sprint_share_0_5s | 58.07 | 57.41 | **57.74** |
-| mid_sprint_share_0_5s_7mps | 49.17 | 47.92 | **48.54** |
-| outfield_stamina_end_permille | 954.7 | 983.2 | **969.0** |
-| pct_outfield_behind_ball_at_3s | 58.65 | 69.84 | **64.24** |
-| pct_outfield_behind_ball_at_6s | 62.95 | 64.18 | **63.57** |
+| count_per_10min | 41.30 | 37.64 | **39.47** |
+| counterpress_pct | 50.77 | 48.53 | **49.65** |
+| forward_recovery_speed_mps_0_5s | 6.01 | 6.22 | **6.12** |
+| forward_sprint_share_0_5s | 53.18 | 55.20 | **54.19** |
+| forward_sprint_share_0_5s_7mps | 39.68 | 42.65 | **41.17** |
+| forwards_staying_high_mean | 0.83 | 0.82 | **0.82** |
+| in_shape_at_turnover_pct | 41.29 | 40.14 | **40.72** |
+| mid_recovery_speed_mps_0_5s | 5.95 | 6.09 | **6.02** |
+| mid_sprint_share_0_5s | 51.89 | 52.81 | **52.35** |
+| mid_sprint_share_0_5s_7mps | 40.06 | 42.05 | **41.05** |
+| outfield_stamina_end_permille | 957 | 981.2 | **969.1** |
+| pct_outfield_behind_ball_at_3s | 57.06 | 65.02 | **61.04** |
+| pct_outfield_behind_ball_at_6s | 61.13 | 63.89 | **62.51** |
 | time_to_shape_capped_pct | 0 | 0 | **0** |
-| time_to_shape_excluded_pct | 14.91 | 12.64 | **13.77** |
-| time_to_shape_s | 1.00 | 0.79 | **0.90** |
-| time_to_shape_static_capped_pct | 0 | 0 | **0** |
-| time_to_shape_static_excluded_pct | 31.58 | 31.96 | **31.77** |
-| time_to_shape_static_s | 1.13 | 1.15 | **1.14** |
+| time_to_shape_excluded_pct | 21.13 | 18.50 | **19.82** |
+| time_to_shape_s | 1.07 | 0.89 | **0.98** |
+| time_to_shape_static_capped_pct | 1.67 | 0 | **0.83** |
+| time_to_shape_static_excluded_pct | 39.10 | 31.65 | **35.38** |
+| time_to_shape_static_s | 1.11 | 0.87 | **0.99** |
 
 ### Attacking support
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| carrier_pct_of_open_play | 21.26 | 22.33 | **21.79** |
-| cluster_pct | 4.44 | 4.42 | **4.43** |
-| depth_m | 18.58 | 19.62 | **19.10** |
-| forward_options_mean | 0.26 | 0.20 | **0.23** |
-| nearest_option_dist_m | 12.42 | 12.82 | **12.62** |
-| open_options_mean | 1.29 | 1.20 | **1.24** |
+| carrier_pct_of_open_play | 21.80 | 23.16 | **22.48** |
+| cluster_pct | 2.26 | 3.55 | **2.91** |
+| depth_m | 19.90 | 20.13 | **20.01** |
+| forward_options_mean | 0.23 | 0.20 | **0.21** |
+| nearest_option_dist_m | 13.18 | 12.65 | **12.91** |
+| open_options_mean | 1.28 | 1.15 | **1.21** |
 | open_options_p10 | 0 | 0 | **0** |
-| pass_target_open_pct | 65.61 | 63.68 | **64.64** |
-| passes_completed_tracked | 184.3 | 182.3 | **183.3** |
-| release_pass_completed_pct | 59.54 | 78.36 | **68.95** |
-| releases_per_10min | 37.33 | 29 | **33.17** |
-| run_abandon_per_10min | 0 | 0.33 | **0.17** |
-| runs_in_behind_per_10min | 7 | 6.33 | **6.67** |
-| ticks_with_le1_option_pct | 56.08 | 60.32 | **58.20** |
-| width_m | 16.74 | 16.31 | **16.52** |
+| pass_target_open_pct | 61.57 | 57.23 | **59.40** |
+| passes_completed_tracked | 152.7 | 160.3 | **156.5** |
+| release_pass_completed_pct | 58.14 | 76.88 | **67.51** |
+| releases_per_10min | 29.97 | 24.64 | **27.31** |
+| run_abandon_per_10min | 0 | 0 | **0** |
+| runs_in_behind_per_10min | 5.00 | 5.66 | **5.33** |
+| ticks_with_le1_option_pct | 55.17 | 60.40 | **57.79** |
+| width_m | 17.37 | 16.67 | **17.02** |
 
 ### Movement smoothness
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| accel_from_pos_mean_mps2 | 14.04 | 14.05 | **14.05** |
-| accel_gt10_pct | 54.47 | 53.98 | **54.23** |
-| accel_mean_mps2 | 13.92 | 13.92 | **13.92** |
-| class_time_pct.0 | 12.60 | 12.52 | **12.56** |
-| class_time_pct.1 | 9.23 | 8.81 | **9.02** |
-| class_time_pct.2 | 59.80 | 60.12 | **59.96** |
-| class_time_pct.3 | 18.37 | 18.55 | **18.46** |
-| dspeed_max_mps_per_tick | 6.24 | 6.83 | **6.53** |
-| heading_change_p95_deg_per_tick_gt3mps | 4.70 | 4.75 | **4.72** |
-| heading_change_pct.0_10 | 97.84 | 97.87 | **97.85** |
-| heading_change_pct.10_45 | 2.15 | 2.12 | **2.13** |
+| accel_from_pos_mean_mps2 | 12.37 | 12.44 | **12.40** |
+| accel_gt10_pct | 46.27 | 46.31 | **46.29** |
+| accel_mean_mps2 | 12.27 | 12.37 | **12.32** |
+| class_time_pct.0 | 12.67 | 12.72 | **12.70** |
+| class_time_pct.1 | 7.34 | 6.95 | **7.15** |
+| class_time_pct.2 | 61.98 | 62.74 | **62.36** |
+| class_time_pct.3 | 18.01 | 17.58 | **17.80** |
+| dspeed_max_mps_per_tick | 6.57 | 6.87 | **6.72** |
+| heading_change_p95_deg_per_tick_gt3mps | 4.49 | 4.52 | **4.51** |
+| heading_change_pct.0_10 | 98.03 | 98.01 | **98.02** |
+| heading_change_pct.10_45 | 1.96 | 1.99 | **1.97** |
 | heading_change_pct.45_90 | 0.01 | 0.01 | **0.01** |
 | heading_change_pct.gt90 | 0.00 | 0.00 | **0.00** |
-| heading_sign_flips_per_player_min | 16.44 | 16.62 | **16.53** |
-| lateral_accel_mean_mps2 | 9.46 | 9.60 | **9.53** |
-| reversals_per_player_min | 0.01 | 0.03 | **0.02** |
-| side_flips_by_class.0_per_player_min | 113.8 | 121.4 | **117.6** |
-| side_flips_by_class.0_share_pct | 38.58 | 40.74 | **39.66** |
-| side_flips_by_class.1_per_player_min | 37.96 | 34.38 | **36.17** |
-| side_flips_by_class.1_share_pct | 9.50 | 8.08 | **8.79** |
-| side_flips_by_class.2_per_player_min | 25.30 | 26.27 | **25.79** |
-| side_flips_by_class.2_share_pct | 40.60 | 42.25 | **41.43** |
-| side_flips_by_class.3_per_player_min | 22.94 | 17.94 | **20.44** |
-| side_flips_by_class.3_share_pct | 11.32 | 8.93 | **10.12** |
-| side_flips_cause.desired_per_player_min | 16.29 | 17.31 | **16.80** |
-| side_flips_cause.filter_per_player_min | 17.01 | 16.39 | **16.70** |
-| side_flips_cause.limiter_per_player_min | 1.33 | 1.53 | **1.43** |
-| side_flips_cause.sampler_per_player_min | 2.57 | 2.12 | **2.34** |
-| side_flips_per_player_min | 37.20 | 37.34 | **37.27** |
-| side_flips_schmitt_per_player_min | 49.48 | 47.93 | **48.71** |
-| side_flips_speed_ge3_per_player_min | 46.41 | 46.76 | **46.59** |
-| side_flips_speed_lt3_per_player_min | 15.29 | 15.69 | **15.49** |
-| speed_oscillation_pct | 5.01 | 5.12 | **5.07** |
-| turn_rate_mean_deg_per_s | 118.1 | 118.2 | **118.2** |
+| heading_sign_flips_per_player_min | 13.60 | 14.24 | **13.92** |
+| lateral_accel_mean_mps2 | 8.13 | 8.28 | **8.20** |
+| reversals_per_player_min | 0.02 | 0.01 | **0.02** |
+| side_flips_by_class.0_per_player_min | 107.2 | 108.0 | **107.6** |
+| side_flips_by_class.0_share_pct | 42.93 | 43.46 | **43.20** |
+| side_flips_by_class.1_per_player_min | 27.90 | 28.29 | **28.09** |
+| side_flips_by_class.1_share_pct | 6.49 | 6.18 | **6.34** |
+| side_flips_by_class.2_per_player_min | 21.11 | 21.45 | **21.28** |
+| side_flips_by_class.2_share_pct | 41.35 | 42.40 | **41.87** |
+| side_flips_by_class.3_per_player_min | 16.23 | 14.37 | **15.30** |
+| side_flips_by_class.3_share_pct | 9.23 | 7.96 | **8.59** |
+| side_flips_cause.desired_per_player_min | 15.07 | 15.22 | **15.15** |
+| side_flips_cause.filter_per_player_min | 13.32 | 13.57 | **13.44** |
+| side_flips_cause.limiter_per_player_min | 1.41 | 1.14 | **1.27** |
+| side_flips_cause.sampler_per_player_min | 1.84 | 1.77 | **1.80** |
+| side_flips_per_player_min | 31.64 | 31.69 | **31.66** |
+| side_flips_schmitt_per_player_min | 42.60 | 42.36 | **42.48** |
+| side_flips_speed_ge3_per_player_min | 41.44 | 41.35 | **41.39** |
+| side_flips_speed_lt3_per_player_min | 12.18 | 12.61 | **12.39** |
+| speed_oscillation_pct | 5.00 | 5.12 | **5.06** |
+| turn_rate_mean_deg_per_s | 106.8 | 107.1 | **107.0** |
 
 ### Collisions and push-out
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| any.depth_max_m | 0.07 | 0.07 | **0.07** |
-| any.depth_mean_m | 0.02 | 0.02 | **0.02** |
+| any.depth_max_m | 0.00 | 0.00 | **0.00** |
+| any.depth_mean_m | 0.00 | 0.00 | **0.00** |
 | any.events_per_min | 0.07 | 0.07 | **0.07** |
 | any.stuck_mean_ticks | 0 | 0 | **0** |
 | any.stuck_pairs | 0 | 0 | **0** |
 | any.ticks_gt1cm_per_min | 0.03 | 0.03 | **0.03** |
 | any.ticks_per_min | 0.17 | 0.17 | **0.17** |
-| correction_vel_corrected_p50_mps | 0.38 | 0.41 | **0.40** |
-| correction_vel_corrected_p99_mps | 12.14 | 12.44 | **12.29** |
-| correction_vel_corrected_pct | 0.12 | 0.12 | **0.12** |
-| correction_vel_max_mps | 13.16 | 13.56 | **13.36** |
+| correction_vel_corrected_p50_mps | 0.39 | 0.41 | **0.40** |
+| correction_vel_corrected_p99_mps | 12.63 | 12.15 | **12.39** |
+| correction_vel_corrected_pct | 0.10 | 0.10 | **0.10** |
+| correction_vel_max_mps | 13.91 | 14.24 | **14.07** |
 | correction_vel_p50_mps | 0.00 | 0.00 | **0.00** |
 | correction_vel_p95_mps | 0.00 | 0.00 | **0.00** |
 | correction_vel_p99_mps | 0.00 | 0.00 | **0.00** |
-| correction_vel_pct_gt_0_3 | 0.07 | 0.07 | **0.07** |
+| correction_vel_pct_gt_0_3 | 0.06 | 0.06 | **0.06** |
 | opponent.depth_max_m | 0.00 | 0.00 | **0.00** |
 | opponent.depth_mean_m | 0.00 | 0.00 | **0.00** |
 | opponent.events_per_min | 0.03 | 0.03 | **0.03** |
@@ -1566,8 +807,8 @@ Match meta (mean over seeds): goals_total = 7.67, open_play_minutes = 10, open_p
 | opponent.stuck_pairs | 0 | 0 | **0** |
 | opponent.ticks_gt1cm_per_min | 0 | 0 | **0** |
 | opponent.ticks_per_min | 0.13 | 0.13 | **0.13** |
-| teammate.depth_max_m | 0.07 | 0 | **0.04** |
-| teammate.depth_mean_m | 0.07 | 0 | **0.04** |
+| teammate.depth_max_m | 0.00 | 0 | **0.00** |
+| teammate.depth_mean_m | 0.00 | 0 | **0.00** |
 | teammate.events_per_min | 0.03 | 0 | **0.02** |
 | teammate.stuck_mean_ticks | 0 | 0 | **0** |
 | teammate.stuck_pairs | 0 | 0 | **0** |
@@ -1582,10 +823,775 @@ Match meta (mean over seeds): goals_total = 7.67, open_play_minutes = 10, open_p
 | depth.carrier_ticks_gt10cm_per_10min | 0 | 0 | **0** |
 | depth.carrier_ticks_gt5cm_per_10min | 0 | 0 | **0** |
 | depth.jostle_pair_ticks_per_10min | 0 | 0 | **0** |
+| depth.max_cm | 0.33 | 0.33 | **0.33** |
+| depth.mean_cm | 0.93 | 0.93 | **0.93** |
+| depth.onset_closing_speed_mean_mps | 8.17 | 8.17 | **8.17** |
+| depth.onset_closing_speed_shallow_mean_mps | 8.17 | 8.17 | **8.17** |
+| depth.restart_onset_episodes_per_10min | 0 | 0 | **0** |
+| depth.running_ticks_gt10cm_per_10min | 0 | 0 | **0** |
+| depth.running_ticks_gt5cm_per_10min | 0 | 0 | **0** |
+| depth.ticks_gt10cm_per_10min | 0 | 0 | **0** |
+| depth.ticks_gt5cm_per_10min | 0 | 0 | **0** |
+
+### Coordination
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| cruise_over72_pct | 31.53 | 30.75 | **31.14** |
+| dual_chaser_pct_of_loose | 19.00 | 18.16 | **18.58** |
+| dual_chaser_ticks_per_min | 366.5 | 351.0 | **358.8** |
+| engagers3_pct_of_carrier_ticks | 0 | 0.09 | **0.04** |
+| engagers3_ticks_per_min | 0 | 0.63 | **0.32** |
+| mark_steal_per_defender_min | 0.17 | 0.08 | **0.13** |
+| max_simultaneous_chasers | 3.67 | 3.67 | **3.67** |
+
+### Aerial
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| headers | 6.67 | 4.67 | **5.67** |
+| headers_clear | 0.33 | 0.67 | **0.50** |
+| headers_pass | 3.33 | 1.33 | **2.33** |
+| headers_shot | 3 | 2.67 | **2.83** |
+| jumps_gk | 11.67 | 7.67 | **9.67** |
+| jumps_outfield | 16.33 | 15.67 | **16** |
+| max_airborne_outfield | 1 | 1 | **1** |
+
+### Team shape vs envelope (teams mean)
+
+| metric | in possession | out of possession | 11v11 envelope (m) |
+|---|---:|---:|---|
+| length_m | 20.06 | 15.81 | 31-46 |
+| width_m | 17.16 | 16.32 | 35-48 |
+| stretch_m | 9.76 | 8.32 | 7-16 |
+| nearest_mate_mean_m | 10.93 | 9.73 | none published (in-possession mean near 9-10 m, estimate) |
+| nearest_mate_p10_m | 4.31 | 4.76 | none published (in-possession mean near 9-10 m, estimate) |
+
+Note: 5v5 has no published team-shape envelope; the 11v11 ranges are printed for reference only and do not apply to a 4-outfielder team on a small pitch.
+
+## 5v5 autopilot-world_class vs world_class (10 min x 3 seeds from 1)
+
+Command: `psfc-replay analyze --format 5v5 --seeds 3 --seed-base 1 --minutes 10 --home-difficulty world_class --away-difficulty world_class --home-controller autopilot`
+
+Gameplay version: `0.1.0-5v5`
+
+| seed | final state_hash | score (H-A) |
+|---|---|---|
+| 1 | `60d0a0b483d2d498` | |
+| 2 | `8bf585e7dbe2bc4f` | |
+| 3 | `1b6c7f7b437e336a` | |
+
+Match meta (mean over seeds): goals_total = 5.67, open_play_minutes = 10, open_play_pct_of_ticks = 93.15, shots_total = 21, ticks_simulated = 38658
+
+### Match
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| fouls | 0.33 | 1 | **0.67** |
+| goals | 2.67 | 3 | **2.83** |
+| offsides | 1.67 | 0.33 | **1** |
+| passes_completed_pct | 88.92 | 84.67 | **86.80** |
+| possession_pct | 48.91 | 51.09 | **50** |
+| shots | 7.67 | 13.33 | **10.50** |
+| shots_on_target | 4.33 | 8 | **6.17** |
+
+### Shooting and xG
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| count | 7.67 | 13.33 | **10.50** |
+| goals_per_shot | 0.36 | 0.22 | **0.29** |
+| mean_distance_m | 10.90 | 9.73 | **10.32** |
+| outside_box_pct | 47.94 | 17.00 | **32.47** |
+| penalties | 0 | 0 | **0** |
+| per_10min | 7.67 | 13.33 | **10.50** |
+| sot_pct | 58.73 | 58.80 | **58.77** |
+| xg | 1.55 | 3.00 | **2.28** |
+| xg_per_10min | 1.55 | 3.00 | **2.28** |
+| xg_per_shot | 0.21 | 0.22 | **0.22** |
+
+### Pass mix and completion
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| attempts_per_10min | 197.3 | 207 | **202.2** |
+| clearances_per_10min | 4 | 3.33 | **3.67** |
+| completion.ground_pct | 91.69 | 91.90 | **91.79** |
+| completion.lofted_pct | 31.48 | 83.33 | **57.41** |
+| completion.switch_pct | 59.93 | 52.22 | **56.07** |
+| completion.through_pct | 89.35 | 78.81 | **84.08** |
+| completion_pct | 89.03 | 86.13 | **87.58** |
+| forward_share_pct | 49.32 | 46.30 | **47.81** |
+| ground_share_pct | 57.60 | 56.86 | **57.23** |
+| intercepted_pct | 7.09 | 10.02 | **8.55** |
+| lofted_share_pct | 3.03 | 3.45 | **3.24** |
+| mean_length_m | 12.67 | 12.55 | **12.61** |
+| restart_passes_per_10min | 14 | 12.67 | **13.33** |
+| switch_share_pct | 4.21 | 1.62 | **2.91** |
+| through_share_pct | 39.37 | 39.69 | **39.53** |
+
+### Defending: tackles and interceptions
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| interception_events_per_10min | 21.67 | 9.33 | **15.50** |
+| interceptions_per_10min | 20.67 | 14 | **17.33** |
+| tackle_attempts_per_10min | 28.33 | 39 | **33.67** |
+| tackle_success_pct | 64.70 | 70.09 | **67.39** |
+| tackles_won_per_10min | 18.33 | 27.33 | **22.83** |
+
+### Closing down and pressure
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| closing_down_mean_s | 0.36 | 0.35 | **0.36** |
+| closing_down_median_s | 0.09 | 0.11 | **0.10** |
+| closing_down_unpressed_pct | 45.47 | 48.93 | **47.20** |
+| pressure_share_pct | 31.52 | 27.92 | **29.72** |
+| receptions_per_10min | 227.7 | 228.3 | **228** |
+
+### Punishing errors
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| goal_pct_of_high_turnovers | 16.36 | 12.48 | **14.42** |
+| goals_within_10s_per_10min | 1 | 1.67 | **1.33** |
+| high_turnovers_won_per_10min | 6.33 | 13 | **9.67** |
+| shot_pct_of_high_turnovers | 22.42 | 40.57 | **31.50** |
+| shots_within_10s_per_10min | 1.67 | 5.67 | **3.67** |
+
+### Referee events
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| advantages_played | 0.67 | 0 | **0.33** |
+| blue_cards | 0 | 0 | **0** |
+| fouls | 0.33 | 1 | **0.67** |
+| fouls.challenge_per_10min | 0 | 0.67 | **0.33** |
+| fouls.double_touch_per_10min | 0 | 0 | **0** |
+| fouls.holding_pushing_per_10min | 0.33 | 0 | **0.17** |
+| fouls.impeding_per_10min | 0 | 0.33 | **0.17** |
+| fouls.other_per_10min | 0 | 0 | **0** |
+| fouls_per_10min | 0.33 | 1 | **0.67** |
+| keeper_8s | 0 | 0 | **0** |
+| penalties_awarded | 0 | 0 | **0** |
+| penalties_conceded | 0 | 0 | **0** |
+| red_cards | 0 | 0 | **0** |
+| red_cards_per_10min | 0 | 0 | **0** |
+| yellow_cards | 0 | 0 | **0** |
+| yellow_cards_per_10min | 0 | 0 | **0** |
+
+### Contact episodes
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| carrier_episodes_per_10min | 23.33 | 25 | **24.17** |
+| controlled_player_episodes_per_10min | 80 | 86 | **83** |
+| episodes_per_10min | 123.3 | 123.3 | **123.3** |
+| initiated_per_10min | 59.67 | 63.67 | **61.67** |
+| off_ball_episodes_per_10min | 75 | 75 | **75** |
+
+### Goalkeeper
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| catch_share_pct | 50.19 | 37.78 | **43.98** |
+| catches | 3 | 1.67 | **2.33** |
+| claims_non_save | 0.67 | 0.67 | **0.67** |
+| dive.count | 8.67 | 4.67 | **6.67** |
+| dive.down_max_ticks | 46 | 27 | **36.50** |
+| dive.down_mean_ticks | 24.16 | 17.22 | **20.69** |
+| dive.duration_max_ticks | 70.67 | 31 | **50.83** |
+| dive.duration_mean_ticks | 35.60 | 25.83 | **30.72** |
+| dive.frozen_ticks | 0 | 0 | **0** |
+| dive.frozen_ticks_per_10min | 0 | 0 | **0** |
+| dive.gt90_count | 0.33 | 0 | **0.17** |
+| dive.in_goal_scored_pct | 15.99 | 30 | **23.00** |
+| dive.live_ball_down.airborne_ticks_per_10min | 90.67 | 41.67 | **66.17** |
+| dive.live_ball_down.dead_ball_ticks_per_10min | 94 | 48 | **71** |
+| dive.live_ball_down.gather_ticks_per_10min | 0 | 0 | **0** |
+| dive.live_ball_down.redive_ticks_per_10min | 0 | 0 | **0** |
+| dive.live_ball_down.scramble_ticks_per_10min | 26.33 | 11.33 | **18.83** |
+| dive.live_ball_down_ticks | 120.3 | 59.33 | **89.83** |
+| dive.live_ball_down_ticks_per_10min | 120.3 | 59.33 | **89.83** |
+| dive.per_10min | 8.67 | 4.67 | **6.67** |
+| dive.reset_by_kickoff_pct | 0 | 0 | **0** |
+| dive.to_normal_mean_ticks | 73.69 | 55.77 | **64.73** |
+| excursion_mean_s | 0.22 | 0.15 | **0.18** |
+| excursions_gt1s_per_10min | 0.33 | 0 | **0.17** |
+| gathers | 3.67 | 2.33 | **3** |
+| goals_conceded | 3 | 2.67 | **2.83** |
+| goals_conceded_gk_gt3m_off_line | 2.67 | 1.33 | **2** |
+| goals_conceded_no_shot_found | 0 | 0 | **0** |
+| hands.gt6s_count | 0 | 0 | **0** |
+| hands.gt8s_count | 0 | 0 | **0** |
+| hands.hold_max_s | 1.71 | 1.05 | **1.38** |
+| hands.hold_mean_s | 1.55 | 1.19 | **1.37** |
+| hands.holds | 3 | 2 | **2.50** |
+| line_dist_at_conceded_shot_mean_m | 3.66 | 3.34 | **3.50** |
+| line_dist_max_m | 5.47 | 5.77 | **5.62** |
+| line_dist_mean_m | 3.08 | 3.13 | **3.10** |
+| parries | 3 | 1 | **2** |
+| parry_central_rest_pct | 0 | 0 | **0** |
+| pct_outside_6yd | 0.07 | 0.06 | **0.07** |
+| pct_outside_box | 0 | 0 | **0** |
+| rebound_goals_conceded | 0.33 | 0 | **0.17** |
+| rush_count | 0.67 | 1.33 | **1** |
+| rush_per_10min | 0.67 | 1.33 | **1** |
+| saves | 6 | 3 | **4.50** |
+| tips_over | 0 | 0.33 | **0.17** |
+
+### Defence and shape
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| attacking.anchor_dist_m.defender | 9.09 | 9.03 | **9.06** |
+| attacking.anchor_dist_m.forward | 12.83 | 12.72 | **12.77** |
+| attacking.anchor_dist_m.goalkeeper | 1.14 | 1.11 | **1.12** |
+| attacking.anchor_dist_m.midfielder | 15.50 | 15.73 | **15.62** |
+| attacking.anchor_dist_shape_m.defender | 5.73 | 5.68 | **5.71** |
+| attacking.anchor_dist_shape_m.forward | 10.05 | 10.01 | **10.03** |
+| attacking.anchor_dist_shape_m.midfielder | 10.64 | 10.42 | **10.53** |
+| attacking.bbox_area_m2 | 323.8 | 337.1 | **330.4** |
+| attacking.bbox_depth_m | 18.71 | 19.56 | **19.14** |
+| attacking.bbox_width_m | 16.79 | 16.65 | **16.72** |
+| attacking.length_m | 18.71 | 19.56 | **19.14** |
+| attacking.nearest_mate_mean_m | 10.51 | 10.61 | **10.56** |
+| attacking.nearest_mate_p10_m | 4.28 | 4.02 | **4.15** |
+| attacking.pct_of_open_play | 49.46 | 50.54 | **50** |
+| attacking.stretch_m | 9.27 | 9.48 | **9.38** |
+| attacking.width_m | 16.79 | 16.65 | **16.72** |
+| defending.anchor_dist_m.defender | 8.46 | 7.99 | **8.23** |
+| defending.anchor_dist_m.forward | 14.95 | 14.67 | **14.81** |
+| defending.anchor_dist_m.goalkeeper | 1.42 | 1.34 | **1.38** |
+| defending.anchor_dist_m.midfielder | 14.08 | 14.44 | **14.26** |
+| defending.anchor_dist_shape_m.defender | 8.40 | 7.92 | **8.16** |
+| defending.anchor_dist_shape_m.forward | 9.64 | 9.64 | **9.64** |
+| defending.anchor_dist_shape_m.midfielder | 9.06 | 9.63 | **9.34** |
+| defending.bbox_area_m2 | 249.1 | 262.5 | **255.8** |
+| defending.bbox_depth_m | 15.07 | 15.88 | **15.47** |
+| defending.bbox_width_m | 15.92 | 15.93 | **15.93** |
+| defending.length_m | 15.07 | 15.88 | **15.47** |
+| defending.line_x_std_m | 4.20 | 4.55 | **4.38** |
+| defending.line_x_variance_m2 | 26.73 | 31.23 | **28.98** |
+| defending.nearest_mate_mean_m | 9.30 | 9.50 | **9.40** |
+| defending.nearest_mate_p10_m | 3.87 | 3.90 | **3.89** |
+| defending.pct_of_open_play | 50.54 | 49.46 | **50** |
+| defending.pct_outfield_behind_ball | 64.01 | 64.56 | **64.28** |
+| defending.stretch_m | 8.01 | 8.26 | **8.14** |
+| defending.swarm2_pct | 1.91 | 2.20 | **2.05** |
+| defending.swarm3_pct | 0.00 | 0 | **0.00** |
+| defending.width_m | 15.92 | 15.93 | **15.93** |
+
+### Defensive transition
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| count_per_10min | 36.33 | 36.33 | **36.33** |
+| counterpress_pct | 40.45 | 52.00 | **46.23** |
+| forward_recovery_speed_mps_0_5s | 5.91 | 6.35 | **6.13** |
+| forward_sprint_share_0_5s | 49.09 | 57.12 | **53.11** |
+| forward_sprint_share_0_5s_7mps | 38.09 | 46.02 | **42.05** |
+| forwards_staying_high_mean | 0.87 | 0.85 | **0.86** |
+| in_shape_at_turnover_pct | 47.44 | 48.60 | **48.02** |
+| mid_recovery_speed_mps_0_5s | 6.05 | 6.37 | **6.21** |
+| mid_sprint_share_0_5s | 52.44 | 57.83 | **55.14** |
+| mid_sprint_share_0_5s_7mps | 42.12 | 47.85 | **44.99** |
+| outfield_stamina_end_permille | 993.3 | 964.2 | **978.8** |
+| pct_outfield_behind_ball_at_3s | 58.68 | 56.38 | **57.53** |
+| pct_outfield_behind_ball_at_6s | 58.71 | 64.48 | **61.60** |
+| time_to_shape_capped_pct | 0 | 0 | **0** |
+| time_to_shape_excluded_pct | 12.75 | 13.88 | **13.32** |
+| time_to_shape_s | 0.73 | 0.81 | **0.77** |
+| time_to_shape_static_capped_pct | 0 | 0 | **0** |
+| time_to_shape_static_excluded_pct | 29.11 | 22.99 | **26.05** |
+| time_to_shape_static_s | 0.66 | 0.75 | **0.71** |
+
+### Attacking support
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| carrier_pct_of_open_play | 21.19 | 22.58 | **21.89** |
+| cluster_pct | 3.95 | 4.32 | **4.14** |
+| depth_m | 18.98 | 19.68 | **19.33** |
+| forward_options_mean | 0.25 | 0.22 | **0.23** |
+| nearest_option_dist_m | 12.44 | 12.50 | **12.47** |
+| open_options_mean | 1.30 | 1.28 | **1.29** |
+| open_options_p10 | 0 | 0 | **0** |
+| pass_target_open_pct | 61.81 | 58.75 | **60.28** |
+| passes_completed_tracked | 174 | 173.3 | **173.7** |
+| release_pass_completed_pct | 81.32 | 50.34 | **65.83** |
+| releases_per_10min | 27.67 | 35.33 | **31.50** |
+| run_abandon_per_10min | 0.33 | 1 | **0.67** |
+| runs_in_behind_per_10min | 4.33 | 5 | **4.67** |
+| ticks_with_le1_option_pct | 54.86 | 55.32 | **55.09** |
+| width_m | 16.29 | 16.69 | **16.49** |
+
+### Movement smoothness
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| accel_from_pos_mean_mps2 | 13.19 | 13.12 | **13.16** |
+| accel_gt10_pct | 49.75 | 49.37 | **49.56** |
+| accel_mean_mps2 | 13.05 | 13.05 | **13.05** |
+| class_time_pct.0 | 12.36 | 12.64 | **12.50** |
+| class_time_pct.1 | 9.30 | 8.71 | **9.01** |
+| class_time_pct.2 | 61.78 | 61.05 | **61.42** |
+| class_time_pct.3 | 16.56 | 17.59 | **17.08** |
+| dspeed_max_mps_per_tick | 6.50 | 5.99 | **6.24** |
+| heading_change_p95_deg_per_tick_gt3mps | 4.60 | 4.61 | **4.61** |
+| heading_change_pct.0_10 | 97.90 | 97.89 | **97.89** |
+| heading_change_pct.10_45 | 2.09 | 2.10 | **2.10** |
+| heading_change_pct.45_90 | 0.01 | 0.01 | **0.01** |
+| heading_change_pct.gt90 | 0.00 | 0.00 | **0.00** |
+| heading_sign_flips_per_player_min | 15.90 | 14.84 | **15.37** |
+| lateral_accel_mean_mps2 | 8.65 | 8.72 | **8.68** |
+| reversals_per_player_min | 0.03 | 0.02 | **0.02** |
+| side_flips_by_class.0_per_player_min | 119.9 | 115.9 | **117.9** |
+| side_flips_by_class.0_share_pct | 41.87 | 42.33 | **42.10** |
+| side_flips_by_class.1_per_player_min | 33.04 | 34.44 | **33.74** |
+| side_flips_by_class.1_share_pct | 8.64 | 8.74 | **8.69** |
+| side_flips_by_class.2_per_player_min | 23.64 | 22.80 | **23.22** |
+| side_flips_by_class.2_share_pct | 41.29 | 40.31 | **40.80** |
+| side_flips_by_class.3_per_player_min | 17.53 | 17.19 | **17.36** |
+| side_flips_by_class.3_share_pct | 8.20 | 8.62 | **8.41** |
+| side_flips_cause.desired_per_player_min | 16.71 | 15.67 | **16.19** |
+| side_flips_cause.filter_per_player_min | 15.05 | 15.28 | **15.16** |
+| side_flips_cause.limiter_per_player_min | 1.26 | 1.45 | **1.36** |
+| side_flips_cause.sampler_per_player_min | 2.37 | 2.15 | **2.26** |
+| side_flips_per_player_min | 35.39 | 34.55 | **34.97** |
+| side_flips_schmitt_per_player_min | 46.19 | 46.65 | **46.42** |
+| side_flips_speed_ge3_per_player_min | 44.87 | 44.60 | **44.74** |
+| side_flips_speed_lt3_per_player_min | 15.28 | 13.65 | **14.46** |
+| speed_oscillation_pct | 5.17 | 5.36 | **5.27** |
+| turn_rate_mean_deg_per_s | 112.4 | 111.6 | **112.0** |
+
+### Collisions and push-out
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| any.depth_max_m | 0.15 | 0.15 | **0.15** |
+| any.depth_mean_m | 0.15 | 0.15 | **0.15** |
+| any.events_per_min | 0.07 | 0.07 | **0.07** |
+| any.stuck_mean_ticks | 0 | 0 | **0** |
+| any.stuck_pairs | 0 | 0 | **0** |
+| any.ticks_gt1cm_per_min | 0.07 | 0.07 | **0.07** |
+| any.ticks_per_min | 0.07 | 0.07 | **0.07** |
+| correction_vel_corrected_p50_mps | 0.34 | 0.34 | **0.34** |
+| correction_vel_corrected_p99_mps | 12.28 | 12.09 | **12.18** |
+| correction_vel_corrected_pct | 0.11 | 0.11 | **0.11** |
+| correction_vel_max_mps | 12.79 | 13.13 | **12.96** |
+| correction_vel_p50_mps | 0.00 | 0.00 | **0.00** |
+| correction_vel_p95_mps | 0.00 | 0.00 | **0.00** |
+| correction_vel_p99_mps | 0.00 | 0.00 | **0.00** |
+| correction_vel_pct_gt_0_3 | 0.07 | 0.06 | **0.07** |
+| opponent.depth_max_m | 0 | 0 | **0** |
+| opponent.depth_mean_m | 0 | 0 | **0** |
+| opponent.events_per_min | 0 | 0 | **0** |
+| opponent.stuck_mean_ticks | 0 | 0 | **0** |
+| opponent.stuck_pairs | 0 | 0 | **0** |
+| opponent.ticks_gt1cm_per_min | 0 | 0 | **0** |
+| opponent.ticks_per_min | 0 | 0 | **0** |
+| teammate.depth_max_m | 0 | 0.15 | **0.07** |
+| teammate.depth_mean_m | 0 | 0.15 | **0.07** |
+| teammate.events_per_min | 0 | 0.07 | **0.03** |
+| teammate.stuck_mean_ticks | 0 | 0 | **0** |
+| teammate.stuck_pairs | 0 | 0 | **0** |
+| teammate.ticks_gt1cm_per_min | 0 | 0.07 | **0.03** |
+| teammate.ticks_per_min | 0 | 0.07 | **0.03** |
+
+### Collision depth
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| depth.carrier_ticks_gt10cm_per_10min | 0 | 0 | **0** |
+| depth.carrier_ticks_gt5cm_per_10min | 0 | 0 | **0** |
+| depth.jostle_pair_ticks_per_10min | 0 | 0 | **0** |
+| depth.max_cm | 14.67 | 14.67 | **14.67** |
+| depth.mean_cm | 22.00 | 22.00 | **22.00** |
+| depth.restart_onset_episodes_per_10min | 0.67 | 0.67 | **0.67** |
+| depth.running_ticks_gt10cm_per_10min | 0 | 0 | **0** |
+| depth.running_ticks_gt5cm_per_10min | 0 | 0 | **0** |
+| depth.ticks_gt10cm_per_10min | 0.67 | 0.67 | **0.67** |
+| depth.ticks_gt5cm_per_10min | 0.67 | 0.67 | **0.67** |
+
+### Coordination
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| cruise_over72_pct | 33.66 | 33.92 | **33.79** |
+| dual_chaser_pct_of_loose | 19.03 | 20.11 | **19.57** |
+| dual_chaser_ticks_per_min | 376.6 | 397.6 | **387.1** |
+| engagers3_pct_of_carrier_ticks | 0.24 | 0.15 | **0.19** |
+| engagers3_ticks_per_min | 2.03 | 1.17 | **1.60** |
+| mark_steal_per_defender_min | 0.03 | 0.04 | **0.04** |
+| max_simultaneous_chasers | 4 | 4 | **4** |
+
+### Aerial
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| headers | 3.67 | 5.33 | **4.50** |
+| headers_clear | 1 | 1 | **1** |
+| headers_pass | 2.33 | 1 | **1.67** |
+| headers_shot | 0.33 | 3.33 | **1.83** |
+| jumps_gk | 6.67 | 2.33 | **4.50** |
+| jumps_outfield | 9.67 | 10 | **9.83** |
+| max_airborne_outfield | 1 | 1 | **1** |
+
+### Team shape vs envelope (teams mean)
+
+| metric | in possession | out of possession | 11v11 envelope (m) |
+|---|---:|---:|---|
+| length_m | 19.14 | 15.47 | 31-46 |
+| width_m | 16.72 | 15.93 | 35-48 |
+| stretch_m | 9.38 | 8.14 | 7-16 |
+| nearest_mate_mean_m | 10.56 | 9.40 | none published (in-possession mean near 9-10 m, estimate) |
+| nearest_mate_p10_m | 4.15 | 3.89 | none published (in-possession mean near 9-10 m, estimate) |
+
+Note: 5v5 has no published team-shape envelope; the 11v11 ranges are printed for reference only and do not apply to a 4-outfielder team on a small pitch.
+
+## 5v5 world_class vs autopilot-world_class (10 min x 3 seeds from 1)
+
+Command: `psfc-replay analyze --format 5v5 --seeds 3 --seed-base 1 --minutes 10 --home-difficulty world_class --away-difficulty world_class --away-controller autopilot`
+
+Gameplay version: `0.1.0-5v5`
+
+| seed | final state_hash | score (H-A) |
+|---|---|---|
+| 1 | `8505f827b7f4ff25` | |
+| 2 | `5e433ee0ede6118c` | |
+| 3 | `f7854278b89699a1` | |
+
+Match meta (mean over seeds): goals_total = 3, open_play_minutes = 10, open_play_pct_of_ticks = 95.36, shots_total = 21, ticks_simulated = 37753.3
+
+### Match
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| fouls | 2 | 0.33 | **1.17** |
+| goals | 2 | 1 | **1.50** |
+| offsides | 1 | 1 | **1** |
+| passes_completed_pct | 85.15 | 88.11 | **86.63** |
+| possession_pct | 47.49 | 52.51 | **50** |
+| shots | 10.33 | 10.67 | **10.50** |
+| shots_on_target | 7 | 4.67 | **5.83** |
+
+### Shooting and xG
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| count | 10.33 | 10.67 | **10.50** |
+| goals_per_shot | 0.17 | 0.05 | **0.11** |
+| mean_distance_m | 10.04 | 10.23 | **10.14** |
+| outside_box_pct | 31.99 | 28.15 | **30.07** |
+| penalties | 0 | 0.33 | **0.17** |
+| per_10min | 10.33 | 10.67 | **10.50** |
+| sot_pct | 66.47 | 44.19 | **55.33** |
+| xg | 2.43 | 2.36 | **2.40** |
+| xg_per_10min | 2.43 | 2.36 | **2.40** |
+| xg_per_shot | 0.23 | 0.23 | **0.23** |
+
+### Pass mix and completion
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| attempts_per_10min | 189.3 | 221.7 | **205.5** |
+| clearances_per_10min | 1.33 | 1.67 | **1.50** |
+| completion.ground_pct | 90.48 | 90.14 | **90.31** |
+| completion.lofted_pct | 36.11 | 42.13 | **39.12** |
+| completion.switch_pct | 60 | 65.28 | **62.64** |
+| completion.through_pct | 81.99 | 90.01 | **86.00** |
+| completion_pct | 84.67 | 88.71 | **86.69** |
+| forward_share_pct | 51.37 | 46.16 | **48.77** |
+| ground_share_pct | 56.65 | 59.61 | **58.13** |
+| intercepted_pct | 10.94 | 7.81 | **9.37** |
+| lofted_share_pct | 4.31 | 3.05 | **3.68** |
+| mean_length_m | 12.86 | 12.19 | **12.53** |
+| restart_passes_per_10min | 12 | 10.67 | **11.33** |
+| switch_share_pct | 2.29 | 3.48 | **2.89** |
+| through_share_pct | 39.03 | 37.34 | **38.19** |
+
+### Defending: tackles and interceptions
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| interception_events_per_10min | 12 | 18.33 | **15.17** |
+| interceptions_per_10min | 17.33 | 20.67 | **19** |
+| tackle_attempts_per_10min | 35.67 | 36.33 | **36** |
+| tackle_success_pct | 69.23 | 64.78 | **67.01** |
+| tackles_won_per_10min | 25 | 23.67 | **24.33** |
+
+### Closing down and pressure
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| closing_down_mean_s | 0.35 | 0.41 | **0.38** |
+| closing_down_median_s | 0.08 | 0.11 | **0.09** |
+| closing_down_unpressed_pct | 49.08 | 48.00 | **48.54** |
+| pressure_share_pct | 26.81 | 27.87 | **27.34** |
+| receptions_per_10min | 251 | 214.3 | **232.7** |
+
+### Punishing errors
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| goal_pct_of_high_turnovers | 10 | 6.67 | **8.33** |
+| goals_within_10s_per_10min | 0.67 | 1 | **0.83** |
+| high_turnovers_won_per_10min | 7.67 | 13 | **10.33** |
+| shot_pct_of_high_turnovers | 28.33 | 32.34 | **30.34** |
+| shots_within_10s_per_10min | 2.33 | 5 | **3.67** |
+
+### Referee events
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| advantages_played | 0.33 | 1.67 | **1** |
+| blue_cards | 0 | 0 | **0** |
+| fouls | 2 | 0.33 | **1.17** |
+| fouls.challenge_per_10min | 2 | 0.33 | **1.17** |
+| fouls.double_touch_per_10min | 0 | 0 | **0** |
+| fouls.holding_pushing_per_10min | 0 | 0 | **0** |
+| fouls.impeding_per_10min | 0 | 0 | **0** |
+| fouls.other_per_10min | 0 | 0 | **0** |
+| fouls_per_10min | 2 | 0.33 | **1.17** |
+| fouls_per_yellow | 2 | NaN | **2** |
+| keeper_8s | 0 | 0 | **0** |
+| penalties_awarded | 0 | 0.33 | **0.17** |
+| penalties_conceded | 0.33 | 0 | **0.17** |
+| red_cards | 0 | 0 | **0** |
+| red_cards_per_10min | 0 | 0 | **0** |
+| yellow_cards | 0.67 | 0 | **0.33** |
+| yellow_cards_per_10min | 0.67 | 0 | **0.33** |
+
+### Contact episodes
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| carrier_episodes_per_10min | 23.33 | 20.33 | **21.83** |
+| controlled_player_episodes_per_10min | 79.67 | 77.67 | **78.67** |
+| episodes_per_10min | 118.7 | 118.7 | **118.7** |
+| initiated_per_10min | 63 | 55.67 | **59.33** |
+| off_ball_episodes_per_10min | 75 | 75 | **75** |
+
+### Goalkeeper
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| catch_share_pct | 23.33 | 29.07 | **26.20** |
+| catches | 1.67 | 1.67 | **1.67** |
+| claims_non_save | 0.67 | 0.33 | **0.50** |
+| dive.count | 5.67 | 6.33 | **6** |
+| dive.down_max_ticks | 35 | 39.67 | **37.33** |
+| dive.down_mean_ticks | 17.80 | 19.21 | **18.51** |
+| dive.duration_max_ticks | 48.67 | 55.67 | **52.17** |
+| dive.duration_mean_ticks | 27.50 | 24.84 | **26.17** |
+| dive.frozen_ticks | 0 | 0 | **0** |
+| dive.frozen_ticks_per_10min | 0 | 0 | **0** |
+| dive.gt90_count | 0 | 0 | **0** |
+| dive.in_goal_scored_pct | 3.33 | 15.08 | **9.21** |
+| dive.live_ball_down.airborne_ticks_per_10min | 75.33 | 63 | **69.17** |
+| dive.live_ball_down.dead_ball_ticks_per_10min | 87.67 | 67.67 | **77.67** |
+| dive.live_ball_down.gather_ticks_per_10min | 0 | 0 | **0** |
+| dive.live_ball_down.redive_ticks_per_10min | 0.67 | 0 | **0.33** |
+| dive.live_ball_down.scramble_ticks_per_10min | 24.33 | 23.67 | **24** |
+| dive.live_ball_down_ticks | 112.7 | 91.33 | **102** |
+| dive.live_ball_down_ticks_per_10min | 112.7 | 91.33 | **102** |
+| dive.per_10min | 5.67 | 6.33 | **6** |
+| dive.reset_by_kickoff_pct | 0 | 0 | **0** |
+| dive.to_normal_mean_ticks | 56.43 | 53.02 | **54.73** |
+| excursion_mean_s | 0.44 | 0.08 | **0.26** |
+| excursions_gt1s_per_10min | 0 | 0 | **0** |
+| gathers | 2.33 | 2 | **2.17** |
+| goals_conceded | 1 | 2 | **1.50** |
+| goals_conceded_gk_gt3m_off_line | 0.33 | 1.67 | **1** |
+| goals_conceded_no_shot_found | 0 | 0 | **0** |
+| hands.gt6s_count | 0 | 0 | **0** |
+| hands.gt8s_count | 0 | 0 | **0** |
+| hands.hold_max_s | 1.52 | 1.69 | **1.61** |
+| hands.hold_mean_s | 1.42 | 1.14 | **1.28** |
+| hands.holds | 2.33 | 2 | **2.17** |
+| line_dist_at_conceded_shot_mean_m | 0.65 | 2.61 | **1.63** |
+| line_dist_max_m | 6.09 | 5.44 | **5.77** |
+| line_dist_mean_m | 3.10 | 3.12 | **3.11** |
+| parries | 4 | 4 | **4** |
+| parry_central_rest_pct | 0 | 11.11 | **5.56** |
+| pct_outside_6yd | 0.18 | 0.01 | **0.10** |
+| pct_outside_box | 0 | 0 | **0** |
+| rebound_goals_conceded | 0.33 | 0 | **0.17** |
+| rush_count | 1.67 | 0 | **0.83** |
+| rush_per_10min | 1.67 | 0 | **0.83** |
+| saves | 5.67 | 6 | **5.83** |
+| tips_over | 0 | 0.33 | **0.17** |
+
+### Defence and shape
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| attacking.anchor_dist_m.defender | 8.47 | 9.51 | **8.99** |
+| attacking.anchor_dist_m.forward | 13.13 | 12.46 | **12.79** |
+| attacking.anchor_dist_m.goalkeeper | 1.14 | 1.12 | **1.13** |
+| attacking.anchor_dist_m.midfielder | 15.03 | 17.34 | **16.18** |
+| attacking.anchor_dist_shape_m.defender | 5.73 | 5.83 | **5.78** |
+| attacking.anchor_dist_shape_m.forward | 10.18 | 10.47 | **10.33** |
+| attacking.anchor_dist_shape_m.midfielder | 9.92 | 12.48 | **11.20** |
+| attacking.bbox_area_m2 | 325.6 | 319.2 | **322.4** |
+| attacking.bbox_depth_m | 18.44 | 18.91 | **18.67** |
+| attacking.bbox_width_m | 16.95 | 16.34 | **16.65** |
+| attacking.length_m | 18.44 | 18.91 | **18.67** |
+| attacking.nearest_mate_mean_m | 10.43 | 10.41 | **10.42** |
+| attacking.nearest_mate_p10_m | 4.02 | 3.99 | **4.00** |
+| attacking.pct_of_open_play | 47.36 | 52.64 | **50** |
+| attacking.stretch_m | 9.22 | 9.23 | **9.22** |
+| attacking.width_m | 16.95 | 16.34 | **16.65** |
+| defending.anchor_dist_m.defender | 7.95 | 8.42 | **8.18** |
+| defending.anchor_dist_m.forward | 15.24 | 13.89 | **14.56** |
+| defending.anchor_dist_m.goalkeeper | 1.39 | 1.33 | **1.36** |
+| defending.anchor_dist_m.midfielder | 13.82 | 15.11 | **14.46** |
+| defending.anchor_dist_shape_m.defender | 8.31 | 7.83 | **8.07** |
+| defending.anchor_dist_shape_m.forward | 9.80 | 9.42 | **9.61** |
+| defending.anchor_dist_shape_m.midfielder | 8.90 | 10.57 | **9.74** |
+| defending.bbox_area_m2 | 250.9 | 274.7 | **262.8** |
+| defending.bbox_depth_m | 15.10 | 15.94 | **15.52** |
+| defending.bbox_width_m | 15.92 | 16.53 | **16.23** |
+| defending.length_m | 15.10 | 15.94 | **15.52** |
+| defending.line_x_std_m | 4.25 | 4.59 | **4.42** |
+| defending.line_x_variance_m2 | 27.98 | 31.63 | **29.81** |
+| defending.nearest_mate_mean_m | 9.33 | 9.80 | **9.57** |
+| defending.nearest_mate_p10_m | 3.77 | 3.95 | **3.86** |
+| defending.pct_of_open_play | 52.64 | 47.36 | **50** |
+| defending.pct_outfield_behind_ball | 66.13 | 66.34 | **66.24** |
+| defending.stretch_m | 8.03 | 8.42 | **8.22** |
+| defending.swarm2_pct | 1.24 | 2.02 | **1.63** |
+| defending.swarm3_pct | 0 | 0 | **0** |
+| defending.width_m | 15.92 | 16.53 | **16.23** |
+
+### Defensive transition
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| count_per_10min | 40.67 | 40.33 | **40.50** |
+| counterpress_pct | 46.15 | 54.61 | **50.38** |
+| forward_recovery_speed_mps_0_5s | 5.90 | 6.08 | **5.99** |
+| forward_sprint_share_0_5s | 49.73 | 51.83 | **50.78** |
+| forward_sprint_share_0_5s_7mps | 37.64 | 39.34 | **38.49** |
+| forwards_staying_high_mean | 0.81 | 0.84 | **0.82** |
+| in_shape_at_turnover_pct | 43.24 | 39.49 | **41.37** |
+| mid_recovery_speed_mps_0_5s | 6.19 | 6.02 | **6.11** |
+| mid_sprint_share_0_5s | 55.68 | 51.28 | **53.48** |
+| mid_sprint_share_0_5s_7mps | 44.92 | 41.59 | **43.25** |
+| outfield_stamina_end_permille | 989.2 | 984.2 | **986.8** |
+| pct_outfield_behind_ball_at_3s | 63.82 | 69.44 | **66.63** |
+| pct_outfield_behind_ball_at_6s | 70.08 | 67.00 | **68.54** |
+| time_to_shape_capped_pct | 0 | 0 | **0** |
+| time_to_shape_excluded_pct | 12.24 | 8.12 | **10.18** |
+| time_to_shape_s | 0.82 | 0.95 | **0.88** |
+| time_to_shape_static_capped_pct | 0 | 0 | **0** |
+| time_to_shape_static_excluded_pct | 22.82 | 22.08 | **22.45** |
+| time_to_shape_static_s | 0.84 | 0.81 | **0.82** |
+
+### Attacking support
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| carrier_pct_of_open_play | 21.25 | 23.76 | **22.50** |
+| cluster_pct | 4.52 | 4.82 | **4.67** |
+| depth_m | 18.97 | 18.98 | **18.97** |
+| forward_options_mean | 0.24 | 0.20 | **0.22** |
+| nearest_option_dist_m | 12.76 | 12.58 | **12.67** |
+| open_options_mean | 1.29 | 1.36 | **1.32** |
+| open_options_p10 | 0 | 0 | **0** |
+| pass_target_open_pct | 63.42 | 64.69 | **64.06** |
+| passes_completed_tracked | 158 | 194.7 | **176.3** |
+| release_pass_completed_pct | 56.43 | 82.04 | **69.24** |
+| releases_per_10min | 35 | 37.33 | **36.17** |
+| run_abandon_per_10min | 0 | 0 | **0** |
+| runs_in_behind_per_10min | 4.33 | 3.33 | **3.83** |
+| ticks_with_le1_option_pct | 55.23 | 52.23 | **53.73** |
+| width_m | 16.83 | 16.30 | **16.57** |
+
+### Movement smoothness
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| accel_from_pos_mean_mps2 | 13.35 | 13.17 | **13.26** |
+| accel_gt10_pct | 50.62 | 49.30 | **49.96** |
+| accel_mean_mps2 | 13.25 | 13.06 | **13.15** |
+| class_time_pct.0 | 12.27 | 12.91 | **12.59** |
+| class_time_pct.1 | 9.73 | 8.51 | **9.12** |
+| class_time_pct.2 | 59.85 | 60.89 | **60.37** |
+| class_time_pct.3 | 18.15 | 17.70 | **17.92** |
+| dspeed_max_mps_per_tick | 6.11 | 6.46 | **6.28** |
+| heading_change_p95_deg_per_tick_gt3mps | 4.61 | 4.66 | **4.63** |
+| heading_change_pct.0_10 | 97.83 | 97.92 | **97.87** |
+| heading_change_pct.10_45 | 2.16 | 2.07 | **2.12** |
+| heading_change_pct.45_90 | 0.01 | 0.01 | **0.01** |
+| heading_change_pct.gt90 | 0.00 | 0.00 | **0.00** |
+| heading_sign_flips_per_player_min | 15.30 | 17.22 | **16.26** |
+| lateral_accel_mean_mps2 | 8.75 | 8.86 | **8.80** |
+| reversals_per_player_min | 0.02 | 0.01 | **0.02** |
+| side_flips_by_class.0_per_player_min | 110.3 | 132.4 | **121.4** |
+| side_flips_by_class.0_share_pct | 39.16 | 45.41 | **42.29** |
+| side_flips_by_class.1_per_player_min | 33.98 | 32.71 | **33.34** |
+| side_flips_by_class.1_share_pct | 9.55 | 7.39 | **8.47** |
+| side_flips_by_class.2_per_player_min | 23.50 | 24.32 | **23.91** |
+| side_flips_by_class.2_share_pct | 40.74 | 39.36 | **40.05** |
+| side_flips_by_class.3_per_player_min | 20.06 | 16.66 | **18.36** |
+| side_flips_by_class.3_share_pct | 10.55 | 7.84 | **9.19** |
+| side_flips_cause.desired_per_player_min | 15.10 | 18.36 | **16.73** |
+| side_flips_cause.filter_per_player_min | 15.64 | 15.72 | **15.68** |
+| side_flips_cause.limiter_per_player_min | 1.46 | 1.40 | **1.43** |
+| side_flips_cause.sampler_per_player_min | 2.33 | 2.15 | **2.24** |
+| side_flips_per_player_min | 34.53 | 37.63 | **36.08** |
+| side_flips_schmitt_per_player_min | 47.36 | 47.17 | **47.27** |
+| side_flips_speed_ge3_per_player_min | 43.06 | 48.39 | **45.72** |
+| side_flips_speed_lt3_per_player_min | 16.06 | 15.03 | **15.55** |
+| speed_oscillation_pct | 5.16 | 5.33 | **5.25** |
+| turn_rate_mean_deg_per_s | 114.1 | 112.8 | **113.5** |
+
+### Collisions and push-out
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| any.depth_max_m | 0.07 | 0.07 | **0.07** |
+| any.depth_mean_m | 0.07 | 0.07 | **0.07** |
+| any.events_per_min | 0.03 | 0.03 | **0.03** |
+| any.stuck_mean_ticks | 0 | 0 | **0** |
+| any.stuck_pairs | 0 | 0 | **0** |
+| any.ticks_gt1cm_per_min | 0.03 | 0.03 | **0.03** |
+| any.ticks_per_min | 0.03 | 0.03 | **0.03** |
+| correction_vel_corrected_p50_mps | 0.37 | 0.36 | **0.36** |
+| correction_vel_corrected_p99_mps | 12.23 | 13.17 | **12.70** |
+| correction_vel_corrected_pct | 0.12 | 0.12 | **0.12** |
+| correction_vel_max_mps | 12.69 | 13.79 | **13.24** |
+| correction_vel_p50_mps | 0.00 | 0.00 | **0.00** |
+| correction_vel_p95_mps | 0.00 | 0.00 | **0.00** |
+| correction_vel_p99_mps | 0.00 | 0.00 | **0.00** |
+| correction_vel_pct_gt_0_3 | 0.07 | 0.07 | **0.07** |
+| opponent.depth_max_m | 0 | 0 | **0** |
+| opponent.depth_mean_m | 0 | 0 | **0** |
+| opponent.events_per_min | 0 | 0 | **0** |
+| opponent.stuck_mean_ticks | 0 | 0 | **0** |
+| opponent.stuck_pairs | 0 | 0 | **0** |
+| opponent.ticks_gt1cm_per_min | 0 | 0 | **0** |
+| opponent.ticks_per_min | 0 | 0 | **0** |
+| teammate.depth_max_m | 0.07 | 0 | **0.04** |
+| teammate.depth_mean_m | 0.07 | 0 | **0.04** |
+| teammate.events_per_min | 0.03 | 0 | **0.02** |
+| teammate.stuck_mean_ticks | 0 | 0 | **0** |
+| teammate.stuck_pairs | 0 | 0 | **0** |
+| teammate.ticks_gt1cm_per_min | 0.03 | 0 | **0.02** |
+| teammate.ticks_per_min | 0.03 | 0 | **0.02** |
+
+### Collision depth
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| depth.carrier_ticks_gt10cm_per_10min | 0 | 0 | **0** |
+| depth.carrier_ticks_gt5cm_per_10min | 0 | 0 | **0** |
+| depth.jostle_pair_ticks_per_10min | 0 | 0 | **0** |
 | depth.max_cm | 7.33 | 7.33 | **7.33** |
-| depth.mean_cm | 4.91 | 4.91 | **4.91** |
-| depth.onset_closing_speed_mean_mps | 6.07 | 6.07 | **6.07** |
-| depth.onset_closing_speed_shallow_mean_mps | 6.07 | 6.07 | **6.07** |
+| depth.mean_cm | 22.00 | 22.00 | **22.00** |
 | depth.restart_onset_episodes_per_10min | 0.33 | 0.33 | **0.33** |
 | depth.running_ticks_gt10cm_per_10min | 0 | 0 | **0** |
 | depth.running_ticks_gt5cm_per_10min | 0 | 0 | **0** |
@@ -1596,35 +1602,35 @@ Match meta (mean over seeds): goals_total = 7.67, open_play_minutes = 10, open_p
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| cruise_over72_pct | 37.26 | 36.58 | **36.92** |
-| dual_chaser_pct_of_loose | 20.08 | 19.22 | **19.65** |
-| dual_chaser_ticks_per_min | 399.3 | 383.9 | **391.6** |
-| engagers3_pct_of_carrier_ticks | 1.01 | 0.86 | **0.93** |
-| engagers3_ticks_per_min | 8.30 | 7.23 | **7.77** |
-| mark_steal_per_defender_min | 0.14 | 0.16 | **0.15** |
+| cruise_over72_pct | 31.85 | 32.10 | **31.98** |
+| dual_chaser_pct_of_loose | 20.17 | 20.30 | **20.24** |
+| dual_chaser_ticks_per_min | 392.2 | 394.8 | **393.5** |
+| engagers3_pct_of_carrier_ticks | 0.08 | 0.25 | **0.17** |
+| engagers3_ticks_per_min | 0.73 | 2.00 | **1.37** |
+| mark_steal_per_defender_min | 0.10 | 0.08 | **0.09** |
 | max_simultaneous_chasers | 4.33 | 4 | **4.17** |
 
 ### Aerial
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| headers | 5 | 5.33 | **5.17** |
-| headers_clear | 0.67 | 0.33 | **0.50** |
-| headers_pass | 2.33 | 3 | **2.67** |
-| headers_shot | 2 | 2 | **2** |
-| jumps_gk | 5 | 4 | **4.50** |
-| jumps_outfield | 8.33 | 10 | **9.17** |
+| headers | 5 | 4.33 | **4.67** |
+| headers_clear | 0.67 | 1 | **0.83** |
+| headers_pass | 2.67 | 2 | **2.33** |
+| headers_shot | 1.67 | 1.33 | **1.50** |
+| jumps_gk | 5.33 | 3.67 | **4.50** |
+| jumps_outfield | 11 | 10.67 | **10.83** |
 | max_airborne_outfield | 1 | 1 | **1** |
 
 ### Team shape vs envelope (teams mean)
 
 | metric | in possession | out of possession | 11v11 envelope (m) |
 |---|---:|---:|---|
-| length_m | 18.89 | 15.56 | 31-46 |
-| width_m | 16.45 | 15.78 | 35-48 |
-| stretch_m | 9.24 | 8.13 | 7-16 |
-| nearest_mate_mean_m | 10.40 | 9.44 | none published (in-possession mean near 9-10 m, estimate) |
-| nearest_mate_p10_m | 4.00 | 3.80 | none published (in-possession mean near 9-10 m, estimate) |
+| length_m | 18.67 | 15.52 | 31-46 |
+| width_m | 16.65 | 16.23 | 35-48 |
+| stretch_m | 9.22 | 8.22 | 7-16 |
+| nearest_mate_mean_m | 10.42 | 9.57 | none published (in-possession mean near 9-10 m, estimate) |
+| nearest_mate_p10_m | 4.00 | 3.86 | none published (in-possession mean near 9-10 m, estimate) |
 
 Note: 5v5 has no published team-shape envelope; the 11v11 ranges are printed for reference only and do not apply to a 4-outfielder team on a small pitch.
 
@@ -1636,322 +1642,705 @@ Gameplay version: `0.1.0-5v5`
 
 | seed | final state_hash | score (H-A) |
 |---|---|---|
-| 1 | `ee1eb761202fc7b5` | |
-| 2 | `42dd854041935e8d` | |
-| 3 | `781af1d251f0e717` | |
+| 1 | `dab5a9b14dcd0a47` | |
+| 2 | `c3c8b1cd4c2ff468` | |
+| 3 | `ec1ed804d76a9bb2` | |
 
-Match meta (mean over seeds): goals_total = 4.33, open_play_minutes = 10.01, open_play_pct_of_ticks = 95.34, shots_total = 14.67, ticks_simulated = 37785.3
+Match meta (mean over seeds): goals_total = 3.33, open_play_minutes = 10, open_play_pct_of_ticks = 95.89, shots_total = 11.33, ticks_simulated = 37546.3
 
 ### Match
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| fouls | 1.33 | 2 | **1.67** |
-| goals | 2.33 | 2 | **2.17** |
-| offsides | 0.33 | 0.33 | **0.33** |
-| passes_completed_pct | 79.65 | 78.90 | **79.28** |
-| possession_pct | 52.01 | 47.99 | **50** |
-| shots | 8.33 | 6.33 | **7.33** |
-| shots_on_target | 4 | 4 | **4** |
+| fouls | 1 | 2.33 | **1.67** |
+| goals | 1 | 2.33 | **1.67** |
+| offsides | 0.33 | 0 | **0.17** |
+| passes_completed_pct | 80.35 | 78.32 | **79.34** |
+| possession_pct | 55.21 | 44.79 | **50** |
+| shots | 5.67 | 5.67 | **5.67** |
+| shots_on_target | 3.33 | 2.67 | **3** |
 
 ### Shooting and xG
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| count | 8.33 | 6.33 | **7.33** |
-| goals_per_shot | 0.26 | 0.32 | **0.29** |
-| mean_distance_m | 11.06 | 11.99 | **11.53** |
-| outside_box_pct | 0 | 11.11 | **5.56** |
-| penalties | 0.33 | 0.33 | **0.33** |
-| per_10min | 8.33 | 6.33 | **7.33** |
-| sot_pct | 49.64 | 63.49 | **56.57** |
-| xg | 1.87 | 1.44 | **1.65** |
-| xg_per_10min | 1.87 | 1.44 | **1.65** |
-| xg_per_shot | 0.22 | 0.23 | **0.22** |
+| count | 5.67 | 5.67 | **5.67** |
+| goals_per_shot | 0.22 | 0.46 | **0.34** |
+| mean_distance_m | 11.38 | 10.47 | **10.92** |
+| outside_box_pct | 4.17 | 5.56 | **4.86** |
+| penalties | 0.33 | 0 | **0.17** |
+| per_10min | 5.67 | 5.67 | **5.67** |
+| sot_pct | 61.11 | 50.40 | **55.75** |
+| xg | 1.19 | 1.21 | **1.20** |
+| xg_per_10min | 1.19 | 1.21 | **1.20** |
+| xg_per_shot | 0.21 | 0.23 | **0.22** |
 
 ### Pass mix and completion
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| attempts_per_10min | 166.9 | 164.6 | **165.7** |
-| clearances_per_10min | 6.66 | 5.00 | **5.83** |
-| completion.ground_pct | 93.32 | 91.88 | **92.60** |
-| completion.lofted_pct | 28.92 | 40.73 | **34.83** |
-| completion.switch_pct | 100 | 50 | **75** |
-| completion.through_pct | 92.03 | 87.14 | **89.58** |
-| completion_pct | 75.63 | 75.30 | **75.46** |
-| forward_share_pct | 68.34 | 65.19 | **66.77** |
-| ground_share_pct | 32.98 | 32.19 | **32.59** |
-| intercepted_pct | 22.13 | 21.07 | **21.60** |
-| lofted_share_pct | 26.69 | 28.72 | **27.71** |
-| mean_length_m | 15.29 | 15.96 | **15.63** |
-| restart_passes_per_10min | 5.66 | 5.66 | **5.66** |
-| switch_share_pct | 0.20 | 0.41 | **0.30** |
-| through_share_pct | 40.33 | 39.09 | **39.71** |
+| attempts_per_10min | 167 | 159.7 | **163.3** |
+| clearances_per_10min | 4 | 5 | **4.50** |
+| completion.ground_pct | 94.90 | 94.58 | **94.74** |
+| completion.lofted_pct | 26.23 | 30.61 | **28.42** |
+| completion.switch_pct | 0 | 0 | **0** |
+| completion.through_pct | 86.83 | 90.40 | **88.62** |
+| completion_pct | 75.34 | 73.32 | **74.33** |
+| forward_share_pct | 59.76 | 66.18 | **62.97** |
+| ground_share_pct | 34.45 | 35.04 | **34.75** |
+| intercepted_pct | 21.84 | 23.97 | **22.91** |
+| lofted_share_pct | 24.06 | 30.95 | **27.50** |
+| mean_length_m | 15.19 | 16.62 | **15.91** |
+| restart_passes_per_10min | 7.67 | 6 | **6.83** |
+| switch_share_pct | 0.41 | 0.66 | **0.53** |
+| through_share_pct | 41.49 | 34.01 | **37.75** |
 
 ### Defending: tackles and interceptions
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| interception_events_per_10min | 28.32 | 29.65 | **28.98** |
-| interceptions_per_10min | 34.65 | 36.98 | **35.81** |
-| tackle_attempts_per_10min | 19.32 | 21.32 | **20.32** |
-| tackle_success_pct | 69.94 | 56.67 | **63.30** |
-| tackles_won_per_10min | 13.32 | 12.33 | **12.83** |
+| interception_events_per_10min | 28.67 | 30 | **29.33** |
+| interceptions_per_10min | 38.33 | 36.67 | **37.50** |
+| tackle_attempts_per_10min | 18.33 | 19.33 | **18.83** |
+| tackle_success_pct | 52.46 | 66.96 | **59.71** |
+| tackles_won_per_10min | 9.67 | 13.33 | **11.50** |
 
 ### Closing down and pressure
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| closing_down_mean_s | 0.31 | 0.37 | **0.34** |
-| closing_down_median_s | 0.03 | 0.02 | **0.03** |
-| closing_down_unpressed_pct | 52.67 | 51.54 | **52.11** |
-| pressure_share_pct | 29.16 | 28.74 | **28.95** |
-| receptions_per_10min | 181.6 | 187.9 | **184.7** |
+| closing_down_mean_s | 0.35 | 0.35 | **0.35** |
+| closing_down_median_s | 0.04 | 0.03 | **0.03** |
+| closing_down_unpressed_pct | 51.26 | 48.17 | **49.71** |
+| pressure_share_pct | 24.71 | 31.78 | **28.24** |
+| receptions_per_10min | 174.7 | 187 | **180.8** |
 
 ### Punishing errors
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| goal_pct_of_high_turnovers | 10.38 | 11.45 | **10.91** |
-| goals_within_10s_per_10min | 1.67 | 1.33 | **1.50** |
-| high_turnovers_won_per_10min | 15.33 | 13.99 | **14.66** |
-| shot_pct_of_high_turnovers | 27.47 | 23.37 | **25.42** |
-| shots_within_10s_per_10min | 4.33 | 3.33 | **3.83** |
+| goal_pct_of_high_turnovers | 2.08 | 7.41 | **4.75** |
+| goals_within_10s_per_10min | 0.33 | 0.67 | **0.50** |
+| high_turnovers_won_per_10min | 14 | 10 | **12** |
+| shot_pct_of_high_turnovers | 17.03 | 30.56 | **23.79** |
+| shots_within_10s_per_10min | 2.33 | 3 | **2.67** |
 
 ### Referee events
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| advantages_played | 1 | 0.67 | **0.83** |
+| advantages_played | 1.67 | 0.33 | **1** |
 | blue_cards | 0 | 0 | **0** |
-| fouls | 1.33 | 2 | **1.67** |
-| fouls.challenge_per_10min | 1.00 | 1.67 | **1.33** |
+| fouls | 1 | 2.33 | **1.67** |
+| fouls.challenge_per_10min | 0.67 | 2 | **1.33** |
 | fouls.double_touch_per_10min | 0 | 0 | **0** |
-| fouls.holding_pushing_per_10min | 0 | 0.33 | **0.17** |
-| fouls.impeding_per_10min | 0.33 | 0 | **0.17** |
+| fouls.holding_pushing_per_10min | 0 | 0 | **0** |
+| fouls.impeding_per_10min | 0.33 | 0.33 | **0.33** |
 | fouls.other_per_10min | 0 | 0 | **0** |
-| fouls_per_10min | 1.33 | 2.00 | **1.67** |
-| fouls_per_yellow | 1 | NaN | **1** |
+| fouls_per_10min | 1 | 2.33 | **1.67** |
+| fouls_per_yellow | 2 | 4 | **3** |
 | keeper_8s | 0 | 0 | **0** |
-| penalties_awarded | 0.33 | 0.33 | **0.33** |
-| penalties_conceded | 0.33 | 0.33 | **0.33** |
+| penalties_awarded | 0.33 | 0 | **0.17** |
+| penalties_conceded | 0 | 0.33 | **0.17** |
 | red_cards | 0 | 0 | **0** |
 | red_cards_per_10min | 0 | 0 | **0** |
-| yellow_cards | 0.33 | 0 | **0.17** |
-| yellow_cards_per_10min | 0.33 | 0 | **0.17** |
+| yellow_cards | 0.33 | 0.33 | **0.33** |
+| yellow_cards_per_10min | 0.33 | 0.33 | **0.33** |
 
 ### Contact episodes
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| carrier_episodes_per_10min | 17.99 | 16.66 | **17.32** |
-| controlled_player_episodes_per_10min | 102.9 | 103.6 | **103.3** |
-| episodes_per_10min | 145.9 | 145.9 | **145.9** |
-| initiated_per_10min | 71.96 | 73.96 | **72.96** |
-| off_ball_episodes_per_10min | 111.3 | 111.3 | **111.3** |
+| carrier_episodes_per_10min | 17.33 | 10 | **13.67** |
+| controlled_player_episodes_per_10min | 107.7 | 108.7 | **108.2** |
+| episodes_per_10min | 147 | 147 | **147** |
+| initiated_per_10min | 62.33 | 84.67 | **73.50** |
+| off_ball_episodes_per_10min | 119.7 | 119.7 | **119.7** |
 
 ### Goalkeeper
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| catch_share_pct | 16.67 | 22.22 | **19.44** |
+| catch_share_pct | 25 | 25 | **25** |
 | catches | 0.33 | 0.67 | **0.50** |
-| claims_non_save | 0.33 | 1 | **0.67** |
-| dive.count | 3.33 | 4 | **3.67** |
-| dive.down_max_ticks | 33 | 36.67 | **34.83** |
-| dive.down_mean_ticks | 19.53 | 20.96 | **20.24** |
-| dive.duration_max_ticks | 42.33 | 50 | **46.17** |
-| dive.duration_mean_ticks | 26.81 | 29.86 | **28.33** |
+| claims_non_save | 0 | 0.67 | **0.33** |
+| dive.count | 3 | 2.67 | **2.83** |
+| dive.down_max_ticks | 48 | 37.33 | **42.67** |
+| dive.down_mean_ticks | 28.20 | 23.08 | **25.64** |
+| dive.duration_max_ticks | 71.33 | 49 | **60.17** |
+| dive.duration_mean_ticks | 37.51 | 31.06 | **34.28** |
 | dive.frozen_ticks | 0 | 0 | **0** |
 | dive.frozen_ticks_per_10min | 0 | 0 | **0** |
-| dive.gt90_count | 0 | 0 | **0** |
-| dive.in_goal_scored_pct | 30.56 | 6.67 | **18.61** |
-| dive.live_ball_down.airborne_ticks_per_10min | 35.31 | 41.32 | **38.32** |
-| dive.live_ball_down.dead_ball_ticks_per_10min | 42.30 | 44.32 | **43.31** |
+| dive.gt90_count | 0.67 | 0.33 | **0.50** |
+| dive.in_goal_scored_pct | 51.11 | 44.44 | **47.78** |
+| dive.live_ball_down.airborne_ticks_per_10min | 24 | 34.67 | **29.33** |
+| dive.live_ball_down.dead_ball_ticks_per_10min | 28.33 | 41 | **34.67** |
 | dive.live_ball_down.gather_ticks_per_10min | 0 | 0 | **0** |
 | dive.live_ball_down.redive_ticks_per_10min | 0 | 0 | **0** |
-| dive.live_ball_down.scramble_ticks_per_10min | 14.33 | 8.32 | **11.32** |
-| dive.live_ball_down_ticks | 56.67 | 52.67 | **54.67** |
-| dive.live_ball_down_ticks_per_10min | 56.63 | 52.64 | **54.64** |
-| dive.per_10min | 3.33 | 4.00 | **3.66** |
+| dive.live_ball_down.scramble_ticks_per_10min | 1 | 3.67 | **2.33** |
+| dive.live_ball_down_ticks | 29.33 | 44.67 | **37** |
+| dive.live_ball_down_ticks_per_10min | 29.33 | 44.67 | **37** |
+| dive.per_10min | 3 | 2.67 | **2.83** |
 | dive.reset_by_kickoff_pct | 0 | 0 | **0** |
-| dive.to_normal_mean_ticks | 54.81 | 58.44 | **56.62** |
-| excursion_mean_s | 0.90 | 0.98 | **0.94** |
-| excursions_gt1s_per_10min | 1.00 | 2.00 | **1.50** |
-| gathers | 0.67 | 1.67 | **1.17** |
-| goals_conceded | 2 | 2.33 | **2.17** |
-| goals_conceded_gk_gt3m_off_line | 0 | 0.67 | **0.33** |
+| dive.to_normal_mean_ticks | 76.98 | 63.83 | **70.41** |
+| excursion_mean_s | 0.78 | 1.04 | **0.91** |
+| excursions_gt1s_per_10min | 0.33 | 1.33 | **0.83** |
+| gathers | 0.33 | 1.33 | **0.83** |
+| goals_conceded | 2.33 | 1 | **1.67** |
+| goals_conceded_gk_gt3m_off_line | 1.33 | 0.33 | **0.83** |
 | goals_conceded_no_shot_found | 0 | 0 | **0** |
 | hands.gt6s_count | 0 | 0 | **0** |
 | hands.gt8s_count | 0 | 0 | **0** |
-| hands.hold_max_s | 0.53 | 1.31 | **0.92** |
-| hands.hold_mean_s | 1.13 | 1.29 | **1.21** |
-| hands.holds | 0.67 | 1.33 | **1** |
-| line_dist_at_conceded_shot_mean_m | 2.28 | 2.96 | **2.62** |
-| line_dist_max_m | 7.14 | 7.72 | **7.43** |
-| line_dist_mean_m | 4.62 | 4.60 | **4.61** |
-| parries | 1.67 | 1.67 | **1.67** |
+| hands.hold_max_s | 0.94 | 0.99 | **0.97** |
+| hands.hold_mean_s | 2.83 | 1.20 | **2.01** |
+| hands.holds | 0.33 | 1 | **0.67** |
+| line_dist_at_conceded_shot_mean_m | 4.16 | 3.07 | **3.61** |
+| line_dist_max_m | 7.66 | 7.98 | **7.82** |
+| line_dist_mean_m | 4.62 | 4.58 | **4.60** |
+| parries | 0.33 | 1.33 | **0.83** |
 | parry_central_rest_pct | 0 | 0 | **0** |
-| pct_outside_6yd | 0.30 | 0.86 | **0.58** |
+| pct_outside_6yd | 0.40 | 0.88 | **0.64** |
 | pct_outside_box | 0 | 0 | **0** |
-| rebound_goals_conceded | 0.33 | 0 | **0.17** |
-| rush_count | 2.33 | 5.33 | **3.83** |
-| rush_per_10min | 2.33 | 5.33 | **3.83** |
-| saves | 2 | 2.33 | **2.17** |
-| tips_over | 0 | 0 | **0** |
+| rebound_goals_conceded | 0 | 0 | **0** |
+| rush_count | 3.33 | 5.33 | **4.33** |
+| rush_per_10min | 3.33 | 5.33 | **4.33** |
+| saves | 1 | 2.33 | **1.67** |
+| tips_over | 0.33 | 0.33 | **0.33** |
 
 ### Defence and shape
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| attacking.anchor_dist_m.defender | 16.79 | 17.77 | **17.28** |
-| attacking.anchor_dist_m.forward | 23.23 | 23.07 | **23.15** |
-| attacking.anchor_dist_m.goalkeeper | 2.22 | 2.25 | **2.23** |
-| attacking.anchor_dist_m.midfielder | 15.74 | 15.54 | **15.64** |
-| attacking.anchor_dist_shape_m.defender | 12.78 | 13.53 | **13.16** |
-| attacking.anchor_dist_shape_m.forward | 17.90 | 18.23 | **18.06** |
-| attacking.anchor_dist_shape_m.midfielder | 9.29 | 9.36 | **9.33** |
-| attacking.bbox_area_m2 | 1785.1 | 1792.5 | **1788.8** |
-| attacking.bbox_depth_m | 39.77 | 38.65 | **39.21** |
-| attacking.bbox_width_m | 43.72 | 44.81 | **44.27** |
-| attacking.length_m | 39.77 | 38.65 | **39.21** |
-| attacking.nearest_mate_mean_m | 11.75 | 11.92 | **11.84** |
-| attacking.nearest_mate_p10_m | 6.03 | 5.94 | **5.98** |
-| attacking.pct_of_open_play | 50.42 | 49.58 | **50** |
-| attacking.stretch_m | 18.71 | 18.58 | **18.65** |
-| attacking.width_m | 43.72 | 44.81 | **44.27** |
-| defending.anchor_dist_m.defender | 14.69 | 16.29 | **15.49** |
-| defending.anchor_dist_m.forward | 26.23 | 26.41 | **26.32** |
-| defending.anchor_dist_m.goalkeeper | 2.42 | 2.45 | **2.43** |
-| defending.anchor_dist_m.midfielder | 15.68 | 16.30 | **15.99** |
-| defending.anchor_dist_shape_m.defender | 13.64 | 14.46 | **14.05** |
-| defending.anchor_dist_shape_m.forward | 18.75 | 19.07 | **18.91** |
-| defending.anchor_dist_shape_m.midfielder | 8.84 | 9.05 | **8.94** |
-| defending.bbox_area_m2 | 1397.1 | 1361.1 | **1379.1** |
-| defending.bbox_depth_m | 35.87 | 34.52 | **35.19** |
-| defending.bbox_width_m | 37.49 | 37.55 | **37.52** |
-| defending.length_m | 35.87 | 34.52 | **35.19** |
-| defending.line_x_std_m | 4.91 | 4.45 | **4.68** |
-| defending.line_x_variance_m2 | 45.69 | 38.29 | **41.99** |
-| defending.nearest_mate_mean_m | 10.49 | 10.34 | **10.42** |
-| defending.nearest_mate_p10_m | 6.06 | 5.66 | **5.86** |
-| defending.pct_of_open_play | 49.58 | 50.42 | **50** |
-| defending.pct_outfield_behind_ball | 74.30 | 71.08 | **72.69** |
-| defending.stretch_m | 16.41 | 16.00 | **16.21** |
-| defending.swarm2_pct | 0.43 | 0.25 | **0.34** |
+| attacking.anchor_dist_m.defender | 18.27 | 17.36 | **17.82** |
+| attacking.anchor_dist_m.forward | 20.70 | 21.21 | **20.95** |
+| attacking.anchor_dist_m.goalkeeper | 2.23 | 2.26 | **2.24** |
+| attacking.anchor_dist_m.midfielder | 15.00 | 15.48 | **15.24** |
+| attacking.anchor_dist_shape_m.defender | 14.18 | 14.43 | **14.31** |
+| attacking.anchor_dist_shape_m.forward | 16.18 | 16.03 | **16.11** |
+| attacking.anchor_dist_shape_m.midfielder | 9.13 | 9.37 | **9.25** |
+| attacking.bbox_area_m2 | 1792.5 | 1736.4 | **1764.5** |
+| attacking.bbox_depth_m | 40.31 | 38.32 | **39.32** |
+| attacking.bbox_width_m | 43.46 | 43.97 | **43.72** |
+| attacking.length_m | 40.31 | 38.32 | **39.32** |
+| attacking.nearest_mate_mean_m | 11.86 | 11.64 | **11.75** |
+| attacking.nearest_mate_p10_m | 6.21 | 5.76 | **5.99** |
+| attacking.pct_of_open_play | 51.08 | 48.92 | **50** |
+| attacking.stretch_m | 18.78 | 18.31 | **18.54** |
+| attacking.width_m | 43.46 | 43.97 | **43.72** |
+| defending.anchor_dist_m.defender | 16.49 | 16.41 | **16.45** |
+| defending.anchor_dist_m.forward | 23.54 | 24.24 | **23.89** |
+| defending.anchor_dist_m.goalkeeper | 2.46 | 2.50 | **2.48** |
+| defending.anchor_dist_m.midfielder | 15.42 | 16.56 | **15.99** |
+| defending.anchor_dist_shape_m.defender | 14.72 | 15.22 | **14.97** |
+| defending.anchor_dist_shape_m.forward | 17.35 | 17.41 | **17.38** |
+| defending.anchor_dist_shape_m.midfielder | 9.04 | 9.41 | **9.22** |
+| defending.bbox_area_m2 | 1457.1 | 1382.4 | **1419.8** |
+| defending.bbox_depth_m | 37.22 | 34.86 | **36.04** |
+| defending.bbox_width_m | 37.71 | 38.01 | **37.86** |
+| defending.length_m | 37.22 | 34.86 | **36.04** |
+| defending.line_x_std_m | 5.24 | 4.76 | **5.00** |
+| defending.line_x_variance_m2 | 48.98 | 39.61 | **44.29** |
+| defending.nearest_mate_mean_m | 10.80 | 10.39 | **10.60** |
+| defending.nearest_mate_p10_m | 6.34 | 5.48 | **5.91** |
+| defending.pct_of_open_play | 48.92 | 51.08 | **50** |
+| defending.pct_outfield_behind_ball | 73.48 | 68.62 | **71.05** |
+| defending.stretch_m | 16.68 | 16.08 | **16.38** |
+| defending.swarm2_pct | 0.14 | 0.23 | **0.19** |
 | defending.swarm3_pct | 0 | 0 | **0** |
-| defending.width_m | 37.49 | 37.55 | **37.52** |
+| defending.width_m | 37.71 | 38.01 | **37.86** |
 
 ### Defensive transition
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| count_per_10min | 30.65 | 34.98 | **32.81** |
-| counterpress_pct | 59.29 | 55.87 | **57.58** |
-| forward_recovery_speed_mps_0_5s | 7.01 | 7.05 | **7.03** |
-| forward_sprint_share_0_5s | 65.56 | 66.07 | **65.81** |
-| forward_sprint_share_0_5s_7mps | 56.67 | 59.27 | **57.97** |
-| forwards_staying_high_mean | 1.57 | 1.47 | **1.52** |
-| in_shape_at_turnover_pct | 68.25 | 54.31 | **61.28** |
-| mid_recovery_speed_mps_0_5s | 6.51 | 6.46 | **6.48** |
-| mid_sprint_share_0_5s | 60.07 | 57.71 | **58.89** |
-| mid_sprint_share_0_5s_7mps | 50.52 | 47.53 | **49.03** |
-| outfield_stamina_end_permille | 906.8 | 896.1 | **901.5** |
-| pct_outfield_behind_ball_at_3s | 73.65 | 69.54 | **71.60** |
-| pct_outfield_behind_ball_at_6s | 71.16 | 74.06 | **72.61** |
+| count_per_10min | 32 | 30.67 | **31.33** |
+| counterpress_pct | 66.55 | 69.68 | **68.11** |
+| forward_recovery_speed_mps_0_5s | 6.84 | 6.65 | **6.74** |
+| forward_sprint_share_0_5s | 63.81 | 60.26 | **62.03** |
+| forward_sprint_share_0_5s_7mps | 55.11 | 51.10 | **53.10** |
+| forwards_staying_high_mean | 1.48 | 1.85 | **1.66** |
+| in_shape_at_turnover_pct | 57.55 | 60.23 | **58.89** |
+| mid_recovery_speed_mps_0_5s | 6.10 | 6.11 | **6.10** |
+| mid_sprint_share_0_5s | 53.88 | 54.14 | **54.01** |
+| mid_sprint_share_0_5s_7mps | 42.21 | 40.94 | **41.57** |
+| outfield_stamina_end_permille | 887.4 | 884.9 | **886.2** |
+| pct_outfield_behind_ball_at_3s | 77.78 | 70.06 | **73.92** |
+| pct_outfield_behind_ball_at_6s | 75.43 | 71.45 | **73.44** |
 | time_to_shape_capped_pct | 0 | 0 | **0** |
-| time_to_shape_excluded_pct | 8.09 | 15.96 | **12.03** |
-| time_to_shape_s | 0.84 | 1.16 | **1.00** |
+| time_to_shape_excluded_pct | 11.43 | 15.58 | **13.51** |
+| time_to_shape_s | 0.89 | 0.93 | **0.91** |
 | time_to_shape_static_capped_pct | 0 | 0 | **0** |
-| time_to_shape_static_excluded_pct | 17.21 | 27.43 | **22.32** |
-| time_to_shape_static_s | 0.53 | 0.70 | **0.62** |
+| time_to_shape_static_excluded_pct | 15.54 | 29.68 | **22.61** |
+| time_to_shape_static_s | 0.57 | 0.67 | **0.62** |
 
 ### Attacking support
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| carrier_pct_of_open_play | 18.28 | 16.68 | **17.48** |
-| cluster_pct | 3.91 | 4.38 | **4.14** |
-| depth_m | 39.20 | 37.06 | **38.13** |
-| forward_options_mean | 0.53 | 0.59 | **0.56** |
-| nearest_option_dist_m | 13.18 | 13.29 | **13.24** |
-| open_options_mean | 3.28 | 3.41 | **3.34** |
+| carrier_pct_of_open_play | 19.59 | 15.77 | **17.68** |
+| cluster_pct | 3.25 | 3.94 | **3.59** |
+| depth_m | 39.32 | 37.18 | **38.25** |
+| forward_options_mean | 0.47 | 0.62 | **0.55** |
+| nearest_option_dist_m | 13.19 | 12.98 | **13.09** |
+| open_options_mean | 3.11 | 3.67 | **3.39** |
 | open_options_p10 | 0 | 0 | **0** |
-| pass_target_open_pct | 69.94 | 66.34 | **68.14** |
-| passes_completed_tracked | 130 | 124.3 | **127.2** |
-| release_pass_completed_pct | 33.33 | 11.11 | **22.22** |
-| releases_per_10min | 1 | 3.33 | **2.17** |
+| pass_target_open_pct | 62.25 | 67.91 | **65.08** |
+| passes_completed_tracked | 127 | 116.7 | **121.8** |
+| release_pass_completed_pct | 66.67 | 11.11 | **38.89** |
+| releases_per_10min | 2.33 | 2.33 | **2.33** |
 | run_abandon_per_10min | 0 | 0 | **0** |
-| runs_in_behind_per_10min | 1.33 | 0.67 | **1.00** |
-| ticks_with_le1_option_pct | 26.41 | 24.95 | **25.68** |
-| width_m | 43.18 | 44.36 | **43.77** |
+| runs_in_behind_per_10min | 0.33 | 0 | **0.17** |
+| ticks_with_le1_option_pct | 31.28 | 21.34 | **26.31** |
+| width_m | 43.15 | 43.11 | **43.13** |
 
 ### Movement smoothness
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| accel_from_pos_mean_mps2 | 11.40 | 11.39 | **11.40** |
-| accel_gt10_pct | 42.38 | 42.50 | **42.44** |
-| accel_mean_mps2 | 11.37 | 11.36 | **11.36** |
-| class_time_pct.0 | 6.32 | 6.18 | **6.25** |
-| class_time_pct.1 | 2.77 | 2.96 | **2.87** |
-| class_time_pct.2 | 68.81 | 70.05 | **69.43** |
-| class_time_pct.3 | 22.09 | 20.82 | **21.45** |
-| dspeed_max_mps_per_tick | 6.48 | 6.55 | **6.52** |
-| heading_change_p95_deg_per_tick_gt3mps | 4.09 | 4.14 | **4.12** |
-| heading_change_pct.0_10 | 98.54 | 98.51 | **98.52** |
-| heading_change_pct.10_45 | 1.46 | 1.49 | **1.47** |
+| accel_from_pos_mean_mps2 | 10.17 | 10.26 | **10.21** |
+| accel_gt10_pct | 35.78 | 36.23 | **36.01** |
+| accel_mean_mps2 | 10.13 | 10.23 | **10.18** |
+| class_time_pct.0 | 6.46 | 6.16 | **6.31** |
+| class_time_pct.1 | 2.62 | 3.01 | **2.82** |
+| class_time_pct.2 | 71.09 | 72.21 | **71.65** |
+| class_time_pct.3 | 19.82 | 18.61 | **19.21** |
+| dspeed_max_mps_per_tick | 6.51 | 6.57 | **6.54** |
+| heading_change_p95_deg_per_tick_gt3mps | 3.85 | 3.78 | **3.81** |
+| heading_change_pct.0_10 | 98.61 | 98.59 | **98.60** |
+| heading_change_pct.10_45 | 1.38 | 1.40 | **1.39** |
 | heading_change_pct.45_90 | 0.01 | 0.01 | **0.01** |
-| heading_change_pct.gt90 | 0.00 | 0.00 | **0.00** |
-| heading_sign_flips_per_player_min | 6.94 | 6.71 | **6.83** |
-| lateral_accel_mean_mps2 | 7.19 | 7.19 | **7.19** |
-| reversals_per_player_min | 0.01 | 0.01 | **0.01** |
-| side_flips_by_class.0_per_player_min | 110.6 | 104.2 | **107.4** |
-| side_flips_by_class.0_share_pct | 38.58 | 36.65 | **37.62** |
-| side_flips_by_class.1_per_player_min | 32.83 | 30.52 | **31.68** |
-| side_flips_by_class.1_share_pct | 5.02 | 5.14 | **5.08** |
-| side_flips_by_class.2_per_player_min | 11.73 | 11.34 | **11.54** |
-| side_flips_by_class.2_share_pct | 44.56 | 45.29 | **44.92** |
-| side_flips_by_class.3_per_player_min | 9.71 | 10.91 | **10.31** |
-| side_flips_by_class.3_share_pct | 11.84 | 12.92 | **12.38** |
-| side_flips_cause.desired_per_player_min | 6.93 | 6.38 | **6.65** |
-| side_flips_cause.filter_per_player_min | 9.49 | 9.41 | **9.45** |
-| side_flips_cause.limiter_per_player_min | 0.89 | 0.87 | **0.88** |
-| side_flips_cause.sampler_per_player_min | 0.81 | 0.89 | **0.85** |
-| side_flips_per_player_min | 18.12 | 17.55 | **17.84** |
-| side_flips_schmitt_per_player_min | 37.18 | 36.00 | **36.59** |
-| side_flips_speed_ge3_per_player_min | 20.13 | 19.16 | **19.65** |
-| side_flips_speed_lt3_per_player_min | 10.80 | 11.43 | **11.12** |
-| speed_oscillation_pct | 3.56 | 3.62 | **3.59** |
-| turn_rate_mean_deg_per_s | 88.84 | 89.40 | **89.12** |
+| heading_change_pct.gt90 | 0.00 | 0 | **0.00** |
+| heading_sign_flips_per_player_min | 6.73 | 6.58 | **6.66** |
+| lateral_accel_mean_mps2 | 6.23 | 6.18 | **6.20** |
+| reversals_per_player_min | 0.02 | 0 | **0.01** |
+| side_flips_by_class.0_per_player_min | 107.0 | 102.9 | **105.0** |
+| side_flips_by_class.0_share_pct | 41.93 | 39.26 | **40.59** |
+| side_flips_by_class.1_per_player_min | 31.14 | 34.37 | **32.75** |
+| side_flips_by_class.1_share_pct | 4.94 | 6.40 | **5.67** |
+| side_flips_by_class.2_per_player_min | 9.91 | 9.82 | **9.86** |
+| side_flips_by_class.2_share_pct | 42.69 | 43.82 | **43.25** |
+| side_flips_by_class.3_per_player_min | 8.69 | 9.15 | **8.92** |
+| side_flips_by_class.3_share_pct | 10.44 | 10.52 | **10.48** |
+| side_flips_cause.desired_per_player_min | 6.98 | 6.22 | **6.60** |
+| side_flips_cause.filter_per_player_min | 8.02 | 8.27 | **8.14** |
+| side_flips_cause.limiter_per_player_min | 0.74 | 0.98 | **0.86** |
+| side_flips_cause.sampler_per_player_min | 0.77 | 0.69 | **0.73** |
+| side_flips_per_player_min | 16.50 | 16.17 | **16.34** |
+| side_flips_schmitt_per_player_min | 35.81 | 34.79 | **35.30** |
+| side_flips_speed_ge3_per_player_min | 18.49 | 17.48 | **17.99** |
+| side_flips_speed_lt3_per_player_min | 10.08 | 11.75 | **10.92** |
+| speed_oscillation_pct | 3.52 | 3.53 | **3.53** |
+| turn_rate_mean_deg_per_s | 82.15 | 80.89 | **81.52** |
 
 ### Collisions and push-out
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| any.depth_max_m | 0.00 | 0.00 | **0.00** |
-| any.depth_mean_m | 0.00 | 0.00 | **0.00** |
-| any.events_per_min | 0.03 | 0.03 | **0.03** |
+| any.depth_max_m | 0.15 | 0.15 | **0.15** |
+| any.depth_mean_m | 0.09 | 0.09 | **0.09** |
+| any.events_per_min | 0.13 | 0.13 | **0.13** |
 | any.stuck_mean_ticks | 0 | 0 | **0** |
 | any.stuck_pairs | 0 | 0 | **0** |
-| any.ticks_gt1cm_per_min | 0 | 0 | **0** |
-| any.ticks_per_min | 0.03 | 0.03 | **0.03** |
-| correction_vel_corrected_p50_mps | 0.36 | 0.41 | **0.38** |
-| correction_vel_corrected_p99_mps | 12.54 | 11.79 | **12.16** |
+| any.ticks_gt1cm_per_min | 0.13 | 0.13 | **0.13** |
+| any.ticks_per_min | 0.17 | 0.17 | **0.17** |
+| correction_vel_corrected_p50_mps | 0.34 | 0.34 | **0.34** |
+| correction_vel_corrected_p99_mps | 12.53 | 12.25 | **12.39** |
 | correction_vel_corrected_pct | 0.06 | 0.06 | **0.06** |
-| correction_vel_max_mps | 13.32 | 12.63 | **12.98** |
+| correction_vel_max_mps | 13.48 | 13.77 | **13.62** |
 | correction_vel_p50_mps | 0.00 | 0.00 | **0.00** |
 | correction_vel_p95_mps | 0.00 | 0.00 | **0.00** |
 | correction_vel_p99_mps | 0.00 | 0.00 | **0.00** |
-| correction_vel_pct_gt_0_3 | 0.03 | 0.04 | **0.04** |
-| opponent.depth_max_m | 0.00 | 0.00 | **0.00** |
-| opponent.depth_mean_m | 0.00 | 0.00 | **0.00** |
-| opponent.events_per_min | 0.03 | 0.03 | **0.03** |
+| correction_vel_pct_gt_0_3 | 0.03 | 0.03 | **0.03** |
+| opponent.depth_max_m | 0 | 0 | **0** |
+| opponent.depth_mean_m | 0 | 0 | **0** |
+| opponent.events_per_min | 0 | 0 | **0** |
 | opponent.stuck_mean_ticks | 0 | 0 | **0** |
 | opponent.stuck_pairs | 0 | 0 | **0** |
 | opponent.ticks_gt1cm_per_min | 0 | 0 | **0** |
-| opponent.ticks_per_min | 0.03 | 0.03 | **0.03** |
+| opponent.ticks_per_min | 0 | 0 | **0** |
+| teammate.depth_max_m | 0 | 0.15 | **0.07** |
+| teammate.depth_mean_m | 0 | 0.09 | **0.04** |
+| teammate.events_per_min | 0 | 0.13 | **0.07** |
+| teammate.stuck_mean_ticks | 0 | 0 | **0** |
+| teammate.stuck_pairs | 0 | 0 | **0** |
+| teammate.ticks_gt1cm_per_min | 0 | 0.13 | **0.07** |
+| teammate.ticks_per_min | 0 | 0.17 | **0.08** |
+
+### Collision depth
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| depth.carrier_ticks_gt10cm_per_10min | 0 | 0 | **0** |
+| depth.carrier_ticks_gt5cm_per_10min | 0 | 0 | **0** |
+| depth.jostle_pair_ticks_per_10min | 0 | 0 | **0** |
+| depth.max_cm | 14.67 | 14.67 | **14.67** |
+| depth.mean_cm | 13.09 | 13.09 | **13.09** |
+| depth.restart_onset_episodes_per_10min | 1.33 | 1.33 | **1.33** |
+| depth.running_ticks_gt10cm_per_10min | 0 | 0 | **0** |
+| depth.running_ticks_gt5cm_per_10min | 0 | 0 | **0** |
+| depth.ticks_gt10cm_per_10min | 1 | 1 | **1** |
+| depth.ticks_gt5cm_per_10min | 1.33 | 1.33 | **1.33** |
+
+### Coordination
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| cruise_over72_pct | 37.97 | 39.99 | **38.98** |
+| dual_chaser_pct_of_loose | 14.36 | 16.85 | **15.61** |
+| dual_chaser_ticks_per_min | 332.0 | 389 | **360.5** |
+| engagers3_pct_of_carrier_ticks | 0.08 | 0.02 | **0.05** |
+| engagers3_ticks_per_min | 0.47 | 0.17 | **0.32** |
+| mark_steal_per_defender_min | 0.06 | 0.22 | **0.14** |
+| max_simultaneous_chasers | 4 | 4 | **4** |
+
+### Aerial
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| headers | 26.33 | 28.33 | **27.33** |
+| headers_clear | 0.67 | 0.67 | **0.67** |
+| headers_pass | 24.67 | 26.33 | **25.50** |
+| headers_shot | 1 | 1.33 | **1.17** |
+| jumps_gk | 1.33 | 2.33 | **1.83** |
+| jumps_outfield | 62.67 | 64.67 | **63.67** |
+| max_airborne_outfield | 1 | 1 | **1** |
+
+### Team shape vs envelope (teams mean)
+
+| metric | in possession | out of possession | 11v11 envelope (m) |
+|---|---:|---:|---|
+| length_m | 39.32 | 36.04 | 31-46 |
+| width_m | 43.72 | 37.86 | 35-48 |
+| stretch_m | 18.54 (outside) | 16.38 (outside) | 7-16 |
+| nearest_mate_mean_m | 11.75 | 10.60 | none published (in-possession mean near 9-10 m, estimate) |
+| nearest_mate_p10_m | 5.99 | 5.91 | none published (in-possession mean near 9-10 m, estimate) |
+
+Envelope: peer-reviewed 11v11 ranges (length 31-46 m, width 35-48 m, stretch index 7-16 m) quoted in the research report; the report's tighter targets are 31-36 / 35-40 / 7-10 m out of possession and 40-46 / 42-48 / 12-16 m in possession (estimates).
+
+## 11v11 professional vs autopilot-professional (10 min x 3 seeds from 1)
+
+Command: `psfc-replay analyze --format 11v11 --seeds 3 --seed-base 1 --minutes 10 --home-difficulty professional --away-difficulty professional --away-controller autopilot`
+
+Gameplay version: `0.1.0-5v5`
+
+| seed | final state_hash | score (H-A) |
+|---|---|---|
+| 1 | `8d32705efbcae4af` | |
+| 2 | `6ff2f71f5c5533e8` | |
+| 3 | `290682e64ecbd87d` | |
+
+Match meta (mean over seeds): goals_total = 3.67, open_play_minutes = 10, open_play_pct_of_ticks = 95.47, shots_total = 17.33, ticks_simulated = 37714.7
+
+### Match
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| fouls | 1.67 | 2.33 | **2** |
+| goals | 1.67 | 2 | **1.83** |
+| offsides | 0.33 | 0 | **0.17** |
+| passes_completed_pct | 79.64 | 79.30 | **79.47** |
+| possession_pct | 52.52 | 47.48 | **50** |
+| shots | 9.67 | 7.67 | **8.67** |
+| shots_on_target | 4.67 | 4 | **4.33** |
+
+### Shooting and xG
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| count | 9.67 | 7.67 | **8.67** |
+| goals_per_shot | 0.18 | 0.31 | **0.24** |
+| mean_distance_m | 12.73 | 12.11 | **12.42** |
+| outside_box_pct | 0 | 0 | **0** |
+| penalties | 0 | 0 | **0** |
+| per_10min | 9.67 | 7.67 | **8.67** |
+| sot_pct | 50 | 54.04 | **52.02** |
+| xg | 1.61 | 1.26 | **1.43** |
+| xg_per_10min | 1.61 | 1.26 | **1.43** |
+| xg_per_shot | 0.17 | 0.17 | **0.17** |
+
+### Pass mix and completion
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| attempts_per_10min | 153 | 155 | **154** |
+| clearances_per_10min | 7.67 | 5.67 | **6.67** |
+| completion.ground_pct | 91.18 | 90.95 | **91.07** |
+| completion.lofted_pct | 38.74 | 32.10 | **35.42** |
+| completion.switch_pct | 0 | 0 | **0** |
+| completion.through_pct | 87.14 | 87.19 | **87.16** |
+| completion_pct | 76.70 | 72.32 | **74.51** |
+| forward_share_pct | 62.49 | 61.11 | **61.80** |
+| ground_share_pct | 39.89 | 37.65 | **38.77** |
+| intercepted_pct | 21.34 | 24.66 | **23.00** |
+| lofted_share_pct | 24.82 | 29.58 | **27.20** |
+| mean_length_m | 16.35 | 15.85 | **16.10** |
+| restart_passes_per_10min | 8.33 | 7.33 | **7.83** |
+| switch_share_pct | 0.66 | 0.21 | **0.44** |
+| through_share_pct | 35.29 | 32.77 | **34.03** |
+
+### Defending: tackles and interceptions
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| interception_events_per_10min | 25.67 | 26.67 | **26.17** |
+| interceptions_per_10min | 38 | 32.67 | **35.33** |
+| tackle_attempts_per_10min | 18 | 21.67 | **19.83** |
+| tackle_success_pct | 52.20 | 56.83 | **54.52** |
+| tackles_won_per_10min | 9 | 12 | **10.50** |
+
+### Closing down and pressure
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| closing_down_mean_s | 0.30 | 0.34 | **0.32** |
+| closing_down_median_s | 0.03 | 0.04 | **0.03** |
+| closing_down_unpressed_pct | 47.35 | 50.14 | **48.74** |
+| pressure_share_pct | 30.20 | 31.19 | **30.70** |
+| receptions_per_10min | 169.7 | 175.3 | **172.5** |
+
+### Punishing errors
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| goal_pct_of_high_turnovers | 9.79 | 11.01 | **10.40** |
+| goals_within_10s_per_10min | 1 | 1 | **1** |
+| high_turnovers_won_per_10min | 11.33 | 12 | **11.67** |
+| shot_pct_of_high_turnovers | 38.86 | 26.36 | **32.61** |
+| shots_within_10s_per_10min | 4.33 | 3 | **3.67** |
+
+### Referee events
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| advantages_played | 1.33 | 0.33 | **0.83** |
+| blue_cards | 0 | 0 | **0** |
+| fouls | 1.67 | 2.33 | **2** |
+| fouls.challenge_per_10min | 1 | 1.33 | **1.17** |
+| fouls.double_touch_per_10min | 0 | 0 | **0** |
+| fouls.holding_pushing_per_10min | 0 | 0.67 | **0.33** |
+| fouls.impeding_per_10min | 0.67 | 0.33 | **0.50** |
+| fouls.other_per_10min | 0 | 0 | **0** |
+| fouls_per_10min | 1.67 | 2.33 | **2** |
+| fouls_per_yellow | NaN | 3 | **3** |
+| keeper_8s | 0 | 0 | **0** |
+| penalties_awarded | 0 | 0 | **0** |
+| penalties_conceded | 0 | 0 | **0** |
+| red_cards | 0 | 0 | **0** |
+| red_cards_per_10min | 0 | 0 | **0** |
+| yellow_cards | 0 | 0.33 | **0.17** |
+| yellow_cards_per_10min | 0 | 0.33 | **0.17** |
+
+### Contact episodes
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| carrier_episodes_per_10min | 20.67 | 13 | **16.83** |
+| controlled_player_episodes_per_10min | 107 | 107.7 | **107.3** |
+| episodes_per_10min | 145.7 | 145.7 | **145.7** |
+| initiated_per_10min | 65.33 | 80.33 | **72.83** |
+| off_ball_episodes_per_10min | 112 | 112 | **112** |
+
+### Goalkeeper
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| catch_share_pct | 14.29 | 47.22 | **30.75** |
+| catches | 1 | 2 | **1.50** |
+| claims_non_save | 0 | 1.33 | **0.67** |
+| dive.count | 4.67 | 5.67 | **5.17** |
+| dive.down_max_ticks | 42.67 | 47.67 | **45.17** |
+| dive.down_mean_ticks | 21.41 | 25.99 | **23.70** |
+| dive.duration_max_ticks | 54.33 | 70 | **62.17** |
+| dive.duration_mean_ticks | 30.13 | 36.81 | **33.47** |
+| dive.frozen_ticks | 0 | 0 | **0** |
+| dive.frozen_ticks_per_10min | 0 | 0 | **0** |
+| dive.gt90_count | 0.33 | 0.67 | **0.50** |
+| dive.in_goal_scored_pct | 43.65 | 21.48 | **32.57** |
+| dive.live_ball_down.airborne_ticks_per_10min | 47 | 53 | **50** |
+| dive.live_ball_down.dead_ball_ticks_per_10min | 61 | 65.33 | **63.17** |
+| dive.live_ball_down.gather_ticks_per_10min | 0 | 0 | **0** |
+| dive.live_ball_down.redive_ticks_per_10min | 0 | 0 | **0** |
+| dive.live_ball_down.scramble_ticks_per_10min | 3.33 | 7.67 | **5.50** |
+| dive.live_ball_down_ticks | 64.33 | 73 | **68.67** |
+| dive.live_ball_down_ticks_per_10min | 64.33 | 73 | **68.67** |
+| dive.per_10min | 4.67 | 5.67 | **5.17** |
+| dive.reset_by_kickoff_pct | 0 | 0 | **0** |
+| dive.to_normal_mean_ticks | 59.73 | 72.57 | **66.15** |
+| excursion_mean_s | 1.28 | 0.77 | **1.03** |
+| excursions_gt1s_per_10min | 3 | 1.33 | **2.17** |
+| gathers | 1 | 3.33 | **2.17** |
+| goals_conceded | 2 | 1.67 | **1.83** |
+| goals_conceded_gk_gt3m_off_line | 1.33 | 1.33 | **1.33** |
+| goals_conceded_no_shot_found | 0 | 0 | **0** |
+| hands.gt6s_count | 0 | 0 | **0** |
+| hands.gt8s_count | 0 | 0 | **0** |
+| hands.hold_max_s | 0.93 | 1.72 | **1.32** |
+| hands.hold_mean_s | 1.90 | 1.27 | **1.59** |
+| hands.holds | 1 | 3.33 | **2.17** |
+| line_dist_at_conceded_shot_mean_m | 4.13 | 3.42 | **3.77** |
+| line_dist_max_m | 7.88 | 7.39 | **7.64** |
+| line_dist_mean_m | 4.59 | 4.51 | **4.55** |
+| parries | 1.67 | 1.33 | **1.50** |
+| parry_central_rest_pct | 0 | 0 | **0** |
+| pct_outside_6yd | 1.02 | 0.56 | **0.79** |
+| pct_outside_box | 0 | 0 | **0** |
+| rebound_goals_conceded | 0 | 0 | **0** |
+| rush_count | 4.67 | 4.33 | **4.50** |
+| rush_per_10min | 4.67 | 4.33 | **4.50** |
+| saves | 3.67 | 4 | **3.83** |
+| tips_over | 1 | 0.67 | **0.83** |
+
+### Defence and shape
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| attacking.anchor_dist_m.defender | 20.52 | 19.65 | **20.08** |
+| attacking.anchor_dist_m.forward | 21.73 | 22.30 | **22.02** |
+| attacking.anchor_dist_m.goalkeeper | 2.25 | 2.25 | **2.25** |
+| attacking.anchor_dist_m.midfielder | 16.06 | 16.10 | **16.08** |
+| attacking.anchor_dist_shape_m.defender | 16.65 | 15.31 | **15.98** |
+| attacking.anchor_dist_shape_m.forward | 16.56 | 17.03 | **16.80** |
+| attacking.anchor_dist_shape_m.midfielder | 9.93 | 9.29 | **9.61** |
+| attacking.bbox_area_m2 | 1812.3 | 1815.8 | **1814.0** |
+| attacking.bbox_depth_m | 40.37 | 39.37 | **39.87** |
+| attacking.bbox_width_m | 43.79 | 44.69 | **44.24** |
+| attacking.length_m | 40.37 | 39.37 | **39.87** |
+| attacking.nearest_mate_mean_m | 12.02 | 11.90 | **11.96** |
+| attacking.nearest_mate_p10_m | 6.31 | 5.93 | **6.12** |
+| attacking.pct_of_open_play | 49.56 | 50.44 | **50** |
+| attacking.stretch_m | 18.86 | 18.72 | **18.79** |
+| attacking.width_m | 43.79 | 44.69 | **44.24** |
+| defending.anchor_dist_m.defender | 18.10 | 17.48 | **17.79** |
+| defending.anchor_dist_m.forward | 25.62 | 25.53 | **25.57** |
+| defending.anchor_dist_m.goalkeeper | 2.47 | 2.44 | **2.46** |
+| defending.anchor_dist_m.midfielder | 16.64 | 16.72 | **16.68** |
+| defending.anchor_dist_shape_m.defender | 16.84 | 15.78 | **16.31** |
+| defending.anchor_dist_shape_m.forward | 17.79 | 18.05 | **17.92** |
+| defending.anchor_dist_shape_m.midfielder | 9.56 | 9.04 | **9.30** |
+| defending.bbox_area_m2 | 1439.9 | 1366.9 | **1403.4** |
+| defending.bbox_depth_m | 36.92 | 34.59 | **35.75** |
+| defending.bbox_width_m | 37.49 | 37.70 | **37.59** |
+| defending.length_m | 36.92 | 34.59 | **35.75** |
+| defending.line_x_std_m | 5.05 | 4.71 | **4.88** |
+| defending.line_x_variance_m2 | 47.90 | 40.84 | **44.37** |
+| defending.nearest_mate_mean_m | 10.80 | 10.40 | **10.60** |
+| defending.nearest_mate_p10_m | 6.09 | 5.70 | **5.90** |
+| defending.pct_of_open_play | 50.44 | 49.56 | **50** |
+| defending.pct_outfield_behind_ball | 72.75 | 69.80 | **71.28** |
+| defending.stretch_m | 16.65 | 15.97 | **16.31** |
+| defending.swarm2_pct | 0.15 | 0.07 | **0.11** |
+| defending.swarm3_pct | 0 | 0 | **0** |
+| defending.width_m | 37.49 | 37.70 | **37.59** |
+
+### Defensive transition
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| count_per_10min | 31 | 29.33 | **30.17** |
+| counterpress_pct | 62.31 | 58.89 | **60.60** |
+| forward_recovery_speed_mps_0_5s | 6.75 | 6.92 | **6.83** |
+| forward_sprint_share_0_5s | 62.44 | 66.17 | **64.30** |
+| forward_sprint_share_0_5s_7mps | 53.23 | 56.42 | **54.82** |
+| forwards_staying_high_mean | 1.70 | 1.59 | **1.65** |
+| in_shape_at_turnover_pct | 59.55 | 53.11 | **56.33** |
+| mid_recovery_speed_mps_0_5s | 5.98 | 6.16 | **6.07** |
+| mid_sprint_share_0_5s | 52.11 | 55.22 | **53.66** |
+| mid_sprint_share_0_5s_7mps | 39.97 | 42.88 | **41.42** |
+| outfield_stamina_end_permille | 894.8 | 890.8 | **892.8** |
+| pct_outfield_behind_ball_at_3s | 73.38 | 67.98 | **70.68** |
+| pct_outfield_behind_ball_at_6s | 73.33 | 68.57 | **70.95** |
+| time_to_shape_capped_pct | 0 | 0 | **0** |
+| time_to_shape_excluded_pct | 7.01 | 17.06 | **12.04** |
+| time_to_shape_s | 0.89 | 1.14 | **1.02** |
+| time_to_shape_static_capped_pct | 0 | 0 | **0** |
+| time_to_shape_static_excluded_pct | 18.47 | 30.79 | **24.63** |
+| time_to_shape_static_s | 0.50 | 0.61 | **0.56** |
+
+### Attacking support
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| carrier_pct_of_open_play | 19.09 | 16.74 | **17.92** |
+| cluster_pct | 3.63 | 4.51 | **4.07** |
+| depth_m | 39.74 | 38.36 | **39.05** |
+| forward_options_mean | 0.54 | 0.58 | **0.56** |
+| nearest_option_dist_m | 13.22 | 13.32 | **13.27** |
+| open_options_mean | 3.22 | 3.33 | **3.28** |
+| open_options_p10 | 0 | 0 | **0** |
+| pass_target_open_pct | 65.81 | 61.02 | **63.41** |
+| passes_completed_tracked | 118 | 110.7 | **114.3** |
+| release_pass_completed_pct | 35.56 | 27.78 | **31.67** |
+| releases_per_10min | 4 | 2.67 | **3.33** |
+| run_abandon_per_10min | 0 | 0 | **0** |
+| runs_in_behind_per_10min | 2 | 1 | **1.50** |
+| ticks_with_le1_option_pct | 28.95 | 26.28 | **27.61** |
+| width_m | 43.64 | 44.27 | **43.95** |
+
+### Movement smoothness
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| accel_from_pos_mean_mps2 | 10.06 | 10.14 | **10.10** |
+| accel_gt10_pct | 35.19 | 35.61 | **35.40** |
+| accel_mean_mps2 | 10.03 | 10.12 | **10.07** |
+| class_time_pct.0 | 6.36 | 6.24 | **6.30** |
+| class_time_pct.1 | 2.75 | 2.90 | **2.82** |
+| class_time_pct.2 | 70.96 | 72.74 | **71.85** |
+| class_time_pct.3 | 19.93 | 18.12 | **19.03** |
+| dspeed_max_mps_per_tick | 7.01 | 6.45 | **6.73** |
+| heading_change_p95_deg_per_tick_gt3mps | 3.78 | 3.77 | **3.78** |
+| heading_change_pct.0_10 | 98.68 | 98.67 | **98.68** |
+| heading_change_pct.10_45 | 1.31 | 1.32 | **1.31** |
+| heading_change_pct.45_90 | 0.01 | 0.01 | **0.01** |
+| heading_change_pct.gt90 | 0.00 | 0 | **0.00** |
+| heading_sign_flips_per_player_min | 6.36 | 6.61 | **6.48** |
+| lateral_accel_mean_mps2 | 6.08 | 6.07 | **6.07** |
+| reversals_per_player_min | 0.01 | 0 | **0.00** |
+| side_flips_by_class.0_per_player_min | 100.1 | 100.0 | **100.1** |
+| side_flips_by_class.0_share_pct | 40.56 | 39.52 | **40.04** |
+| side_flips_by_class.1_per_player_min | 29.49 | 28.42 | **28.95** |
+| side_flips_by_class.1_share_pct | 5.15 | 5.18 | **5.16** |
+| side_flips_by_class.2_per_player_min | 9.78 | 9.91 | **9.85** |
+| side_flips_by_class.2_share_pct | 44.20 | 45.75 | **44.97** |
+| side_flips_by_class.3_per_player_min | 7.92 | 8.33 | **8.13** |
+| side_flips_by_class.3_share_pct | 10.08 | 9.56 | **9.82** |
+| side_flips_cause.desired_per_player_min | 6.36 | 6.55 | **6.45** |
+| side_flips_cause.filter_per_player_min | 7.78 | 7.79 | **7.78** |
+| side_flips_cause.limiter_per_player_min | 0.83 | 0.84 | **0.84** |
+| side_flips_cause.sampler_per_player_min | 0.72 | 0.62 | **0.67** |
+| side_flips_per_player_min | 15.69 | 15.79 | **15.74** |
+| side_flips_schmitt_per_player_min | 33.42 | 33.29 | **33.36** |
+| side_flips_speed_ge3_per_player_min | 17.67 | 17.54 | **17.60** |
+| side_flips_speed_lt3_per_player_min | 9.53 | 10.16 | **9.84** |
+| speed_oscillation_pct | 3.46 | 3.56 | **3.51** |
+| turn_rate_mean_deg_per_s | 79.86 | 79.46 | **79.66** |
+
+### Collisions and push-out
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| any.depth_max_m | 0 | 0 | **0** |
+| any.depth_mean_m | 0 | 0 | **0** |
+| any.events_per_min | 0 | 0 | **0** |
+| any.stuck_mean_ticks | 0 | 0 | **0** |
+| any.stuck_pairs | 0 | 0 | **0** |
+| any.ticks_gt1cm_per_min | 0 | 0 | **0** |
+| any.ticks_per_min | 0 | 0 | **0** |
+| correction_vel_corrected_p50_mps | 0.35 | 0.37 | **0.36** |
+| correction_vel_corrected_p99_mps | 12.85 | 11.23 | **12.04** |
+| correction_vel_corrected_pct | 0.06 | 0.06 | **0.06** |
+| correction_vel_max_mps | 13.72 | 13.24 | **13.48** |
+| correction_vel_p50_mps | 0.00 | 0.00 | **0.00** |
+| correction_vel_p95_mps | 0.00 | 0.00 | **0.00** |
+| correction_vel_p99_mps | 0.00 | 0.00 | **0.00** |
+| correction_vel_pct_gt_0_3 | 0.04 | 0.03 | **0.03** |
+| opponent.depth_max_m | 0 | 0 | **0** |
+| opponent.depth_mean_m | 0 | 0 | **0** |
+| opponent.events_per_min | 0 | 0 | **0** |
+| opponent.stuck_mean_ticks | 0 | 0 | **0** |
+| opponent.stuck_pairs | 0 | 0 | **0** |
+| opponent.ticks_gt1cm_per_min | 0 | 0 | **0** |
+| opponent.ticks_per_min | 0 | 0 | **0** |
 | teammate.depth_max_m | 0 | 0 | **0** |
 | teammate.depth_mean_m | 0 | 0 | **0** |
 | teammate.events_per_min | 0 | 0 | **0** |
@@ -1964,14 +2353,10 @@ Match meta (mean over seeds): goals_total = 4.33, open_play_minutes = 10.01, ope
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| depth.carrier_episode_mean_ticks | 1 | 1 | **1** |
 | depth.carrier_ticks_gt10cm_per_10min | 0 | 0 | **0** |
 | depth.carrier_ticks_gt5cm_per_10min | 0 | 0 | **0** |
 | depth.jostle_pair_ticks_per_10min | 0 | 0 | **0** |
-| depth.max_cm | 0.01 | 0.01 | **0.01** |
-| depth.mean_cm | 0.03 | 0.03 | **0.03** |
-| depth.onset_closing_speed_mean_mps | 5.38 | 5.38 | **5.38** |
-| depth.onset_closing_speed_shallow_mean_mps | 5.38 | 5.38 | **5.38** |
+| depth.max_cm | 0 | 0 | **0** |
 | depth.restart_onset_episodes_per_10min | 0 | 0 | **0** |
 | depth.running_ticks_gt10cm_per_10min | 0 | 0 | **0** |
 | depth.running_ticks_gt5cm_per_10min | 0 | 0 | **0** |
@@ -1982,143 +2367,525 @@ Match meta (mean over seeds): goals_total = 4.33, open_play_minutes = 10.01, ope
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| cruise_over72_pct | 41.51 | 42.99 | **42.25** |
-| dual_chaser_pct_of_loose | 16.05 | 18.32 | **17.19** |
-| dual_chaser_ticks_per_min | 373.1 | 425.5 | **399.3** |
-| engagers3_pct_of_carrier_ticks | 0 | 0.08 | **0.04** |
-| engagers3_ticks_per_min | 0 | 0.57 | **0.28** |
-| mark_steal_per_defender_min | 0.16 | 0.18 | **0.17** |
-| max_simultaneous_chasers | 3.67 | 4 | **3.83** |
+| cruise_over72_pct | 38.26 | 40.06 | **39.16** |
+| dual_chaser_pct_of_loose | 14.69 | 15.98 | **15.34** |
+| dual_chaser_ticks_per_min | 333.7 | 362.5 | **348.1** |
+| engagers3_pct_of_carrier_ticks | 0.04 | 0 | **0.02** |
+| engagers3_ticks_per_min | 0.23 | 0 | **0.12** |
+| mark_steal_per_defender_min | 0.04 | 0.18 | **0.11** |
+| max_simultaneous_chasers | 4 | 4 | **4** |
 
 ### Aerial
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| headers | 24.33 | 25 | **24.67** |
-| headers_clear | 1.33 | 1.33 | **1.33** |
-| headers_pass | 22 | 22.67 | **22.33** |
-| headers_shot | 1 | 1 | **1** |
-| jumps_gk | 2 | 3.33 | **2.67** |
-| jumps_outfield | 62 | 58 | **60** |
+| headers | 24.33 | 27 | **25.67** |
+| headers_clear | 0.33 | 1 | **0.67** |
+| headers_pass | 20.33 | 24.33 | **22.33** |
+| headers_shot | 3.67 | 1.67 | **2.67** |
+| jumps_gk | 3 | 4 | **3.50** |
+| jumps_outfield | 59 | 58.33 | **58.67** |
 | max_airborne_outfield | 1 | 1 | **1** |
 
 ### Team shape vs envelope (teams mean)
 
 | metric | in possession | out of possession | 11v11 envelope (m) |
 |---|---:|---:|---|
-| length_m | 39.21 | 35.19 | 31-46 |
-| width_m | 44.27 | 37.52 | 35-48 |
-| stretch_m | 18.65 (outside) | 16.21 (outside) | 7-16 |
-| nearest_mate_mean_m | 11.84 | 10.42 | none published (in-possession mean near 9-10 m, estimate) |
-| nearest_mate_p10_m | 5.98 | 5.86 | none published (in-possession mean near 9-10 m, estimate) |
+| length_m | 39.87 | 35.75 | 31-46 |
+| width_m | 44.24 | 37.59 | 35-48 |
+| stretch_m | 18.79 (outside) | 16.31 (outside) | 7-16 |
+| nearest_mate_mean_m | 11.96 | 10.60 | none published (in-possession mean near 9-10 m, estimate) |
+| nearest_mate_p10_m | 6.12 | 5.90 | none published (in-possession mean near 9-10 m, estimate) |
 
 Envelope: peer-reviewed 11v11 ranges (length 31-46 m, width 35-48 m, stretch index 7-16 m) quoted in the research report; the report's tighter targets are 31-36 / 35-40 / 7-10 m out of possession and 40-46 / 42-48 / 12-16 m in possession (estimates).
 
-## 11v11 professional vs autopilot-professional (10 min x 3 seeds from 1)
+## 11v11 autopilot-world_class vs world_class (10 min x 3 seeds from 1)
 
-Command: `psfc-replay analyze --format 11v11 --seeds 3 --seed-base 1 --minutes 10 --home-difficulty professional --away-difficulty professional --away-controller autopilot`
+Command: `psfc-replay analyze --format 11v11 --seeds 3 --seed-base 1 --minutes 10 --home-difficulty world_class --away-difficulty world_class --home-controller autopilot`
 
 Gameplay version: `0.1.0-5v5`
 
 | seed | final state_hash | score (H-A) |
 |---|---|---|
-| 1 | `d74a5486daa9a96a` | |
-| 2 | `40e7ef5778c4728a` | |
-| 3 | `3d241cf8afe7955d` | |
+| 1 | `cdc105498ceeba87` | |
+| 2 | `1c29497e30a25442` | |
+| 3 | `e0a7209027310b10` | |
 
-Match meta (mean over seeds): goals_total = 1.67, open_play_minutes = 10, open_play_pct_of_ticks = 97.38, shots_total = 11.67, ticks_simulated = 36972.3
+Match meta (mean over seeds): goals_total = 2, open_play_minutes = 10.01, open_play_pct_of_ticks = 96.92, shots_total = 7.67, ticks_simulated = 37184
 
 ### Match
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
 | fouls | 0.67 | 1.33 | **1** |
-| goals | 1.33 | 0.33 | **0.83** |
-| offsides | 0 | 0.33 | **0.17** |
-| passes_completed_pct | 79.88 | 77.94 | **78.91** |
-| possession_pct | 50.24 | 49.76 | **50** |
-| shots | 5.67 | 6 | **5.83** |
-| shots_on_target | 2 | 3.33 | **2.67** |
+| goals | 1 | 1 | **1** |
+| offsides | 0 | 0 | **0** |
+| passes_completed_pct | 79.90 | 78.72 | **79.31** |
+| possession_pct | 55.75 | 44.25 | **50** |
+| shots | 5.67 | 2 | **3.83** |
+| shots_on_target | 2 | 1.67 | **1.83** |
 
 ### Shooting and xG
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| count | 5.67 | 6 | **5.83** |
-| goals_per_shot | 0.19 | 0.07 | **0.13** |
-| mean_distance_m | 11.53 | 11.87 | **11.70** |
-| outside_box_pct | 8.33 | 0 | **4.17** |
+| count | 5.67 | 2 | **3.83** |
+| goals_per_shot | 0.10 | 0.50 | **0.30** |
+| mean_distance_m | 16.21 | 11.10 | **13.66** |
+| outside_box_pct | 16.67 | 0 | **8.33** |
 | penalties | 0 | 0 | **0** |
-| per_10min | 5.67 | 6 | **5.83** |
-| sot_pct | 35.83 | 58.73 | **47.28** |
-| xg | 1.15 | 0.97 | **1.06** |
-| xg_per_10min | 1.15 | 0.97 | **1.06** |
-| xg_per_shot | 0.20 | 0.16 | **0.18** |
+| per_10min | 5.66 | 2.00 | **3.83** |
+| sot_pct | 30 | 91.67 | **60.83** |
+| xg | 0.83 | 0.38 | **0.61** |
+| xg_per_10min | 0.83 | 0.38 | **0.61** |
+| xg_per_shot | 0.12 | 0.19 | **0.15** |
 
 ### Pass mix and completion
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| attempts_per_10min | 156.3 | 158.7 | **157.5** |
-| clearances_per_10min | 9 | 5 | **7** |
-| completion.ground_pct | 95.97 | 91.64 | **93.81** |
-| completion.lofted_pct | 25.88 | 34.01 | **29.94** |
-| completion.switch_pct | 66.67 | 0 | **33.33** |
-| completion.through_pct | 89.98 | 91.34 | **90.66** |
-| completion_pct | 74.46 | 73.69 | **74.07** |
-| forward_share_pct | 62.49 | 63.02 | **62.75** |
-| ground_share_pct | 36.76 | 34.84 | **35.80** |
-| intercepted_pct | 21.69 | 22.72 | **22.20** |
-| lofted_share_pct | 27.88 | 31.02 | **29.45** |
-| mean_length_m | 15.68 | 16.05 | **15.86** |
-| restart_passes_per_10min | 6.33 | 5.33 | **5.83** |
-| switch_share_pct | 0.64 | 0.21 | **0.43** |
-| through_share_pct | 35.37 | 34.14 | **34.75** |
+| attempts_per_10min | 170.8 | 168.8 | **169.8** |
+| clearances_per_10min | 2.66 | 5.66 | **4.16** |
+| completion.ground_pct | 86.77 | 89.40 | **88.08** |
+| completion.lofted_pct | 37.47 | 24.82 | **31.15** |
+| completion.switch_pct | 50 | 0 | **25** |
+| completion.through_pct | 93.80 | 91.37 | **92.59** |
+| completion_pct | 76.85 | 73.44 | **75.14** |
+| forward_share_pct | 59.41 | 61.16 | **60.28** |
+| ground_share_pct | 42.45 | 40.19 | **41.32** |
+| intercepted_pct | 18.30 | 22.35 | **20.33** |
+| lofted_share_pct | 24.92 | 25.92 | **25.42** |
+| mean_length_m | 15.56 | 16.11 | **15.84** |
+| restart_passes_per_10min | 6.33 | 7.66 | **6.99** |
+| switch_share_pct | 0.61 | 0.40 | **0.51** |
+| through_share_pct | 32.63 | 33.89 | **33.26** |
 
 ### Defending: tackles and interceptions
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| interception_events_per_10min | 32.33 | 26 | **29.17** |
-| interceptions_per_10min | 36 | 34 | **35** |
-| tackle_attempts_per_10min | 12 | 13.67 | **12.83** |
-| tackle_success_pct | 52.74 | 59.66 | **56.20** |
-| tackles_won_per_10min | 6.33 | 8.33 | **7.33** |
+| interception_events_per_10min | 28.30 | 23.31 | **25.80** |
+| interceptions_per_10min | 37.63 | 31.30 | **34.47** |
+| tackle_attempts_per_10min | 14.98 | 27.64 | **21.31** |
+| tackle_success_pct | 73.35 | 68.07 | **70.71** |
+| tackles_won_per_10min | 11.32 | 18.31 | **14.82** |
 
 ### Closing down and pressure
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| closing_down_mean_s | 0.39 | 0.35 | **0.37** |
-| closing_down_median_s | 0.09 | 0.07 | **0.08** |
-| closing_down_unpressed_pct | 54.78 | 53.41 | **54.09** |
-| pressure_share_pct | 24.67 | 29.66 | **27.17** |
-| receptions_per_10min | 167.7 | 174 | **170.8** |
+| closing_down_mean_s | 0.26 | 0.44 | **0.35** |
+| closing_down_median_s | 0.01 | 0.06 | **0.03** |
+| closing_down_unpressed_pct | 58.68 | 52.01 | **55.34** |
+| pressure_share_pct | 26.22 | 27.34 | **26.78** |
+| receptions_per_10min | 182.5 | 187.8 | **185.1** |
 
 ### Punishing errors
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| goal_pct_of_high_turnovers | 2.22 | 0 | **1.11** |
-| goals_within_10s_per_10min | 0.33 | 0 | **0.17** |
-| high_turnovers_won_per_10min | 11.33 | 11.67 | **11.50** |
-| shot_pct_of_high_turnovers | 11.43 | 16.78 | **14.11** |
-| shots_within_10s_per_10min | 1.67 | 2 | **1.83** |
+| goal_pct_of_high_turnovers | 0 | 5 | **2.50** |
+| goals_within_10s_per_10min | 0 | 0.67 | **0.33** |
+| high_turnovers_won_per_10min | 12.32 | 10.99 | **11.65** |
+| shot_pct_of_high_turnovers | 11.19 | 5 | **8.09** |
+| shots_within_10s_per_10min | 1.33 | 0.67 | **1.00** |
 
 ### Referee events
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| advantages_played | 0.67 | 0.67 | **0.67** |
+| advantages_played | 0.67 | 0.33 | **0.50** |
 | blue_cards | 0 | 0 | **0** |
 | fouls | 0.67 | 1.33 | **1** |
-| fouls.challenge_per_10min | 0.33 | 1.33 | **0.83** |
+| fouls.challenge_per_10min | 0.67 | 1.33 | **1.00** |
 | fouls.double_touch_per_10min | 0 | 0 | **0** |
 | fouls.holding_pushing_per_10min | 0 | 0 | **0** |
-| fouls.impeding_per_10min | 0.33 | 0 | **0.17** |
+| fouls.impeding_per_10min | 0 | 0 | **0** |
 | fouls.other_per_10min | 0 | 0 | **0** |
-| fouls_per_10min | 0.67 | 1.33 | **1** |
-| fouls_per_yellow | 1 | NaN | **1** |
+| fouls_per_10min | 0.67 | 1.33 | **1.00** |
+| fouls_per_yellow | NaN | 2 | **2** |
+| keeper_8s | 0 | 0 | **0** |
+| penalties_awarded | 0 | 0 | **0** |
+| penalties_conceded | 0 | 0 | **0** |
+| red_cards | 0 | 0 | **0** |
+| red_cards_per_10min | 0 | 0 | **0** |
+| yellow_cards | 0 | 0.33 | **0.17** |
+| yellow_cards_per_10min | 0 | 0.33 | **0.17** |
+
+### Contact episodes
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| carrier_episodes_per_10min | 23.31 | 15.64 | **19.48** |
+| controlled_player_episodes_per_10min | 106.6 | 106.9 | **106.7** |
+| episodes_per_10min | 143.2 | 143.2 | **143.2** |
+| initiated_per_10min | 73.92 | 69.27 | **71.60** |
+| off_ball_episodes_per_10min | 104.2 | 104.2 | **104.2** |
+
+### Goalkeeper
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| catch_share_pct | 100 | 37.50 | **68.75** |
+| catches | 0.67 | 0.67 | **0.67** |
+| claims_non_save | 0 | 1 | **0.50** |
+| dive.count | 1.33 | 2.33 | **1.83** |
+| dive.down_max_ticks | 28.67 | 43.33 | **36** |
+| dive.down_mean_ticks | 43 | 28.08 | **35.54** |
+| dive.duration_max_ticks | 40.33 | 68.33 | **54.33** |
+| dive.duration_mean_ticks | 60.50 | 44.75 | **52.62** |
+| dive.frozen_ticks | 0 | 0 | **0** |
+| dive.frozen_ticks_per_10min | 0 | 0 | **0** |
+| dive.gt90_count | 0.33 | 0 | **0.17** |
+| dive.in_goal_scored_pct | 22.22 | 16.67 | **19.44** |
+| dive.live_ball_down.airborne_ticks_per_10min | 9.33 | 38.31 | **23.82** |
+| dive.live_ball_down.dead_ball_ticks_per_10min | 9.33 | 44.31 | **26.82** |
+| dive.live_ball_down.gather_ticks_per_10min | 0 | 0 | **0** |
+| dive.live_ball_down.redive_ticks_per_10min | 0 | 2.33 | **1.17** |
+| dive.live_ball_down.scramble_ticks_per_10min | 0 | 6.32 | **3.16** |
+| dive.live_ball_down_ticks | 9.33 | 53 | **31.17** |
+| dive.live_ball_down_ticks_per_10min | 9.33 | 52.97 | **31.15** |
+| dive.per_10min | 1.33 | 2.33 | **1.83** |
+| dive.reset_by_kickoff_pct | 0 | 0 | **0** |
+| dive.to_normal_mean_ticks | 123.5 | 76.08 | **99.79** |
+| excursion_mean_s | 0.53 | 1.00 | **0.77** |
+| excursions_gt1s_per_10min | 0 | 2.67 | **1.33** |
+| gathers | 0.67 | 1.67 | **1.17** |
+| goals_conceded | 1 | 1 | **1** |
+| goals_conceded_gk_gt3m_off_line | 0.67 | 0.67 | **0.67** |
+| goals_conceded_no_shot_found | 0 | 0.33 | **0.17** |
+| hands.gt6s_count | 0 | 0 | **0** |
+| hands.gt8s_count | 0 | 0 | **0** |
+| hands.hold_max_s | 1.51 | 0.37 | **0.94** |
+| hands.hold_mean_s | 2.26 | 0.46 | **1.36** |
+| hands.holds | 0.67 | 1.33 | **1** |
+| line_dist_at_conceded_shot_mean_m | 2.06 | 1.65 | **1.86** |
+| line_dist_max_m | 6.59 | 7.91 | **7.25** |
+| line_dist_mean_m | 4.61 | 4.56 | **4.58** |
+| parries | 0 | 1.33 | **0.67** |
+| parry_central_rest_pct | NaN | 0 | **0** |
+| pct_outside_6yd | 0.18 | 1.00 | **0.59** |
+| pct_outside_box | 0 | 0 | **0** |
+| rebound_goals_conceded | 0 | 0 | **0** |
+| rush_count | 2 | 6 | **4** |
+| rush_per_10min | 2.00 | 6.00 | **4.00** |
+| saves | 0.67 | 2 | **1.33** |
+| tips_over | 0 | 0 | **0** |
+
+### Defence and shape
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| attacking.anchor_dist_m.defender | 18.27 | 18.82 | **18.55** |
+| attacking.anchor_dist_m.forward | 21.66 | 22.10 | **21.88** |
+| attacking.anchor_dist_m.goalkeeper | 2.26 | 2.28 | **2.27** |
+| attacking.anchor_dist_m.midfielder | 16.54 | 17.41 | **16.98** |
+| attacking.anchor_dist_shape_m.defender | 14.33 | 15.98 | **15.15** |
+| attacking.anchor_dist_shape_m.forward | 16.68 | 16.11 | **16.40** |
+| attacking.anchor_dist_shape_m.midfielder | 11.03 | 11.35 | **11.19** |
+| attacking.bbox_area_m2 | 1786.3 | 1706.3 | **1746.3** |
+| attacking.bbox_depth_m | 40.00 | 37.56 | **38.78** |
+| attacking.bbox_width_m | 43.57 | 44.05 | **43.81** |
+| attacking.length_m | 40.00 | 37.56 | **38.78** |
+| attacking.nearest_mate_mean_m | 12.03 | 11.49 | **11.76** |
+| attacking.nearest_mate_p10_m | 6.23 | 5.45 | **5.84** |
+| attacking.pct_of_open_play | 51.37 | 48.63 | **50** |
+| attacking.stretch_m | 18.71 | 18.25 | **18.48** |
+| attacking.width_m | 43.57 | 44.05 | **43.81** |
+| defending.anchor_dist_m.defender | 17.39 | 17.38 | **17.38** |
+| defending.anchor_dist_m.forward | 23.52 | 24.02 | **23.77** |
+| defending.anchor_dist_m.goalkeeper | 2.48 | 2.49 | **2.49** |
+| defending.anchor_dist_m.midfielder | 16.83 | 17.61 | **17.22** |
+| defending.anchor_dist_shape_m.defender | 15.24 | 16.16 | **15.70** |
+| defending.anchor_dist_shape_m.forward | 17.16 | 16.76 | **16.96** |
+| defending.anchor_dist_shape_m.midfielder | 10.91 | 11.18 | **11.05** |
+| defending.bbox_area_m2 | 1482.2 | 1377.2 | **1429.7** |
+| defending.bbox_depth_m | 37.07 | 34.44 | **35.75** |
+| defending.bbox_width_m | 38.51 | 38.24 | **38.38** |
+| defending.length_m | 37.07 | 34.44 | **35.75** |
+| defending.line_x_std_m | 5.80 | 5.02 | **5.41** |
+| defending.line_x_variance_m2 | 56.85 | 44.02 | **50.43** |
+| defending.nearest_mate_mean_m | 10.94 | 10.36 | **10.65** |
+| defending.nearest_mate_p10_m | 6.18 | 5.46 | **5.82** |
+| defending.pct_of_open_play | 48.63 | 51.37 | **50** |
+| defending.pct_outfield_behind_ball | 71.19 | 68.04 | **69.62** |
+| defending.stretch_m | 16.97 | 16.08 | **16.52** |
+| defending.swarm2_pct | 3.00 | 2.31 | **2.66** |
+| defending.swarm3_pct | 0 | 0 | **0** |
+| defending.width_m | 38.51 | 38.24 | **38.38** |
+
+### Defensive transition
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| count_per_10min | 34.30 | 28.30 | **31.30** |
+| counterpress_pct | 63.97 | 59.09 | **61.53** |
+| forward_recovery_speed_mps_0_5s | 7.05 | 6.92 | **6.99** |
+| forward_sprint_share_0_5s | 67.37 | 65.83 | **66.60** |
+| forward_sprint_share_0_5s_7mps | 59.35 | 56.43 | **57.89** |
+| forwards_staying_high_mean | 1.54 | 1.58 | **1.56** |
+| in_shape_at_turnover_pct | 58.25 | 55.42 | **56.84** |
+| mid_recovery_speed_mps_0_5s | 6.29 | 6.32 | **6.30** |
+| mid_sprint_share_0_5s | 57.79 | 57.37 | **57.58** |
+| mid_sprint_share_0_5s_7mps | 45.92 | 45.36 | **45.64** |
+| outfield_stamina_end_permille | 879.2 | 876.9 | **878.1** |
+| pct_outfield_behind_ball_at_3s | 74.96 | 67.59 | **71.28** |
+| pct_outfield_behind_ball_at_6s | 75.04 | 74.62 | **74.83** |
+| time_to_shape_capped_pct | 0 | 0 | **0** |
+| time_to_shape_excluded_pct | 11.64 | 15.05 | **13.34** |
+| time_to_shape_s | 0.93 | 0.99 | **0.96** |
+| time_to_shape_static_capped_pct | 0 | 0 | **0** |
+| time_to_shape_static_excluded_pct | 14.64 | 24.24 | **19.44** |
+| time_to_shape_static_s | 0.87 | 0.60 | **0.74** |
+
+### Attacking support
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| carrier_pct_of_open_play | 18.99 | 15.13 | **17.06** |
+| cluster_pct | 4.28 | 8.04 | **6.16** |
+| depth_m | 39.18 | 36.43 | **37.80** |
+| forward_options_mean | 0.46 | 0.62 | **0.54** |
+| nearest_option_dist_m | 13.88 | 12.47 | **13.17** |
+| open_options_mean | 3.10 | 3.63 | **3.36** |
+| open_options_p10 | 0 | 0 | **0** |
+| pass_target_open_pct | 68.95 | 70.09 | **69.52** |
+| passes_completed_tracked | 131 | 125 | **128** |
+| release_pass_completed_pct | 66.67 | 38.89 | **52.78** |
+| releases_per_10min | 2.33 | 3.99 | **3.16** |
+| run_abandon_per_10min | 0 | 0 | **0** |
+| runs_in_behind_per_10min | 0.33 | 0 | **0.17** |
+| ticks_with_le1_option_pct | 29.30 | 24.11 | **26.71** |
+| width_m | 43.13 | 43.66 | **43.40** |
+
+### Movement smoothness
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| accel_from_pos_mean_mps2 | 10.32 | 10.49 | **10.40** |
+| accel_gt10_pct | 36.42 | 37.32 | **36.87** |
+| accel_mean_mps2 | 10.28 | 10.46 | **10.37** |
+| class_time_pct.0 | 6.46 | 6.25 | **6.35** |
+| class_time_pct.1 | 2.99 | 3.49 | **3.24** |
+| class_time_pct.2 | 70.81 | 71.99 | **71.40** |
+| class_time_pct.3 | 19.74 | 18.27 | **19.00** |
+| dspeed_max_mps_per_tick | 6.76 | 6.43 | **6.60** |
+| heading_change_p95_deg_per_tick_gt3mps | 3.81 | 3.81 | **3.81** |
+| heading_change_pct.0_10 | 98.64 | 98.57 | **98.60** |
+| heading_change_pct.10_45 | 1.35 | 1.43 | **1.39** |
+| heading_change_pct.45_90 | 0.01 | 0.01 | **0.01** |
+| heading_change_pct.gt90 | 0.00 | 0.00 | **0.00** |
+| heading_sign_flips_per_player_min | 6.63 | 6.81 | **6.72** |
+| lateral_accel_mean_mps2 | 6.28 | 6.31 | **6.30** |
+| reversals_per_player_min | 0.01 | 0.00 | **0.01** |
+| side_flips_by_class.0_per_player_min | 99.52 | 102.1 | **100.8** |
+| side_flips_by_class.0_share_pct | 39.01 | 37.88 | **38.44** |
+| side_flips_by_class.1_per_player_min | 32.42 | 33.93 | **33.18** |
+| side_flips_by_class.1_share_pct | 5.88 | 7.04 | **6.46** |
+| side_flips_by_class.2_per_player_min | 10.46 | 10.45 | **10.45** |
+| side_flips_by_class.2_share_pct | 45.00 | 44.72 | **44.86** |
+| side_flips_by_class.3_per_player_min | 8.43 | 9.51 | **8.97** |
+| side_flips_by_class.3_share_pct | 10.11 | 10.36 | **10.23** |
+| side_flips_cause.desired_per_player_min | 6.66 | 6.68 | **6.67** |
+| side_flips_cause.filter_per_player_min | 8.22 | 8.51 | **8.36** |
+| side_flips_cause.limiter_per_player_min | 0.81 | 0.85 | **0.83** |
+| side_flips_cause.sampler_per_player_min | 0.77 | 0.78 | **0.78** |
+| side_flips_per_player_min | 16.46 | 16.82 | **16.64** |
+| side_flips_schmitt_per_player_min | 35.55 | 35.73 | **35.64** |
+| side_flips_speed_ge3_per_player_min | 18.13 | 18.38 | **18.25** |
+| side_flips_speed_lt3_per_player_min | 10.95 | 11.41 | **11.18** |
+| speed_oscillation_pct | 3.53 | 3.70 | **3.61** |
+| turn_rate_mean_deg_per_s | 81.87 | 82.37 | **82.12** |
+
+### Collisions and push-out
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| any.depth_max_m | 0 | 0 | **0** |
+| any.depth_mean_m | 0 | 0 | **0** |
+| any.events_per_min | 0 | 0 | **0** |
+| any.stuck_mean_ticks | 0 | 0 | **0** |
+| any.stuck_pairs | 0 | 0 | **0** |
+| any.ticks_gt1cm_per_min | 0 | 0 | **0** |
+| any.ticks_per_min | 0 | 0 | **0** |
+| correction_vel_corrected_p50_mps | 0.35 | 0.35 | **0.35** |
+| correction_vel_corrected_p99_mps | 12.28 | 12.72 | **12.50** |
+| correction_vel_corrected_pct | 0.06 | 0.07 | **0.06** |
+| correction_vel_max_mps | 13.16 | 15.72 | **14.44** |
+| correction_vel_p50_mps | 0.00 | 0.00 | **0.00** |
+| correction_vel_p95_mps | 0.00 | 0.00 | **0.00** |
+| correction_vel_p99_mps | 0.00 | 0.00 | **0.00** |
+| correction_vel_pct_gt_0_3 | 0.03 | 0.04 | **0.04** |
+| opponent.depth_max_m | 0 | 0 | **0** |
+| opponent.depth_mean_m | 0 | 0 | **0** |
+| opponent.events_per_min | 0 | 0 | **0** |
+| opponent.stuck_mean_ticks | 0 | 0 | **0** |
+| opponent.stuck_pairs | 0 | 0 | **0** |
+| opponent.ticks_gt1cm_per_min | 0 | 0 | **0** |
+| opponent.ticks_per_min | 0 | 0 | **0** |
+| teammate.depth_max_m | 0 | 0 | **0** |
+| teammate.depth_mean_m | 0 | 0 | **0** |
+| teammate.events_per_min | 0 | 0 | **0** |
+| teammate.stuck_mean_ticks | 0 | 0 | **0** |
+| teammate.stuck_pairs | 0 | 0 | **0** |
+| teammate.ticks_gt1cm_per_min | 0 | 0 | **0** |
+| teammate.ticks_per_min | 0 | 0 | **0** |
+
+### Collision depth
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| depth.carrier_ticks_gt10cm_per_10min | 0 | 0 | **0** |
+| depth.carrier_ticks_gt5cm_per_10min | 0 | 0 | **0** |
+| depth.jostle_pair_ticks_per_10min | 0 | 0 | **0** |
+| depth.max_cm | 0 | 0 | **0** |
+| depth.restart_onset_episodes_per_10min | 0 | 0 | **0** |
+| depth.running_ticks_gt10cm_per_10min | 0 | 0 | **0** |
+| depth.running_ticks_gt5cm_per_10min | 0 | 0 | **0** |
+| depth.ticks_gt10cm_per_10min | 0 | 0 | **0** |
+| depth.ticks_gt5cm_per_10min | 0 | 0 | **0** |
+
+### Coordination
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| cruise_over72_pct | 40.22 | 40.88 | **40.55** |
+| dual_chaser_pct_of_loose | 13.51 | 17.51 | **15.51** |
+| dual_chaser_ticks_per_min | 318.7 | 413.1 | **365.9** |
+| engagers3_pct_of_carrier_ticks | 0 | 0 | **0** |
+| engagers3_ticks_per_min | 0 | 0 | **0** |
+| mark_steal_per_defender_min | 0.06 | 0.14 | **0.10** |
+| max_simultaneous_chasers | 4 | 4.33 | **4.17** |
+
+### Aerial
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| headers | 29 | 25.67 | **27.33** |
+| headers_clear | 2 | 2 | **2** |
+| headers_pass | 25 | 23 | **24** |
+| headers_shot | 2 | 0.67 | **1.33** |
+| jumps_gk | 0.33 | 1.67 | **1** |
+| jumps_outfield | 59 | 60.33 | **59.67** |
+| max_airborne_outfield | 1 | 1 | **1** |
+
+### Team shape vs envelope (teams mean)
+
+| metric | in possession | out of possession | 11v11 envelope (m) |
+|---|---:|---:|---|
+| length_m | 38.78 | 35.75 | 31-46 |
+| width_m | 43.81 | 38.38 | 35-48 |
+| stretch_m | 18.48 (outside) | 16.52 (outside) | 7-16 |
+| nearest_mate_mean_m | 11.76 | 10.65 | none published (in-possession mean near 9-10 m, estimate) |
+| nearest_mate_p10_m | 5.84 | 5.82 | none published (in-possession mean near 9-10 m, estimate) |
+
+Envelope: peer-reviewed 11v11 ranges (length 31-46 m, width 35-48 m, stretch index 7-16 m) quoted in the research report; the report's tighter targets are 31-36 / 35-40 / 7-10 m out of possession and 40-46 / 42-48 / 12-16 m in possession (estimates).
+
+## 11v11 world_class vs autopilot-world_class (10 min x 3 seeds from 1)
+
+Command: `psfc-replay analyze --format 11v11 --seeds 3 --seed-base 1 --minutes 10 --home-difficulty world_class --away-difficulty world_class --away-controller autopilot`
+
+Gameplay version: `0.1.0-5v5`
+
+| seed | final state_hash | score (H-A) |
+|---|---|---|
+| 1 | `72c07584a286536c` | |
+| 2 | `101ab510dda9f7d3` | |
+| 3 | `35340fd25788513b` | |
+
+Match meta (mean over seeds): goals_total = 1, open_play_minutes = 10, open_play_pct_of_ticks = 97.64, shots_total = 10, ticks_simulated = 36870.7
+
+### Match
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| fouls | 1 | 0.67 | **0.83** |
+| goals | 0 | 1 | **0.50** |
+| offsides | 0 | 0 | **0** |
+| passes_completed_pct | 79.25 | 78.11 | **78.68** |
+| possession_pct | 50.25 | 49.75 | **50** |
+| shots | 5 | 5 | **5** |
+| shots_on_target | 1.67 | 2.67 | **2.17** |
+
+### Shooting and xG
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| count | 5 | 5 | **5** |
+| goals_per_shot | 0 | 0.21 | **0.10** |
+| mean_distance_m | 13.89 | 11.59 | **12.74** |
+| outside_box_pct | 0 | 0 | **0** |
+| penalties | 0 | 0 | **0** |
+| per_10min | 5 | 5 | **5** |
+| sot_pct | 33.33 | 50.56 | **41.94** |
+| xg | 0.67 | 0.86 | **0.77** |
+| xg_per_10min | 0.67 | 0.86 | **0.77** |
+| xg_per_shot | 0.13 | 0.17 | **0.15** |
+
+### Pass mix and completion
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| attempts_per_10min | 173.3 | 158.3 | **165.8** |
+| clearances_per_10min | 7 | 5.67 | **6.33** |
+| completion.ground_pct | 91.82 | 87.69 | **89.76** |
+| completion.lofted_pct | 38.77 | 29.62 | **34.20** |
+| completion.switch_pct | 100 | 100 | **100** |
+| completion.through_pct | 89.79 | 92.38 | **91.08** |
+| completion_pct | 77.70 | 74.84 | **76.27** |
+| forward_share_pct | 57.49 | 58.78 | **58.14** |
+| ground_share_pct | 42.51 | 40.47 | **41.49** |
+| intercepted_pct | 18.85 | 21.57 | **20.21** |
+| lofted_share_pct | 25.58 | 25.13 | **25.35** |
+| mean_length_m | 15.66 | 16.02 | **15.84** |
+| restart_passes_per_10min | 8 | 6 | **7** |
+| switch_share_pct | 0.19 | 0.23 | **0.21** |
+| through_share_pct | 31.92 | 34.40 | **33.16** |
+
+### Defending: tackles and interceptions
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| interception_events_per_10min | 27.33 | 25.33 | **26.33** |
+| interceptions_per_10min | 34 | 32.67 | **33.33** |
+| tackle_attempts_per_10min | 25 | 24.33 | **24.67** |
+| tackle_success_pct | 65.67 | 66.73 | **66.20** |
+| tackles_won_per_10min | 16.33 | 16 | **16.17** |
+
+### Closing down and pressure
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| closing_down_mean_s | 0.36 | 0.33 | **0.35** |
+| closing_down_median_s | 0.02 | 0.04 | **0.03** |
+| closing_down_unpressed_pct | 53.29 | 52.89 | **53.09** |
+| pressure_share_pct | 30.45 | 28.89 | **29.67** |
+| receptions_per_10min | 175.3 | 193.7 | **184.5** |
+
+### Punishing errors
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| goal_pct_of_high_turnovers | 0 | 5.56 | **2.78** |
+| goals_within_10s_per_10min | 0 | 0.67 | **0.33** |
+| high_turnovers_won_per_10min | 12.67 | 11.67 | **12.17** |
+| shot_pct_of_high_turnovers | 15.51 | 14.44 | **14.97** |
+| shots_within_10s_per_10min | 2 | 1.67 | **1.83** |
+
+### Referee events
+
+| metric | home | away | teams mean |
+|---|---:|---:|---:|
+| advantages_played | 0 | 0.67 | **0.33** |
+| blue_cards | 0 | 0 | **0** |
+| fouls | 1 | 0.67 | **0.83** |
+| fouls.challenge_per_10min | 0 | 0.33 | **0.17** |
+| fouls.double_touch_per_10min | 0 | 0 | **0** |
+| fouls.holding_pushing_per_10min | 0.33 | 0 | **0.17** |
+| fouls.impeding_per_10min | 0.67 | 0.33 | **0.50** |
+| fouls.other_per_10min | 0 | 0 | **0** |
+| fouls_per_10min | 1 | 0.67 | **0.83** |
+| fouls_per_yellow | 2 | NaN | **2** |
 | keeper_8s | 0 | 0 | **0** |
 | penalties_awarded | 0 | 0 | **0** |
 | penalties_conceded | 0 | 0 | **0** |
@@ -2131,978 +2898,206 @@ Match meta (mean over seeds): goals_total = 1.67, open_play_minutes = 10, open_p
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| carrier_episodes_per_10min | 11 | 10 | **10.50** |
-| controlled_player_episodes_per_10min | 88.67 | 87 | **87.83** |
-| episodes_per_10min | 121 | 121 | **121** |
-| initiated_per_10min | 61.33 | 59.67 | **60.50** |
-| off_ball_episodes_per_10min | 100 | 100 | **100** |
+| carrier_episodes_per_10min | 23.67 | 22 | **22.83** |
+| controlled_player_episodes_per_10min | 108.7 | 106.7 | **107.7** |
+| episodes_per_10min | 149 | 149 | **149** |
+| initiated_per_10min | 72.33 | 76.67 | **74.50** |
+| off_ball_episodes_per_10min | 103.3 | 103.3 | **103.3** |
 
 ### Goalkeeper
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| catch_share_pct | 33.33 | 50 | **41.67** |
-| catches | 1 | 0.67 | **0.83** |
-| claims_non_save | 0 | 0.67 | **0.33** |
-| dive.count | 4 | 3 | **3.50** |
-| dive.down_max_ticks | 38.67 | 33 | **35.83** |
-| dive.down_mean_ticks | 18.92 | 21.39 | **20.16** |
-| dive.duration_max_ticks | 52.33 | 41 | **46.67** |
-| dive.duration_mean_ticks | 35.69 | 29.72 | **32.71** |
-| dive.frozen_ticks | 0 | 0 | **0** |
-| dive.frozen_ticks_per_10min | 0 | 0 | **0** |
-| dive.gt90_count | 0 | 0 | **0** |
-| dive.in_goal_scored_pct | 6.67 | 19.44 | **13.06** |
-| dive.live_ball_down.airborne_ticks_per_10min | 60.67 | 31.67 | **46.17** |
-| dive.live_ball_down.dead_ball_ticks_per_10min | 72.33 | 33 | **52.67** |
-| dive.live_ball_down.gather_ticks_per_10min | 0 | 0 | **0** |
-| dive.live_ball_down.redive_ticks_per_10min | 0 | 0 | **0** |
-| dive.live_ball_down.scramble_ticks_per_10min | 28.33 | 6.67 | **17.50** |
-| dive.live_ball_down_ticks | 100.7 | 39.67 | **70.17** |
-| dive.live_ball_down_ticks_per_10min | 100.7 | 39.67 | **70.17** |
-| dive.per_10min | 4 | 3 | **3.50** |
-| dive.reset_by_kickoff_pct | 0 | 0 | **0** |
-| dive.to_normal_mean_ticks | 65.32 | 64.11 | **64.71** |
-| excursion_mean_s | 1.13 | 1.22 | **1.18** |
-| excursions_gt1s_per_10min | 1.33 | 2.33 | **1.83** |
-| gathers | 1 | 1.33 | **1.17** |
-| goals_conceded | 0.33 | 1.33 | **0.83** |
-| goals_conceded_gk_gt3m_off_line | 0 | 1 | **0.50** |
-| goals_conceded_no_shot_found | 0 | 0 | **0** |
-| hands.gt6s_count | 0 | 0 | **0** |
-| hands.gt8s_count | 0 | 0 | **0** |
-| hands.hold_max_s | 1.39 | 1.64 | **1.51** |
-| hands.hold_mean_s | 1.99 | 1.45 | **1.72** |
-| hands.holds | 1 | 1.33 | **1.17** |
-| line_dist_at_conceded_shot_mean_m | 0.84 | 2.55 | **1.70** |
-| line_dist_max_m | 7.79 | 8.03 | **7.91** |
-| line_dist_mean_m | 4.54 | 4.64 | **4.59** |
-| parries | 2.33 | 0.67 | **1.50** |
-| parry_central_rest_pct | 0 | 0 | **0** |
-| pct_outside_6yd | 0.56 | 0.70 | **0.63** |
-| pct_outside_box | 0 | 0 | **0** |
-| rebound_goals_conceded | 0 | 0 | **0** |
-| rush_count | 3 | 3.33 | **3.17** |
-| rush_per_10min | 3 | 3.33 | **3.17** |
-| saves | 3.33 | 1.33 | **2.33** |
-| tips_over | 0 | 0 | **0** |
-
-### Defence and shape
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| attacking.anchor_dist_m.defender | 19.29 | 19.17 | **19.23** |
-| attacking.anchor_dist_m.forward | 22.08 | 23.11 | **22.60** |
-| attacking.anchor_dist_m.goalkeeper | 2.22 | 2.25 | **2.24** |
-| attacking.anchor_dist_m.midfielder | 16.75 | 16.67 | **16.71** |
-| attacking.anchor_dist_shape_m.defender | 16.59 | 13.76 | **15.17** |
-| attacking.anchor_dist_shape_m.forward | 16.54 | 18.45 | **17.50** |
-| attacking.anchor_dist_shape_m.midfielder | 11.06 | 10.43 | **10.74** |
-| attacking.bbox_area_m2 | 1812.0 | 1887.7 | **1849.8** |
-| attacking.bbox_depth_m | 40.46 | 40.19 | **40.33** |
-| attacking.bbox_width_m | 43.67 | 45.56 | **44.62** |
-| attacking.length_m | 40.46 | 40.19 | **40.33** |
-| attacking.nearest_mate_mean_m | 11.96 | 12.07 | **12.02** |
-| attacking.nearest_mate_p10_m | 6.25 | 5.71 | **5.98** |
-| attacking.pct_of_open_play | 50.11 | 49.89 | **50** |
-| attacking.stretch_m | 18.85 | 19.17 | **19.01** |
-| attacking.width_m | 43.67 | 45.56 | **44.62** |
-| defending.anchor_dist_m.defender | 17.64 | 17.36 | **17.50** |
-| defending.anchor_dist_m.forward | 26.55 | 24.64 | **25.60** |
-| defending.anchor_dist_m.goalkeeper | 2.49 | 2.46 | **2.47** |
-| defending.anchor_dist_m.midfielder | 17.70 | 16.46 | **17.08** |
-| defending.anchor_dist_shape_m.defender | 17.01 | 14.79 | **15.90** |
-| defending.anchor_dist_shape_m.forward | 18.47 | 18.79 | **18.63** |
-| defending.anchor_dist_shape_m.midfielder | 10.79 | 9.80 | **10.29** |
-| defending.bbox_area_m2 | 1401.6 | 1444.0 | **1422.8** |
-| defending.bbox_depth_m | 36.10 | 36.20 | **36.15** |
-| defending.bbox_width_m | 37.40 | 38.04 | **37.72** |
-| defending.length_m | 36.10 | 36.20 | **36.15** |
-| defending.line_x_std_m | 5.00 | 5.14 | **5.07** |
-| defending.line_x_variance_m2 | 47.38 | 48.15 | **47.76** |
-| defending.nearest_mate_mean_m | 10.42 | 10.53 | **10.48** |
-| defending.nearest_mate_p10_m | 6.01 | 5.58 | **5.80** |
-| defending.pct_of_open_play | 49.89 | 50.11 | **50** |
-| defending.pct_outfield_behind_ball | 72.66 | 72.46 | **72.56** |
-| defending.stretch_m | 16.34 | 16.47 | **16.40** |
-| defending.swarm2_pct | 0.37 | 0.67 | **0.52** |
-| defending.swarm3_pct | 0 | 0 | **0** |
-| defending.width_m | 37.40 | 38.04 | **37.72** |
-
-### Defensive transition
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| count_per_10min | 26.67 | 28.67 | **27.67** |
-| counterpress_pct | 56.15 | 57.21 | **56.68** |
-| forward_recovery_speed_mps_0_5s | 7.20 | 7.24 | **7.22** |
-| forward_sprint_share_0_5s | 68.29 | 69.03 | **68.66** |
-| forward_sprint_share_0_5s_7mps | 60.55 | 62.01 | **61.28** |
-| forwards_staying_high_mean | 1.67 | 1.67 | **1.67** |
-| in_shape_at_turnover_pct | 52.82 | 48.40 | **50.61** |
-| mid_recovery_speed_mps_0_5s | 6.49 | 6.70 | **6.59** |
-| mid_sprint_share_0_5s | 59.43 | 61.94 | **60.68** |
-| mid_sprint_share_0_5s_7mps | 50.25 | 53.26 | **51.76** |
-| outfield_stamina_end_permille | 906.2 | 903.8 | **905** |
-| pct_outfield_behind_ball_at_3s | 74.39 | 72.70 | **73.54** |
-| pct_outfield_behind_ball_at_6s | 70 | 75.67 | **72.84** |
-| time_to_shape_capped_pct | 0 | 0 | **0** |
-| time_to_shape_excluded_pct | 8.73 | 11.97 | **10.35** |
-| time_to_shape_s | 1.06 | 1.36 | **1.21** |
-| time_to_shape_static_capped_pct | 0 | 0 | **0** |
-| time_to_shape_static_excluded_pct | 20.04 | 22.66 | **21.35** |
-| time_to_shape_static_s | 0.54 | 0.80 | **0.67** |
-
-### Attacking support
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| carrier_pct_of_open_play | 17.77 | 17.61 | **17.69** |
-| cluster_pct | 3.78 | 6.50 | **5.14** |
-| depth_m | 39.19 | 37.75 | **38.47** |
-| forward_options_mean | 0.60 | 0.55 | **0.58** |
-| nearest_option_dist_m | 12.56 | 13.53 | **13.04** |
-| open_options_mean | 3.43 | 3.51 | **3.47** |
-| open_options_p10 | 0 | 0 | **0** |
-| pass_target_open_pct | 64.57 | 65.40 | **64.99** |
-| passes_completed_tracked | 120.7 | 117 | **118.8** |
-| release_pass_completed_pct | 40 | 87.50 | **63.75** |
-| releases_per_10min | 3.67 | 2 | **2.83** |
-| run_abandon_per_10min | 0 | 0 | **0** |
-| runs_in_behind_per_10min | 1.33 | 0.33 | **0.83** |
-| ticks_with_le1_option_pct | 26.40 | 21.57 | **23.99** |
-| width_m | 42.60 | 44.92 | **43.76** |
-
-### Movement smoothness
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| accel_from_pos_mean_mps2 | 11.24 | 11.07 | **11.16** |
-| accel_gt10_pct | 42.15 | 41.25 | **41.70** |
-| accel_mean_mps2 | 11.22 | 11.06 | **11.14** |
-| class_time_pct.0 | 6.35 | 6.29 | **6.32** |
-| class_time_pct.1 | 2.78 | 2.81 | **2.79** |
-| class_time_pct.2 | 69.85 | 70.49 | **70.17** |
-| class_time_pct.3 | 21.01 | 20.41 | **20.71** |
-| dspeed_max_mps_per_tick | 6.57 | 6.74 | **6.66** |
-| heading_change_p95_deg_per_tick_gt3mps | 4.14 | 4.07 | **4.11** |
-| heading_change_pct.0_10 | 98.62 | 98.60 | **98.61** |
-| heading_change_pct.10_45 | 1.37 | 1.39 | **1.38** |
-| heading_change_pct.45_90 | 0.01 | 0.01 | **0.01** |
-| heading_change_pct.gt90 | 0.00 | 0 | **0.00** |
-| heading_sign_flips_per_player_min | 6.59 | 6.62 | **6.61** |
-| lateral_accel_mean_mps2 | 7.09 | 7.03 | **7.06** |
-| reversals_per_player_min | 0.01 | 0 | **0.00** |
-| side_flips_by_class.0_per_player_min | 97.88 | 102.6 | **100.2** |
-| side_flips_by_class.0_share_pct | 36.18 | 38.23 | **37.21** |
-| side_flips_by_class.1_per_player_min | 34.89 | 30.23 | **32.56** |
-| side_flips_by_class.1_share_pct | 5.66 | 5.03 | **5.34** |
-| side_flips_by_class.2_per_player_min | 11.13 | 10.64 | **10.89** |
-| side_flips_by_class.2_share_pct | 45.24 | 44.42 | **44.83** |
-| side_flips_by_class.3_per_player_min | 10.56 | 10.20 | **10.38** |
-| side_flips_by_class.3_share_pct | 12.92 | 12.32 | **12.62** |
-| side_flips_cause.desired_per_player_min | 6.58 | 6.45 | **6.52** |
-| side_flips_cause.filter_per_player_min | 9.26 | 9.06 | **9.16** |
-| side_flips_cause.limiter_per_player_min | 0.68 | 0.76 | **0.72** |
-| side_flips_cause.sampler_per_player_min | 0.68 | 0.61 | **0.64** |
-| side_flips_per_player_min | 17.19 | 16.88 | **17.04** |
-| side_flips_schmitt_per_player_min | 35.68 | 35.33 | **35.51** |
-| side_flips_speed_ge3_per_player_min | 19.05 | 18.39 | **18.72** |
-| side_flips_speed_lt3_per_player_min | 10.09 | 11.11 | **10.60** |
-| speed_oscillation_pct | 3.50 | 3.66 | **3.58** |
-| turn_rate_mean_deg_per_s | 87.59 | 86.57 | **87.08** |
-
-### Collisions and push-out
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| any.depth_max_m | 0.00 | 0.00 | **0.00** |
-| any.depth_mean_m | 0.00 | 0.00 | **0.00** |
-| any.events_per_min | 0.03 | 0.03 | **0.03** |
-| any.stuck_mean_ticks | 0 | 0 | **0** |
-| any.stuck_pairs | 0 | 0 | **0** |
-| any.ticks_gt1cm_per_min | 0 | 0 | **0** |
-| any.ticks_per_min | 0.03 | 0.03 | **0.03** |
-| correction_vel_corrected_p50_mps | 0.32 | 0.34 | **0.33** |
-| correction_vel_corrected_p99_mps | 12.43 | 11.82 | **12.13** |
-| correction_vel_corrected_pct | 0.05 | 0.05 | **0.05** |
-| correction_vel_max_mps | 12.64 | 12.59 | **12.61** |
-| correction_vel_p50_mps | 0.00 | 0.00 | **0.00** |
-| correction_vel_p95_mps | 0.00 | 0.00 | **0.00** |
-| correction_vel_p99_mps | 0.00 | 0.00 | **0.00** |
-| correction_vel_pct_gt_0_3 | 0.03 | 0.03 | **0.03** |
-| opponent.depth_max_m | 0 | 0 | **0** |
-| opponent.depth_mean_m | 0 | 0 | **0** |
-| opponent.events_per_min | 0 | 0 | **0** |
-| opponent.stuck_mean_ticks | 0 | 0 | **0** |
-| opponent.stuck_pairs | 0 | 0 | **0** |
-| opponent.ticks_gt1cm_per_min | 0 | 0 | **0** |
-| opponent.ticks_per_min | 0 | 0 | **0** |
-| teammate.depth_max_m | 0 | 0.00 | **0.00** |
-| teammate.depth_mean_m | 0 | 0.00 | **0.00** |
-| teammate.events_per_min | 0 | 0.03 | **0.02** |
-| teammate.stuck_mean_ticks | 0 | 0 | **0** |
-| teammate.stuck_pairs | 0 | 0 | **0** |
-| teammate.ticks_gt1cm_per_min | 0 | 0 | **0** |
-| teammate.ticks_per_min | 0 | 0.03 | **0.02** |
-
-### Collision depth
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| depth.carrier_episode_mean_ticks | 1 | 1 | **1** |
-| depth.carrier_ticks_gt10cm_per_10min | 0 | 0 | **0** |
-| depth.carrier_ticks_gt5cm_per_10min | 0 | 0 | **0** |
-| depth.jostle_pair_ticks_per_10min | 0 | 0 | **0** |
-| depth.max_cm | 0.02 | 0.02 | **0.02** |
-| depth.mean_cm | 0.05 | 0.05 | **0.05** |
-| depth.onset_closing_speed_mean_mps | 9.22 | 9.22 | **9.22** |
-| depth.onset_closing_speed_shallow_mean_mps | 9.22 | 9.22 | **9.22** |
-| depth.restart_onset_episodes_per_10min | 0 | 0 | **0** |
-| depth.running_ticks_gt10cm_per_10min | 0 | 0 | **0** |
-| depth.running_ticks_gt5cm_per_10min | 0 | 0 | **0** |
-| depth.ticks_gt10cm_per_10min | 0 | 0 | **0** |
-| depth.ticks_gt5cm_per_10min | 0 | 0 | **0** |
-
-### Coordination
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| cruise_over72_pct | 43.07 | 44.02 | **43.55** |
-| dual_chaser_pct_of_loose | 15.13 | 16.08 | **15.60** |
-| dual_chaser_ticks_per_min | 348.2 | 370.6 | **359.4** |
-| engagers3_pct_of_carrier_ticks | 0 | 0.01 | **0.00** |
-| engagers3_ticks_per_min | 0 | 0.07 | **0.03** |
-| mark_steal_per_defender_min | 0.09 | 0.18 | **0.14** |
-| max_simultaneous_chasers | 4 | 4.33 | **4.17** |
-
-### Aerial
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| headers | 27.33 | 23 | **25.17** |
-| headers_clear | 1 | 0.33 | **0.67** |
-| headers_pass | 25.67 | 21.33 | **23.50** |
-| headers_shot | 0.67 | 1.33 | **1** |
-| jumps_gk | 3 | 2.33 | **2.67** |
-| jumps_outfield | 63 | 61.33 | **62.17** |
-| max_airborne_outfield | 1 | 1 | **1** |
-
-### Team shape vs envelope (teams mean)
-
-| metric | in possession | out of possession | 11v11 envelope (m) |
-|---|---:|---:|---|
-| length_m | 40.33 | 36.15 | 31-46 |
-| width_m | 44.62 | 37.72 | 35-48 |
-| stretch_m | 19.01 (outside) | 16.40 (outside) | 7-16 |
-| nearest_mate_mean_m | 12.02 | 10.48 | none published (in-possession mean near 9-10 m, estimate) |
-| nearest_mate_p10_m | 5.98 | 5.80 | none published (in-possession mean near 9-10 m, estimate) |
-
-Envelope: peer-reviewed 11v11 ranges (length 31-46 m, width 35-48 m, stretch index 7-16 m) quoted in the research report; the report's tighter targets are 31-36 / 35-40 / 7-10 m out of possession and 40-46 / 42-48 / 12-16 m in possession (estimates).
-
-## 11v11 autopilot-world_class vs world_class (10 min x 3 seeds from 1)
-
-Command: `psfc-replay analyze --format 11v11 --seeds 3 --seed-base 1 --minutes 10 --home-difficulty world_class --away-difficulty world_class --home-controller autopilot`
-
-Gameplay version: `0.1.0-5v5`
-
-| seed | final state_hash | score (H-A) |
-|---|---|---|
-| 1 | `cd9063930794bac6` | |
-| 2 | `0a7ba2891d91e095` | |
-| 3 | `d6a479a67b0a07ad` | |
-
-Match meta (mean over seeds): goals_total = 0.67, open_play_minutes = 10, open_play_pct_of_ticks = 97.89, shots_total = 8.33, ticks_simulated = 36781
-
-### Match
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| fouls | 1.67 | 1 | **1.33** |
-| goals | 0 | 0.67 | **0.33** |
-| offsides | 0 | 0 | **0** |
-| passes_completed_pct | 78.21 | 75.89 | **77.05** |
-| possession_pct | 48.38 | 51.62 | **50** |
-| shots | 3 | 5.33 | **4.17** |
-| shots_on_target | 1 | 2.67 | **1.83** |
-
-### Shooting and xG
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| count | 3 | 5.33 | **4.17** |
-| goals_per_shot | 0 | 0.07 | **0.04** |
-| mean_distance_m | 10.42 | 14.20 | **12.31** |
-| outside_box_pct | 0 | 0 | **0** |
-| penalties | 0 | 0.33 | **0.17** |
-| per_10min | 3 | 5.33 | **4.17** |
-| sot_pct | 27.78 | 58.33 | **43.06** |
-| xg | 0.54 | 0.97 | **0.75** |
-| xg_per_10min | 0.54 | 0.97 | **0.75** |
-| xg_per_shot | 0.19 | 0.20 | **0.20** |
-
-### Pass mix and completion
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| attempts_per_10min | 167.3 | 155 | **161.2** |
-| clearances_per_10min | 3.67 | 5 | **4.33** |
-| completion.ground_pct | 83.50 | 89.78 | **86.64** |
-| completion.lofted_pct | 33.86 | 30.92 | **32.39** |
-| completion.switch_pct | 100 | 50 | **75** |
-| completion.through_pct | 92.44 | 91.47 | **91.95** |
-| completion_pct | 73.55 | 75.30 | **74.43** |
-| forward_share_pct | 58.84 | 62.15 | **60.50** |
-| ground_share_pct | 43.45 | 41.01 | **42.23** |
-| intercepted_pct | 22.18 | 21.04 | **21.61** |
-| lofted_share_pct | 25.30 | 25.62 | **25.46** |
-| mean_length_m | 15.96 | 16.16 | **16.06** |
-| restart_passes_per_10min | 8 | 5.67 | **6.83** |
-| switch_share_pct | 0.22 | 0.85 | **0.54** |
-| through_share_pct | 31.25 | 33.37 | **32.31** |
-
-### Defending: tackles and interceptions
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| interception_events_per_10min | 27 | 26.67 | **26.83** |
-| interceptions_per_10min | 32.67 | 36.67 | **34.67** |
-| tackle_attempts_per_10min | 22 | 22.67 | **22.33** |
-| tackle_success_pct | 76.82 | 68.44 | **72.63** |
-| tackles_won_per_10min | 16.67 | 15.33 | **16** |
-
-### Closing down and pressure
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| closing_down_mean_s | 0.43 | 0.27 | **0.35** |
-| closing_down_median_s | 0.02 | 0.02 | **0.02** |
-| closing_down_unpressed_pct | 51.49 | 53.86 | **52.68** |
-| pressure_share_pct | 24.23 | 29.65 | **26.94** |
-| receptions_per_10min | 174 | 181.7 | **177.8** |
-
-### Punishing errors
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| goal_pct_of_high_turnovers | 0 | 2.78 | **1.39** |
-| goals_within_10s_per_10min | 0 | 0.33 | **0.17** |
-| high_turnovers_won_per_10min | 9.67 | 12.33 | **11** |
-| shot_pct_of_high_turnovers | 13.47 | 22.78 | **18.12** |
-| shots_within_10s_per_10min | 1.33 | 2.67 | **2** |
-
-### Referee events
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| advantages_played | 0.67 | 0.67 | **0.67** |
-| blue_cards | 0 | 0 | **0** |
-| fouls | 1.67 | 1 | **1.33** |
-| fouls.challenge_per_10min | 1.33 | 1 | **1.17** |
-| fouls.double_touch_per_10min | 0 | 0 | **0** |
-| fouls.holding_pushing_per_10min | 0 | 0 | **0** |
-| fouls.impeding_per_10min | 0.33 | 0 | **0.17** |
-| fouls.other_per_10min | 0 | 0 | **0** |
-| fouls_per_10min | 1.67 | 1 | **1.33** |
-| fouls_per_yellow | NaN | 1 | **1** |
-| keeper_8s | 0 | 0 | **0** |
-| penalties_awarded | 0 | 0.33 | **0.17** |
-| penalties_conceded | 0.33 | 0 | **0.17** |
-| red_cards | 0 | 0 | **0** |
-| red_cards_per_10min | 0 | 0 | **0** |
-| yellow_cards | 0 | 0.33 | **0.17** |
-| yellow_cards_per_10min | 0 | 0.33 | **0.17** |
-
-### Contact episodes
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| carrier_episodes_per_10min | 22 | 20.67 | **21.33** |
-| controlled_player_episodes_per_10min | 107.3 | 110.7 | **109** |
-| episodes_per_10min | 155 | 155 | **155** |
-| initiated_per_10min | 75.67 | 79.33 | **77.50** |
-| off_ball_episodes_per_10min | 112.3 | 112.3 | **112.3** |
-
-### Goalkeeper
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| catch_share_pct | 66.67 | 83.33 | **75** |
-| catches | 1.33 | 1.33 | **1.33** |
+| catch_share_pct | 41.67 | 72.22 | **56.94** |
+| catches | 0.67 | 1.67 | **1.17** |
 | claims_non_save | 0.33 | 0.33 | **0.33** |
-| dive.count | 3.67 | 2 | **2.83** |
-| dive.down_max_ticks | 54.67 | 30.67 | **42.67** |
-| dive.down_mean_ticks | 37.33 | 18.06 | **27.69** |
-| dive.duration_max_ticks | 86.33 | 54 | **70.17** |
-| dive.duration_mean_ticks | 56.06 | 40.94 | **48.50** |
+| dive.count | 2.33 | 3.33 | **2.83** |
+| dive.down_max_ticks | 50 | 46.33 | **48.17** |
+| dive.down_mean_ticks | 37.92 | 24.83 | **31.38** |
+| dive.duration_max_ticks | 76 | 71 | **73.50** |
+| dive.duration_mean_ticks | 58.83 | 41.74 | **50.29** |
 | dive.frozen_ticks | 0 | 0 | **0** |
 | dive.frozen_ticks_per_10min | 0 | 0 | **0** |
 | dive.gt90_count | 0.67 | 0.33 | **0.50** |
-| dive.in_goal_scored_pct | 0 | 0 | **0** |
-| dive.live_ball_down.airborne_ticks_per_10min | 43 | 26 | **34.50** |
-| dive.live_ball_down.dead_ball_ticks_per_10min | 44.33 | 37.33 | **40.83** |
+| dive.in_goal_scored_pct | 16.67 | 0 | **8.33** |
+| dive.live_ball_down.airborne_ticks_per_10min | 41.67 | 39.67 | **40.67** |
+| dive.live_ball_down.dead_ball_ticks_per_10min | 48 | 41.33 | **44.67** |
 | dive.live_ball_down.gather_ticks_per_10min | 0 | 0 | **0** |
 | dive.live_ball_down.redive_ticks_per_10min | 0 | 0 | **0** |
-| dive.live_ball_down.scramble_ticks_per_10min | 12.33 | 10.67 | **11.50** |
-| dive.live_ball_down_ticks | 56.67 | 48 | **52.33** |
-| dive.live_ball_down_ticks_per_10min | 56.67 | 48 | **52.33** |
-| dive.per_10min | 3.67 | 2 | **2.83** |
+| dive.live_ball_down.scramble_ticks_per_10min | 8 | 8.33 | **8.17** |
+| dive.live_ball_down_ticks | 56 | 49.67 | **52.83** |
+| dive.live_ball_down_ticks_per_10min | 56 | 49.67 | **52.83** |
+| dive.per_10min | 2.33 | 3.33 | **2.83** |
 | dive.reset_by_kickoff_pct | 0 | 0 | **0** |
-| dive.to_normal_mean_ticks | 107.1 | 74.39 | **90.72** |
-| excursion_mean_s | 0.99 | 0.72 | **0.85** |
-| excursions_gt1s_per_10min | 1 | 1.33 | **1.17** |
-| gathers | 1.67 | 1.67 | **1.67** |
-| goals_conceded | 0.67 | 0 | **0.33** |
-| goals_conceded_gk_gt3m_off_line | 0.33 | 0 | **0.17** |
+| dive.to_normal_mean_ticks | 115 | 82.12 | **98.56** |
+| excursion_mean_s | 0.80 | 0.76 | **0.78** |
+| excursions_gt1s_per_10min | 1.33 | 1.33 | **1.33** |
+| gathers | 1 | 2 | **1.50** |
+| goals_conceded | 1 | 0 | **0.50** |
+| goals_conceded_gk_gt3m_off_line | 0.67 | 0 | **0.33** |
 | goals_conceded_no_shot_found | 0 | 0 | **0** |
 | hands.gt6s_count | 0 | 0 | **0** |
 | hands.gt8s_count | 0 | 0 | **0** |
-| hands.hold_max_s | 2.50 | 1.24 | **1.87** |
-| hands.hold_mean_s | 2.38 | 0.86 | **1.62** |
-| hands.holds | 1.67 | 1.33 | **1.50** |
-| line_dist_at_conceded_shot_mean_m | 1.48 | 0 | **0.74** |
-| line_dist_max_m | 7.59 | 7.70 | **7.65** |
-| line_dist_mean_m | 4.52 | 4.60 | **4.56** |
-| parries | 0.67 | 0.33 | **0.50** |
-| parry_central_rest_pct | 50 | 0 | **25** |
-| pct_outside_6yd | 0.63 | 0.62 | **0.62** |
+| hands.hold_max_s | 1.98 | 2.20 | **2.09** |
+| hands.hold_mean_s | 1.98 | 1.64 | **1.81** |
+| hands.holds | 1 | 2 | **1.50** |
+| line_dist_at_conceded_shot_mean_m | 3.46 | 0 | **1.73** |
+| line_dist_max_m | 7.87 | 7.54 | **7.70** |
+| line_dist_mean_m | 4.53 | 4.58 | **4.56** |
+| parries | 1.33 | 0.67 | **1** |
+| parry_central_rest_pct | 0 | 0 | **0** |
+| pct_outside_6yd | 0.69 | 0.58 | **0.63** |
 | pct_outside_box | 0 | 0 | **0** |
-| rebound_goals_conceded | 0.33 | 0 | **0.17** |
-| rush_count | 3.33 | 4.33 | **3.83** |
-| rush_per_10min | 3.33 | 4.33 | **3.83** |
-| saves | 2 | 1.67 | **1.83** |
+| rebound_goals_conceded | 0 | 0 | **0** |
+| rush_count | 5 | 4.67 | **4.83** |
+| rush_per_10min | 5 | 4.67 | **4.83** |
+| saves | 2 | 2.33 | **2.17** |
 | tips_over | 0 | 0 | **0** |
 
 ### Defence and shape
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| attacking.anchor_dist_m.defender | 18.24 | 21.29 | **19.76** |
-| attacking.anchor_dist_m.forward | 24.87 | 22.26 | **23.56** |
-| attacking.anchor_dist_m.goalkeeper | 2.21 | 2.26 | **2.24** |
-| attacking.anchor_dist_m.midfielder | 16.56 | 16.93 | **16.74** |
-| attacking.anchor_dist_shape_m.defender | 15.08 | 16.50 | **15.79** |
-| attacking.anchor_dist_shape_m.forward | 19.25 | 17.70 | **18.48** |
-| attacking.anchor_dist_shape_m.midfielder | 10.26 | 10.90 | **10.58** |
-| attacking.bbox_area_m2 | 1758.8 | 1761.6 | **1760.2** |
-| attacking.bbox_depth_m | 39.51 | 38.01 | **38.76** |
-| attacking.bbox_width_m | 43.40 | 44.92 | **44.16** |
-| attacking.length_m | 39.51 | 38.01 | **38.76** |
-| attacking.nearest_mate_mean_m | 11.60 | 11.65 | **11.62** |
-| attacking.nearest_mate_p10_m | 5.73 | 5.71 | **5.72** |
-| attacking.pct_of_open_play | 50.54 | 49.46 | **50** |
-| attacking.stretch_m | 18.62 | 18.57 | **18.60** |
-| attacking.width_m | 43.40 | 44.92 | **44.16** |
-| defending.anchor_dist_m.defender | 17.48 | 19.85 | **18.67** |
-| defending.anchor_dist_m.forward | 27.36 | 24.25 | **25.80** |
-| defending.anchor_dist_m.goalkeeper | 2.51 | 2.48 | **2.49** |
-| defending.anchor_dist_m.midfielder | 17.20 | 16.92 | **17.06** |
-| defending.anchor_dist_shape_m.defender | 16.30 | 17.12 | **16.71** |
-| defending.anchor_dist_shape_m.forward | 20.15 | 17.88 | **19.02** |
-| defending.anchor_dist_shape_m.midfielder | 10.36 | 10.63 | **10.50** |
-| defending.bbox_area_m2 | 1456.4 | 1439.5 | **1448.0** |
-| defending.bbox_depth_m | 36.67 | 35.89 | **36.28** |
-| defending.bbox_width_m | 38.30 | 38.39 | **38.35** |
-| defending.length_m | 36.67 | 35.89 | **36.28** |
-| defending.line_x_std_m | 6.21 | 5.56 | **5.88** |
-| defending.line_x_variance_m2 | 62.04 | 52.00 | **57.02** |
-| defending.nearest_mate_mean_m | 10.39 | 10.45 | **10.42** |
-| defending.nearest_mate_p10_m | 5.15 | 5.50 | **5.33** |
-| defending.pct_of_open_play | 49.46 | 50.54 | **50** |
-| defending.pct_outfield_behind_ball | 66.69 | 69.40 | **68.04** |
-| defending.stretch_m | 16.81 | 16.45 | **16.63** |
-| defending.swarm2_pct | 2.79 | 4.37 | **3.58** |
-| defending.swarm3_pct | 0.01 | 0.02 | **0.01** |
-| defending.width_m | 38.30 | 38.39 | **38.35** |
+| attacking.anchor_dist_m.defender | 19.22 | 20.71 | **19.96** |
+| attacking.anchor_dist_m.forward | 23.32 | 22.59 | **22.95** |
+| attacking.anchor_dist_m.goalkeeper | 2.23 | 2.25 | **2.24** |
+| attacking.anchor_dist_m.midfielder | 16.59 | 17.35 | **16.97** |
+| attacking.anchor_dist_shape_m.defender | 15.81 | 15.98 | **15.89** |
+| attacking.anchor_dist_shape_m.forward | 18.10 | 17.55 | **17.83** |
+| attacking.anchor_dist_shape_m.midfielder | 10.51 | 11.01 | **10.76** |
+| attacking.bbox_area_m2 | 1842.4 | 1818.8 | **1830.6** |
+| attacking.bbox_depth_m | 40.97 | 39.84 | **40.40** |
+| attacking.bbox_width_m | 43.93 | 44.32 | **44.13** |
+| attacking.length_m | 40.97 | 39.84 | **40.40** |
+| attacking.nearest_mate_mean_m | 12.08 | 11.91 | **11.99** |
+| attacking.nearest_mate_p10_m | 6.01 | 6.08 | **6.04** |
+| attacking.pct_of_open_play | 50.47 | 49.53 | **50** |
+| attacking.stretch_m | 19.01 | 18.74 | **18.87** |
+| attacking.width_m | 43.93 | 44.32 | **44.13** |
+| defending.anchor_dist_m.defender | 18.05 | 18.90 | **18.47** |
+| defending.anchor_dist_m.forward | 26.35 | 25.20 | **25.78** |
+| defending.anchor_dist_m.goalkeeper | 2.49 | 2.49 | **2.49** |
+| defending.anchor_dist_m.midfielder | 16.83 | 17.42 | **17.13** |
+| defending.anchor_dist_shape_m.defender | 16.72 | 16.57 | **16.64** |
+| defending.anchor_dist_shape_m.forward | 19.25 | 19.00 | **19.12** |
+| defending.anchor_dist_shape_m.midfielder | 10.29 | 10.65 | **10.47** |
+| defending.bbox_area_m2 | 1485.9 | 1372.4 | **1429.2** |
+| defending.bbox_depth_m | 37.40 | 34.93 | **36.17** |
+| defending.bbox_width_m | 38.19 | 37.55 | **37.87** |
+| defending.length_m | 37.40 | 34.93 | **36.17** |
+| defending.line_x_std_m | 5.60 | 4.75 | **5.18** |
+| defending.line_x_variance_m2 | 54.21 | 41.39 | **47.80** |
+| defending.nearest_mate_mean_m | 10.80 | 10.24 | **10.52** |
+| defending.nearest_mate_p10_m | 5.61 | 5.27 | **5.44** |
+| defending.pct_of_open_play | 49.53 | 50.47 | **50** |
+| defending.pct_outfield_behind_ball | 68.52 | 72.09 | **70.30** |
+| defending.stretch_m | 16.77 | 16.02 | **16.40** |
+| defending.swarm2_pct | 4.65 | 4.05 | **4.35** |
+| defending.swarm3_pct | 0 | 0 | **0** |
+| defending.width_m | 38.19 | 37.55 | **37.87** |
 
 ### Defensive transition
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| count_per_10min | 31 | 30.67 | **30.83** |
-| counterpress_pct | 61.81 | 55.48 | **58.65** |
-| forward_recovery_speed_mps_0_5s | 7.22 | 7.15 | **7.19** |
-| forward_sprint_share_0_5s | 67.68 | 67.69 | **67.69** |
-| forward_sprint_share_0_5s_7mps | 60.33 | 60.19 | **60.26** |
-| forwards_staying_high_mean | 1.76 | 1.56 | **1.66** |
-| in_shape_at_turnover_pct | 59.29 | 51.15 | **55.22** |
-| mid_recovery_speed_mps_0_5s | 6.61 | 6.69 | **6.65** |
-| mid_sprint_share_0_5s | 61.80 | 62.61 | **62.20** |
-| mid_sprint_share_0_5s_7mps | 52.48 | 53.46 | **52.97** |
-| outfield_stamina_end_permille | 891.6 | 887.0 | **889.3** |
-| pct_outfield_behind_ball_at_3s | 68.85 | 73.96 | **71.41** |
-| pct_outfield_behind_ball_at_6s | 70.92 | 73.85 | **72.38** |
+| count_per_10min | 32.33 | 31 | **31.67** |
+| counterpress_pct | 66.08 | 51.33 | **58.71** |
+| forward_recovery_speed_mps_0_5s | 7.05 | 6.79 | **6.92** |
+| forward_sprint_share_0_5s | 67.08 | 63.41 | **65.24** |
+| forward_sprint_share_0_5s_7mps | 58.53 | 55.44 | **56.99** |
+| forwards_staying_high_mean | 1.93 | 1.57 | **1.75** |
+| in_shape_at_turnover_pct | 59.13 | 58.68 | **58.90** |
+| mid_recovery_speed_mps_0_5s | 6.23 | 6.19 | **6.21** |
+| mid_sprint_share_0_5s | 56.55 | 54.96 | **55.76** |
+| mid_sprint_share_0_5s_7mps | 45.05 | 43.77 | **44.41** |
+| outfield_stamina_end_permille | 882.9 | 880.1 | **881.5** |
+| pct_outfield_behind_ball_at_3s | 70.05 | 70.44 | **70.25** |
+| pct_outfield_behind_ball_at_6s | 68.40 | 74.81 | **71.61** |
 | time_to_shape_capped_pct | 0 | 0 | **0** |
-| time_to_shape_excluded_pct | 11.28 | 13.34 | **12.31** |
-| time_to_shape_s | 1.02 | 1.10 | **1.06** |
+| time_to_shape_excluded_pct | 10.36 | 7.94 | **9.15** |
+| time_to_shape_s | 0.97 | 1.10 | **1.04** |
 | time_to_shape_static_capped_pct | 0 | 0 | **0** |
-| time_to_shape_static_excluded_pct | 22.83 | 19.69 | **21.26** |
-| time_to_shape_static_s | 0.72 | 1.06 | **0.89** |
+| time_to_shape_static_excluded_pct | 20.59 | 24.77 | **22.68** |
+| time_to_shape_static_s | 0.90 | 0.84 | **0.87** |
 
 ### Attacking support
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| carrier_pct_of_open_play | 16.46 | 17.90 | **17.18** |
-| cluster_pct | 6.38 | 5.34 | **5.86** |
-| depth_m | 39.05 | 36.23 | **37.64** |
-| forward_options_mean | 0.56 | 0.42 | **0.49** |
-| nearest_option_dist_m | 12.81 | 13.43 | **13.12** |
-| open_options_mean | 3.24 | 3.47 | **3.35** |
+| carrier_pct_of_open_play | 17.56 | 17.14 | **17.35** |
+| cluster_pct | 4.93 | 5.05 | **4.99** |
+| depth_m | 40.11 | 39.61 | **39.86** |
+| forward_options_mean | 0.51 | 0.52 | **0.51** |
+| nearest_option_dist_m | 13.58 | 13.21 | **13.39** |
+| open_options_mean | 3.03 | 3.13 | **3.08** |
 | open_options_p10 | 0 | 0 | **0** |
-| pass_target_open_pct | 67.52 | 69.89 | **68.71** |
-| passes_completed_tracked | 123.3 | 116 | **119.7** |
-| release_pass_completed_pct | 66.67 | 38.89 | **52.78** |
-| releases_per_10min | 2 | 3.67 | **2.83** |
-| run_abandon_per_10min | 0 | 0 | **0** |
-| runs_in_behind_per_10min | 1.33 | 0 | **0.67** |
-| ticks_with_le1_option_pct | 28.76 | 23.79 | **26.27** |
-| width_m | 42.93 | 44.66 | **43.79** |
+| pass_target_open_pct | 65.30 | 69.21 | **67.26** |
+| passes_completed_tracked | 136.3 | 119 | **127.7** |
+| release_pass_completed_pct | 53.97 | 58.33 | **56.15** |
+| releases_per_10min | 6.33 | 1.67 | **4** |
+| run_abandon_per_10min | 0.33 | 0 | **0.17** |
+| runs_in_behind_per_10min | 0.33 | 0.33 | **0.33** |
+| ticks_with_le1_option_pct | 30.09 | 29.94 | **30.01** |
+| width_m | 43.46 | 43.83 | **43.65** |
 
 ### Movement smoothness
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| accel_from_pos_mean_mps2 | 11.24 | 11.13 | **11.19** |
-| accel_gt10_pct | 42.09 | 41.51 | **41.80** |
-| accel_mean_mps2 | 11.21 | 11.09 | **11.15** |
-| class_time_pct.0 | 6.27 | 6.43 | **6.35** |
-| class_time_pct.1 | 3.37 | 3.18 | **3.28** |
-| class_time_pct.2 | 70.36 | 70.63 | **70.49** |
-| class_time_pct.3 | 20.00 | 19.76 | **19.88** |
-| dspeed_max_mps_per_tick | 6.87 | 6.69 | **6.78** |
-| heading_change_p95_deg_per_tick_gt3mps | 3.99 | 4.00 | **4.00** |
-| heading_change_pct.0_10 | 98.66 | 98.64 | **98.65** |
-| heading_change_pct.10_45 | 1.33 | 1.35 | **1.34** |
+| accel_from_pos_mean_mps2 | 10.54 | 10.37 | **10.46** |
+| accel_gt10_pct | 37.71 | 36.79 | **37.25** |
+| accel_mean_mps2 | 10.51 | 10.34 | **10.42** |
+| class_time_pct.0 | 6.39 | 6.27 | **6.33** |
+| class_time_pct.1 | 3.34 | 3.37 | **3.35** |
+| class_time_pct.2 | 70.33 | 72.65 | **71.49** |
+| class_time_pct.3 | 19.94 | 17.71 | **18.83** |
+| dspeed_max_mps_per_tick | 6.50 | 6.54 | **6.52** |
+| heading_change_p95_deg_per_tick_gt3mps | 3.90 | 3.83 | **3.86** |
+| heading_change_pct.0_10 | 98.57 | 98.64 | **98.61** |
+| heading_change_pct.10_45 | 1.42 | 1.35 | **1.39** |
 | heading_change_pct.45_90 | 0.01 | 0.01 | **0.01** |
 | heading_change_pct.gt90 | 0.00 | 0.00 | **0.00** |
-| heading_sign_flips_per_player_min | 7.06 | 6.73 | **6.90** |
-| lateral_accel_mean_mps2 | 7.06 | 7.04 | **7.05** |
-| reversals_per_player_min | 0.01 | 0.01 | **0.01** |
-| side_flips_by_class.0_per_player_min | 102.4 | 91.60 | **97.01** |
-| side_flips_by_class.0_share_pct | 35.39 | 33.59 | **34.49** |
-| side_flips_by_class.1_per_player_min | 33.20 | 39.64 | **36.42** |
-| side_flips_by_class.1_share_pct | 6.16 | 7.19 | **6.67** |
-| side_flips_by_class.2_per_player_min | 12.19 | 11.53 | **11.86** |
-| side_flips_by_class.2_share_pct | 47.34 | 46.47 | **46.90** |
-| side_flips_by_class.3_per_player_min | 10.06 | 11.32 | **10.69** |
-| side_flips_by_class.3_share_pct | 11.11 | 12.76 | **11.94** |
-| side_flips_cause.desired_per_player_min | 6.95 | 6.27 | **6.61** |
-| side_flips_cause.filter_per_player_min | 9.61 | 9.60 | **9.60** |
-| side_flips_cause.limiter_per_player_min | 0.86 | 0.76 | **0.81** |
-| side_flips_cause.sampler_per_player_min | 0.69 | 0.90 | **0.80** |
-| side_flips_per_player_min | 18.11 | 17.53 | **17.82** |
-| side_flips_schmitt_per_player_min | 37.32 | 36.84 | **37.08** |
-| side_flips_speed_ge3_per_player_min | 19.78 | 18.91 | **19.35** |
-| side_flips_speed_lt3_per_player_min | 11.34 | 11.82 | **11.58** |
-| speed_oscillation_pct | 3.64 | 3.68 | **3.66** |
-| turn_rate_mean_deg_per_s | 84.77 | 84.49 | **84.63** |
+| heading_sign_flips_per_player_min | 6.63 | 6.45 | **6.54** |
+| lateral_accel_mean_mps2 | 6.42 | 6.33 | **6.38** |
+| reversals_per_player_min | 0.02 | 0.00 | **0.01** |
+| side_flips_by_class.0_per_player_min | 96.66 | 100.6 | **98.62** |
+| side_flips_by_class.0_share_pct | 36.27 | 37.94 | **37.11** |
+| side_flips_by_class.1_per_player_min | 33.95 | 37.94 | **35.95** |
+| side_flips_by_class.1_share_pct | 6.69 | 7.67 | **7.18** |
+| side_flips_by_class.2_per_player_min | 11.04 | 10.37 | **10.71** |
+| side_flips_by_class.2_share_pct | 45.73 | 45.32 | **45.53** |
+| side_flips_by_class.3_per_player_min | 9.63 | 8.51 | **9.07** |
+| side_flips_by_class.3_share_pct | 11.31 | 9.07 | **10.19** |
+| side_flips_cause.desired_per_player_min | 6.51 | 6.42 | **6.47** |
+| side_flips_cause.filter_per_player_min | 8.87 | 8.62 | **8.74** |
+| side_flips_cause.limiter_per_player_min | 0.74 | 0.81 | **0.77** |
+| side_flips_cause.sampler_per_player_min | 0.86 | 0.78 | **0.82** |
+| side_flips_per_player_min | 16.99 | 16.62 | **16.81** |
+| side_flips_schmitt_per_player_min | 36.67 | 35.37 | **36.02** |
+| side_flips_speed_ge3_per_player_min | 19.06 | 18.83 | **18.94** |
+| side_flips_speed_lt3_per_player_min | 10.19 | 9.13 | **9.66** |
+| speed_oscillation_pct | 3.61 | 3.58 | **3.59** |
+| turn_rate_mean_deg_per_s | 83.93 | 81.62 | **82.77** |
 
 ### Collisions and push-out
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| any.depth_max_m | 0.08 | 0.08 | **0.08** |
-| any.depth_mean_m | 0.03 | 0.03 | **0.03** |
-| any.events_per_min | 0.13 | 0.13 | **0.13** |
+| any.depth_max_m | 0.15 | 0.15 | **0.15** |
+| any.depth_mean_m | 0.07 | 0.07 | **0.07** |
+| any.events_per_min | 0.17 | 0.17 | **0.17** |
 | any.stuck_mean_ticks | 0 | 0 | **0** |
 | any.stuck_pairs | 0 | 0 | **0** |
-| any.ticks_gt1cm_per_min | 0.13 | 0.13 | **0.13** |
-| any.ticks_per_min | 0.20 | 0.20 | **0.20** |
-| correction_vel_corrected_p50_mps | 0.32 | 0.34 | **0.33** |
-| correction_vel_corrected_p99_mps | 12.65 | 12.54 | **12.60** |
-| correction_vel_corrected_pct | 0.06 | 0.07 | **0.06** |
-| correction_vel_max_mps | 13.22 | 15.42 | **14.32** |
+| any.ticks_gt1cm_per_min | 0.20 | 0.20 | **0.20** |
+| any.ticks_per_min | 0.23 | 0.23 | **0.23** |
+| correction_vel_corrected_p50_mps | 0.36 | 0.35 | **0.36** |
+| correction_vel_corrected_p99_mps | 11.82 | 12.21 | **12.01** |
+| correction_vel_corrected_pct | 0.07 | 0.07 | **0.07** |
+| correction_vel_max_mps | 12.66 | 13.15 | **12.90** |
 | correction_vel_p50_mps | 0.00 | 0.00 | **0.00** |
 | correction_vel_p95_mps | 0.00 | 0.00 | **0.00** |
 | correction_vel_p99_mps | 0.00 | 0.00 | **0.00** |
-| correction_vel_pct_gt_0_3 | 0.03 | 0.04 | **0.04** |
-| opponent.depth_max_m | 0.00 | 0.00 | **0.00** |
-| opponent.depth_mean_m | 0.00 | 0.00 | **0.00** |
-| opponent.events_per_min | 0.03 | 0.03 | **0.03** |
-| opponent.stuck_mean_ticks | 0 | 0 | **0** |
-| opponent.stuck_pairs | 0 | 0 | **0** |
-| opponent.ticks_gt1cm_per_min | 0 | 0 | **0** |
-| opponent.ticks_per_min | 0.07 | 0.07 | **0.07** |
-| teammate.depth_max_m | 0 | 0.07 | **0.04** |
-| teammate.depth_mean_m | 0 | 0.03 | **0.02** |
-| teammate.events_per_min | 0 | 0.10 | **0.05** |
-| teammate.stuck_mean_ticks | 0 | 0 | **0** |
-| teammate.stuck_pairs | 0 | 0 | **0** |
-| teammate.ticks_gt1cm_per_min | 0 | 0.13 | **0.07** |
-| teammate.ticks_per_min | 0 | 0.13 | **0.07** |
-
-### Collision depth
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| depth.carrier_episode_mean_ticks | 2 | 2 | **2** |
-| depth.carrier_ticks_gt10cm_per_10min | 0 | 0 | **0** |
-| depth.carrier_ticks_gt5cm_per_10min | 0 | 0 | **0** |
-| depth.jostle_pair_ticks_per_10min | 0 | 0 | **0** |
-| depth.max_cm | 7.51 | 7.51 | **7.51** |
-| depth.mean_cm | 5.25 | 5.25 | **5.25** |
-| depth.onset_closing_speed_mean_mps | 5.77 | 5.77 | **5.77** |
-| depth.onset_closing_speed_shallow_mean_mps | 5.77 | 5.77 | **5.77** |
-| depth.restart_onset_episodes_per_10min | 1 | 1 | **1** |
-| depth.running_ticks_gt10cm_per_10min | 0 | 0 | **0** |
-| depth.running_ticks_gt5cm_per_10min | 0 | 0 | **0** |
-| depth.ticks_gt10cm_per_10min | 0.67 | 0.67 | **0.67** |
-| depth.ticks_gt5cm_per_10min | 1 | 1 | **1** |
-
-### Coordination
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| cruise_over72_pct | 46.30 | 47.02 | **46.66** |
-| dual_chaser_pct_of_loose | 18.29 | 15.11 | **16.70** |
-| dual_chaser_ticks_per_min | 426.1 | 352.8 | **389.4** |
-| engagers3_pct_of_carrier_ticks | 0.39 | 0.36 | **0.38** |
-| engagers3_ticks_per_min | 2.97 | 2.50 | **2.73** |
-| mark_steal_per_defender_min | 0.09 | 0.12 | **0.10** |
-| max_simultaneous_chasers | 4 | 5.33 | **4.67** |
-
-### Aerial
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| headers | 23.33 | 21 | **22.17** |
-| headers_clear | 1 | 1 | **1** |
-| headers_pass | 21 | 17.33 | **19.17** |
-| headers_shot | 1.33 | 2.67 | **2** |
-| jumps_gk | 3.67 | 2.33 | **3** |
-| jumps_outfield | 52 | 51 | **51.50** |
-| max_airborne_outfield | 1 | 1 | **1** |
-
-### Team shape vs envelope (teams mean)
-
-| metric | in possession | out of possession | 11v11 envelope (m) |
-|---|---:|---:|---|
-| length_m | 38.76 | 36.28 | 31-46 |
-| width_m | 44.16 | 38.35 | 35-48 |
-| stretch_m | 18.60 (outside) | 16.63 (outside) | 7-16 |
-| nearest_mate_mean_m | 11.62 | 10.42 | none published (in-possession mean near 9-10 m, estimate) |
-| nearest_mate_p10_m | 5.72 | 5.33 | none published (in-possession mean near 9-10 m, estimate) |
-
-Envelope: peer-reviewed 11v11 ranges (length 31-46 m, width 35-48 m, stretch index 7-16 m) quoted in the research report; the report's tighter targets are 31-36 / 35-40 / 7-10 m out of possession and 40-46 / 42-48 / 12-16 m in possession (estimates).
-
-## 11v11 world_class vs autopilot-world_class (10 min x 3 seeds from 1)
-
-Command: `psfc-replay analyze --format 11v11 --seeds 3 --seed-base 1 --minutes 10 --home-difficulty world_class --away-difficulty world_class --away-controller autopilot`
-
-Gameplay version: `0.1.0-5v5`
-
-| seed | final state_hash | score (H-A) |
-|---|---|---|
-| 1 | `87352e2219dc6ad0` | |
-| 2 | `284d38c57bb4b8ba` | |
-| 3 | `6b8c12f97b195b4a` | |
-
-Match meta (mean over seeds): goals_total = 2, open_play_minutes = 10, open_play_pct_of_ticks = 96.81, shots_total = 11, ticks_simulated = 37188.3
-
-### Match
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| fouls | 2 | 2 | **2** |
-| goals | 1 | 1 | **1** |
-| offsides | 0 | 0 | **0** |
-| passes_completed_pct | 81.02 | 79.88 | **80.45** |
-| possession_pct | 50.07 | 49.93 | **50** |
-| shots | 5.33 | 5.67 | **5.50** |
-| shots_on_target | 2.67 | 3.33 | **3** |
-
-### Shooting and xG
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| count | 5.33 | 5.67 | **5.50** |
-| goals_per_shot | 0.16 | 0.17 | **0.16** |
-| mean_distance_m | 14.26 | 11.55 | **12.90** |
-| outside_box_pct | 11.11 | 4.17 | **7.64** |
-| penalties | 0.67 | 0 | **0.33** |
-| per_10min | 5.33 | 5.67 | **5.50** |
-| sot_pct | 46.30 | 59.17 | **52.73** |
-| xg | 1.29 | 1.00 | **1.14** |
-| xg_per_10min | 1.29 | 1.00 | **1.14** |
-| xg_per_shot | 0.23 | 0.18 | **0.20** |
-
-### Pass mix and completion
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| attempts_per_10min | 177.7 | 174.7 | **176.2** |
-| clearances_per_10min | 4.33 | 5.67 | **5** |
-| completion.ground_pct | 90.48 | 87.64 | **89.06** |
-| completion.lofted_pct | 36.06 | 32.56 | **34.31** |
-| completion.switch_pct | 50 | NaN | **50** |
-| completion.through_pct | 89.06 | 93.40 | **91.23** |
-| completion_pct | 77.32 | 77.37 | **77.34** |
-| forward_share_pct | 64.81 | 58.79 | **61.80** |
-| ground_share_pct | 41.99 | 44.94 | **43.47** |
-| intercepted_pct | 19.85 | 18.30 | **19.08** |
-| lofted_share_pct | 23.78 | 22.12 | **22.95** |
-| mean_length_m | 15.88 | 14.83 | **15.36** |
-| restart_passes_per_10min | 7.33 | 6.33 | **6.83** |
-| switch_share_pct | 0.37 | 0 | **0.18** |
-| through_share_pct | 34.22 | 32.94 | **33.58** |
-
-### Defending: tackles and interceptions
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| interception_events_per_10min | 24 | 24.33 | **24.17** |
-| interceptions_per_10min | 32 | 35.33 | **33.67** |
-| tackle_attempts_per_10min | 21.67 | 22 | **21.83** |
-| tackle_success_pct | 63.31 | 63.32 | **63.32** |
-| tackles_won_per_10min | 13.67 | 14 | **13.83** |
-
-### Closing down and pressure
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| closing_down_mean_s | 0.31 | 0.31 | **0.31** |
-| closing_down_median_s | 0 | 0.02 | **0.01** |
-| closing_down_unpressed_pct | 55.12 | 55.97 | **55.55** |
-| pressure_share_pct | 26.90 | 27.04 | **26.97** |
-| receptions_per_10min | 193.7 | 194 | **193.8** |
-
-### Punishing errors
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| goal_pct_of_high_turnovers | 5.56 | 2.22 | **3.89** |
-| goals_within_10s_per_10min | 0.67 | 0.33 | **0.50** |
-| high_turnovers_won_per_10min | 11 | 11.67 | **11.33** |
-| shot_pct_of_high_turnovers | 20.37 | 16.53 | **18.45** |
-| shots_within_10s_per_10min | 2.33 | 1.67 | **2** |
-
-### Referee events
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| advantages_played | 0.67 | 1.67 | **1.17** |
-| blue_cards | 0 | 0 | **0** |
-| fouls | 2 | 2 | **2** |
-| fouls.challenge_per_10min | 1.67 | 1 | **1.33** |
-| fouls.double_touch_per_10min | 0 | 0 | **0** |
-| fouls.holding_pushing_per_10min | 0 | 0 | **0** |
-| fouls.impeding_per_10min | 0.33 | 1 | **0.67** |
-| fouls.other_per_10min | 0 | 0 | **0** |
-| fouls_per_10min | 2 | 2 | **2** |
-| fouls_per_yellow | 2 | NaN | **2** |
-| keeper_8s | 0 | 0 | **0** |
-| penalties_awarded | 0.67 | 0 | **0.33** |
-| penalties_conceded | 0 | 0.67 | **0.33** |
-| red_cards | 0 | 0 | **0** |
-| red_cards_per_10min | 0 | 0 | **0** |
-| yellow_cards | 0.67 | 0 | **0.33** |
-| yellow_cards_per_10min | 0.67 | 0 | **0.33** |
-
-### Contact episodes
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| carrier_episodes_per_10min | 16.33 | 26.67 | **21.50** |
-| controlled_player_episodes_per_10min | 109.7 | 104.7 | **107.2** |
-| episodes_per_10min | 154 | 154 | **154** |
-| initiated_per_10min | 85 | 69 | **77** |
-| off_ball_episodes_per_10min | 111 | 111 | **111** |
-
-### Goalkeeper
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| catch_share_pct | 22.22 | 77.78 | **50.00** |
-| catches | 0.67 | 1 | **0.83** |
-| claims_non_save | 0.33 | 0.33 | **0.33** |
-| dive.count | 4.33 | 3 | **3.67** |
-| dive.down_max_ticks | 22.67 | 45.33 | **34** |
-| dive.down_mean_ticks | 13.17 | 33.50 | **23.33** |
-| dive.duration_max_ticks | 30.67 | 69 | **49.83** |
-| dive.duration_mean_ticks | 21.77 | 49.56 | **35.66** |
-| dive.frozen_ticks | 0 | 0 | **0** |
-| dive.frozen_ticks_per_10min | 0 | 0 | **0** |
-| dive.gt90_count | 0 | 0.67 | **0.33** |
-| dive.in_goal_scored_pct | 6.67 | 11.11 | **8.89** |
-| dive.live_ball_down.airborne_ticks_per_10min | 48.67 | 41.33 | **45** |
-| dive.live_ball_down.dead_ball_ticks_per_10min | 55.33 | 42 | **48.67** |
-| dive.live_ball_down.gather_ticks_per_10min | 0 | 0 | **0** |
-| dive.live_ball_down.redive_ticks_per_10min | 0 | 0 | **0** |
-| dive.live_ball_down.scramble_ticks_per_10min | 8.67 | 3.67 | **6.17** |
-| dive.live_ball_down_ticks | 64 | 45.67 | **54.83** |
-| dive.live_ball_down_ticks_per_10min | 64 | 45.67 | **54.83** |
-| dive.per_10min | 4.33 | 3 | **3.67** |
-| dive.reset_by_kickoff_pct | 0 | 0 | **0** |
-| dive.to_normal_mean_ticks | 43.50 | 84.44 | **63.97** |
-| excursion_mean_s | 1.26 | 1.02 | **1.14** |
-| excursions_gt1s_per_10min | 0.33 | 1.33 | **0.83** |
-| gathers | 1 | 1.33 | **1.17** |
-| goals_conceded | 1 | 1 | **1** |
-| goals_conceded_gk_gt3m_off_line | 1 | 0.67 | **0.83** |
-| goals_conceded_no_shot_found | 0 | 0 | **0** |
-| hands.gt6s_count | 0 | 0 | **0** |
-| hands.gt8s_count | 0 | 0 | **0** |
-| hands.hold_max_s | 0.72 | 1.61 | **1.17** |
-| hands.hold_mean_s | 1.04 | 1.59 | **1.32** |
-| hands.holds | 1 | 1.33 | **1.17** |
-| line_dist_at_conceded_shot_mean_m | 2.19 | 2.56 | **2.37** |
-| line_dist_max_m | 7.01 | 7.83 | **7.42** |
-| line_dist_mean_m | 4.60 | 4.60 | **4.60** |
-| parries | 2 | 0.67 | **1.33** |
-| parry_central_rest_pct | 0 | 50 | **25** |
-| pct_outside_6yd | 0.25 | 0.51 | **0.38** |
-| pct_outside_box | 0 | 0 | **0** |
-| rebound_goals_conceded | 0 | 0 | **0** |
-| rush_count | 1.33 | 3 | **2.17** |
-| rush_per_10min | 1.33 | 3 | **2.17** |
-| saves | 3 | 1.67 | **2.33** |
-| tips_over | 0.33 | 0 | **0.17** |
-
-### Defence and shape
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| attacking.anchor_dist_m.defender | 19.06 | 19.68 | **19.37** |
-| attacking.anchor_dist_m.forward | 22.48 | 22.62 | **22.55** |
-| attacking.anchor_dist_m.goalkeeper | 2.25 | 2.24 | **2.25** |
-| attacking.anchor_dist_m.midfielder | 16.47 | 16.83 | **16.65** |
-| attacking.anchor_dist_shape_m.defender | 15.83 | 15.94 | **15.89** |
-| attacking.anchor_dist_shape_m.forward | 16.95 | 17.82 | **17.38** |
-| attacking.anchor_dist_shape_m.midfielder | 10.71 | 11.18 | **10.95** |
-| attacking.bbox_area_m2 | 1753.9 | 1748.9 | **1751.4** |
-| attacking.bbox_depth_m | 39.14 | 37.98 | **38.56** |
-| attacking.bbox_width_m | 43.70 | 44.74 | **44.22** |
-| attacking.length_m | 39.14 | 37.98 | **38.56** |
-| attacking.nearest_mate_mean_m | 11.63 | 11.50 | **11.57** |
-| attacking.nearest_mate_p10_m | 5.65 | 5.56 | **5.61** |
-| attacking.pct_of_open_play | 51.06 | 48.94 | **50** |
-| attacking.stretch_m | 18.53 | 18.45 | **18.49** |
-| attacking.width_m | 43.70 | 44.74 | **44.22** |
-| defending.anchor_dist_m.defender | 17.23 | 18.31 | **17.77** |
-| defending.anchor_dist_m.forward | 24.56 | 24.87 | **24.71** |
-| defending.anchor_dist_m.goalkeeper | 2.45 | 2.49 | **2.47** |
-| defending.anchor_dist_m.midfielder | 16.50 | 17.43 | **16.97** |
-| defending.anchor_dist_shape_m.defender | 16.17 | 16.33 | **16.25** |
-| defending.anchor_dist_shape_m.forward | 17.54 | 18.02 | **17.78** |
-| defending.anchor_dist_shape_m.midfielder | 10.35 | 10.78 | **10.56** |
-| defending.bbox_area_m2 | 1438.8 | 1422.0 | **1430.4** |
-| defending.bbox_depth_m | 36.54 | 35.18 | **35.86** |
-| defending.bbox_width_m | 37.94 | 38.50 | **38.22** |
-| defending.length_m | 36.54 | 35.18 | **35.86** |
-| defending.line_x_std_m | 5.25 | 5.57 | **5.41** |
-| defending.line_x_variance_m2 | 48.08 | 53.98 | **51.03** |
-| defending.nearest_mate_mean_m | 10.62 | 10.34 | **10.48** |
-| defending.nearest_mate_p10_m | 5.69 | 5.62 | **5.66** |
-| defending.pct_of_open_play | 48.94 | 51.06 | **50** |
-| defending.pct_outfield_behind_ball | 70.22 | 69.52 | **69.87** |
-| defending.stretch_m | 16.61 | 16.34 | **16.47** |
-| defending.swarm2_pct | 4.09 | 2.08 | **3.08** |
-| defending.swarm3_pct | 0.03 | 0.03 | **0.03** |
-| defending.width_m | 37.94 | 38.50 | **38.22** |
-
-### Defensive transition
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| count_per_10min | 32 | 31.33 | **31.67** |
-| counterpress_pct | 63.70 | 58.62 | **61.16** |
-| forward_recovery_speed_mps_0_5s | 7.22 | 7.15 | **7.19** |
-| forward_sprint_share_0_5s | 68.73 | 67.40 | **68.06** |
-| forward_sprint_share_0_5s_7mps | 60.76 | 59.56 | **60.16** |
-| forwards_staying_high_mean | 1.70 | 1.74 | **1.72** |
-| in_shape_at_turnover_pct | 56.25 | 54.65 | **55.45** |
-| mid_recovery_speed_mps_0_5s | 6.70 | 6.68 | **6.69** |
-| mid_sprint_share_0_5s | 63.48 | 61.78 | **62.63** |
-| mid_sprint_share_0_5s_7mps | 54.15 | 52.89 | **53.52** |
-| outfield_stamina_end_permille | 890.3 | 892.7 | **891.5** |
-| pct_outfield_behind_ball_at_3s | 70.49 | 70.59 | **70.54** |
-| pct_outfield_behind_ball_at_6s | 72.31 | 73.07 | **72.69** |
-| time_to_shape_capped_pct | 0 | 0 | **0** |
-| time_to_shape_excluded_pct | 9.56 | 12.66 | **11.11** |
-| time_to_shape_s | 0.97 | 1.20 | **1.08** |
-| time_to_shape_static_capped_pct | 0 | 0 | **0** |
-| time_to_shape_static_excluded_pct | 23.22 | 18.07 | **20.65** |
-| time_to_shape_static_s | 0.52 | 0.98 | **0.75** |
-
-### Attacking support
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| carrier_pct_of_open_play | 17.26 | 17.14 | **17.20** |
-| cluster_pct | 5.73 | 6.73 | **6.23** |
-| depth_m | 38.09 | 37.20 | **37.64** |
-| forward_options_mean | 0.54 | 0.50 | **0.52** |
-| nearest_option_dist_m | 13.00 | 13.13 | **13.06** |
-| open_options_mean | 3.42 | 3.33 | **3.38** |
-| open_options_p10 | 0 | 0 | **0** |
-| pass_target_open_pct | 70.04 | 67.55 | **68.79** |
-| passes_completed_tracked | 137.3 | 136 | **136.7** |
-| release_pass_completed_pct | 16.67 | 75 | **45.83** |
-| releases_per_10min | 6 | 1 | **3.50** |
-| run_abandon_per_10min | 0 | 0 | **0** |
-| runs_in_behind_per_10min | 0.67 | 1.67 | **1.17** |
-| ticks_with_le1_option_pct | 25.36 | 26.10 | **25.73** |
-| width_m | 43.09 | 44.68 | **43.88** |
-
-### Movement smoothness
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| accel_from_pos_mean_mps2 | 11.34 | 11.21 | **11.28** |
-| accel_gt10_pct | 42.50 | 42.04 | **42.27** |
-| accel_mean_mps2 | 11.31 | 11.18 | **11.24** |
-| class_time_pct.0 | 6.31 | 6.25 | **6.28** |
-| class_time_pct.1 | 3.32 | 3.28 | **3.30** |
-| class_time_pct.2 | 69.55 | 71.10 | **70.32** |
-| class_time_pct.3 | 20.81 | 19.37 | **20.09** |
-| dspeed_max_mps_per_tick | 6.45 | 6.87 | **6.66** |
-| heading_change_p95_deg_per_tick_gt3mps | 4.07 | 4.03 | **4.05** |
-| heading_change_pct.0_10 | 98.60 | 98.61 | **98.61** |
-| heading_change_pct.10_45 | 1.39 | 1.38 | **1.39** |
-| heading_change_pct.45_90 | 0.01 | 0.01 | **0.01** |
-| heading_change_pct.gt90 | 0.00 | 0.00 | **0.00** |
-| heading_sign_flips_per_player_min | 7.09 | 6.88 | **6.99** |
-| lateral_accel_mean_mps2 | 7.15 | 7.08 | **7.11** |
-| reversals_per_player_min | 0.02 | 0.02 | **0.02** |
-| side_flips_by_class.0_per_player_min | 98.88 | 106.4 | **102.6** |
-| side_flips_by_class.0_share_pct | 34.19 | 36.15 | **35.17** |
-| side_flips_by_class.1_per_player_min | 37.00 | 36.73 | **36.86** |
-| side_flips_by_class.1_share_pct | 6.68 | 6.58 | **6.63** |
-| side_flips_by_class.2_per_player_min | 12.24 | 11.69 | **11.96** |
-| side_flips_by_class.2_share_pct | 46.51 | 45.20 | **45.85** |
-| side_flips_by_class.3_per_player_min | 11.16 | 11.49 | **11.32** |
-| side_flips_by_class.3_share_pct | 12.63 | 12.07 | **12.35** |
-| side_flips_cause.desired_per_player_min | 6.61 | 7.22 | **6.91** |
-| side_flips_cause.filter_per_player_min | 9.86 | 9.51 | **9.69** |
-| side_flips_cause.limiter_per_player_min | 0.87 | 0.75 | **0.81** |
-| side_flips_cause.sampler_per_player_min | 0.95 | 0.90 | **0.92** |
-| side_flips_per_player_min | 18.30 | 18.38 | **18.34** |
-| side_flips_schmitt_per_player_min | 37.76 | 37.07 | **37.41** |
-| side_flips_speed_ge3_per_player_min | 19.82 | 19.73 | **19.77** |
-| side_flips_speed_lt3_per_player_min | 12.00 | 12.82 | **12.41** |
-| speed_oscillation_pct | 3.63 | 3.76 | **3.70** |
-| turn_rate_mean_deg_per_s | 86.79 | 85.51 | **86.15** |
-
-### Collisions and push-out
-
-| metric | home | away | teams mean |
-|---|---:|---:|---:|
-| any.depth_max_m | 0.07 | 0.07 | **0.07** |
-| any.depth_mean_m | 0.04 | 0.04 | **0.04** |
-| any.events_per_min | 0.10 | 0.10 | **0.10** |
-| any.stuck_mean_ticks | 0 | 0 | **0** |
-| any.stuck_pairs | 0 | 0 | **0** |
-| any.ticks_gt1cm_per_min | 0.10 | 0.10 | **0.10** |
-| any.ticks_per_min | 0.13 | 0.13 | **0.13** |
-| correction_vel_corrected_p50_mps | 0.31 | 0.32 | **0.31** |
-| correction_vel_corrected_p99_mps | 12.51 | 12.47 | **12.49** |
-| correction_vel_corrected_pct | 0.06 | 0.06 | **0.06** |
-| correction_vel_max_mps | 13.39 | 14.45 | **13.92** |
-| correction_vel_p50_mps | 0.00 | 0.00 | **0.00** |
-| correction_vel_p95_mps | 0.00 | 0.00 | **0.00** |
-| correction_vel_p99_mps | 0.00 | 0.00 | **0.00** |
-| correction_vel_pct_gt_0_3 | 0.03 | 0.03 | **0.03** |
+| correction_vel_pct_gt_0_3 | 0.04 | 0.04 | **0.04** |
 | opponent.depth_max_m | 0 | 0 | **0** |
 | opponent.depth_mean_m | 0 | 0 | **0** |
 | opponent.events_per_min | 0 | 0 | **0** |
@@ -3110,13 +3105,13 @@ Match meta (mean over seeds): goals_total = 2, open_play_minutes = 10, open_play
 | opponent.stuck_pairs | 0 | 0 | **0** |
 | opponent.ticks_gt1cm_per_min | 0 | 0 | **0** |
 | opponent.ticks_per_min | 0 | 0 | **0** |
-| teammate.depth_max_m | 0 | 0.07 | **0.04** |
-| teammate.depth_mean_m | 0 | 0.04 | **0.02** |
-| teammate.events_per_min | 0 | 0.10 | **0.05** |
+| teammate.depth_max_m | 0.15 | 0 | **0.07** |
+| teammate.depth_mean_m | 0.07 | 0 | **0.03** |
+| teammate.events_per_min | 0.17 | 0 | **0.08** |
 | teammate.stuck_mean_ticks | 0 | 0 | **0** |
 | teammate.stuck_pairs | 0 | 0 | **0** |
-| teammate.ticks_gt1cm_per_min | 0 | 0.10 | **0.05** |
-| teammate.ticks_per_min | 0 | 0.13 | **0.07** |
+| teammate.ticks_gt1cm_per_min | 0.20 | 0 | **0.10** |
+| teammate.ticks_per_min | 0.23 | 0 | **0.12** |
 
 ### Collision depth
 
@@ -3125,47 +3120,47 @@ Match meta (mean over seeds): goals_total = 2, open_play_minutes = 10, open_play
 | depth.carrier_ticks_gt10cm_per_10min | 0 | 0 | **0** |
 | depth.carrier_ticks_gt5cm_per_10min | 0 | 0 | **0** |
 | depth.jostle_pair_ticks_per_10min | 0 | 0 | **0** |
-| depth.max_cm | 7.33 | 7.33 | **7.33** |
-| depth.mean_cm | 11.37 | 11.37 | **11.37** |
-| depth.restart_onset_episodes_per_10min | 1 | 1 | **1** |
+| depth.max_cm | 14.67 | 14.67 | **14.67** |
+| depth.mean_cm | 10.12 | 10.12 | **10.12** |
+| depth.restart_onset_episodes_per_10min | 1.67 | 1.67 | **1.67** |
 | depth.running_ticks_gt10cm_per_10min | 0 | 0 | **0** |
 | depth.running_ticks_gt5cm_per_10min | 0 | 0 | **0** |
-| depth.ticks_gt10cm_per_10min | 0.67 | 0.67 | **0.67** |
-| depth.ticks_gt5cm_per_10min | 1 | 1 | **1** |
+| depth.ticks_gt10cm_per_10min | 1 | 1 | **1** |
+| depth.ticks_gt5cm_per_10min | 1.67 | 1.67 | **1.67** |
 
 ### Coordination
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| cruise_over72_pct | 45.41 | 46.48 | **45.94** |
-| dual_chaser_pct_of_loose | 16.15 | 17.90 | **17.03** |
-| dual_chaser_ticks_per_min | 379.2 | 419.4 | **399.3** |
-| engagers3_pct_of_carrier_ticks | 0.26 | 0.74 | **0.50** |
-| engagers3_ticks_per_min | 1.60 | 4.63 | **3.12** |
-| mark_steal_per_defender_min | 0.15 | 0.06 | **0.10** |
+| cruise_over72_pct | 39.63 | 40.23 | **39.93** |
+| dual_chaser_pct_of_loose | 15.78 | 15.68 | **15.73** |
+| dual_chaser_ticks_per_min | 365.6 | 363.5 | **364.5** |
+| engagers3_pct_of_carrier_ticks | 0.02 | 0 | **0.01** |
+| engagers3_ticks_per_min | 0.13 | 0 | **0.07** |
+| mark_steal_per_defender_min | 0.11 | 0.24 | **0.18** |
 | max_simultaneous_chasers | 4 | 4.33 | **4.17** |
 
 ### Aerial
 
 | metric | home | away | teams mean |
 |---|---:|---:|---:|
-| headers | 25.33 | 20 | **22.67** |
-| headers_clear | 0.67 | 1 | **0.83** |
-| headers_pass | 22.67 | 18.33 | **20.50** |
-| headers_shot | 2 | 0.67 | **1.33** |
-| jumps_gk | 2.33 | 2.67 | **2.50** |
-| jumps_outfield | 53.67 | 51.33 | **52.50** |
+| headers | 23 | 21 | **22** |
+| headers_clear | 0.67 | 0.67 | **0.67** |
+| headers_pass | 19.67 | 18.67 | **19.17** |
+| headers_shot | 2.67 | 1.67 | **2.17** |
+| jumps_gk | 2.33 | 2.33 | **2.33** |
+| jumps_outfield | 52 | 50.33 | **51.17** |
 | max_airborne_outfield | 1 | 1 | **1** |
 
 ### Team shape vs envelope (teams mean)
 
 | metric | in possession | out of possession | 11v11 envelope (m) |
 |---|---:|---:|---|
-| length_m | 38.56 | 35.86 | 31-46 |
-| width_m | 44.22 | 38.22 | 35-48 |
-| stretch_m | 18.49 (outside) | 16.47 (outside) | 7-16 |
-| nearest_mate_mean_m | 11.57 | 10.48 | none published (in-possession mean near 9-10 m, estimate) |
-| nearest_mate_p10_m | 5.61 | 5.66 | none published (in-possession mean near 9-10 m, estimate) |
+| length_m | 40.40 | 36.17 | 31-46 |
+| width_m | 44.13 | 37.87 | 35-48 |
+| stretch_m | 18.87 (outside) | 16.40 (outside) | 7-16 |
+| nearest_mate_mean_m | 11.99 | 10.52 | none published (in-possession mean near 9-10 m, estimate) |
+| nearest_mate_p10_m | 6.04 | 5.44 | none published (in-possession mean near 9-10 m, estimate) |
 
 Envelope: peer-reviewed 11v11 ranges (length 31-46 m, width 35-48 m, stretch index 7-16 m) quoted in the research report; the report's tighter targets are 31-36 / 35-40 / 7-10 m out of possession and 40-46 / 42-48 / 12-16 m in possession (estimates).
 
