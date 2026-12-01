@@ -297,7 +297,7 @@ pub const LEVEL_PROFILES: [LevelProfile; 5] = [
         shot_sure_quality_pm: 340,
         shot_reads_alternatives: true,
         shot_reads_blockers: true,
-        shot_aim_pm: 810,
+        shot_aim_pm: 870,
         run_cadence_mult: 1,
         sprint_carry_space_mm: 3_600,
         sprint_carry_clear_mm: 2_000,
@@ -318,8 +318,8 @@ pub const LEVEL_PROFILES: [LevelProfile; 5] = [
         mark_dist_mm: 1_100,
         mark_pull_pm: 100,
         teammate_contain_zone_pm: 667,
-        shot_sky_pm: 250,
-        shot_err_pm: 750,
+        shot_sky_pm: 260,
+        shot_err_pm: 800,
         pass_err_pm: 750,
         pass_pace_err_pm: 90,
         charge_err_units: 1,
@@ -346,7 +346,7 @@ pub const LEVEL_PROFILES: [LevelProfile; 5] = [
         shot_sure_quality_pm: 360,
         shot_reads_alternatives: true,
         shot_reads_blockers: true,
-        shot_aim_pm: 830,
+        shot_aim_pm: 900,
         run_cadence_mult: 1,
         sprint_carry_space_mm: 2_400,
         sprint_carry_clear_mm: 1_520,
@@ -368,8 +368,8 @@ pub const LEVEL_PROFILES: [LevelProfile; 5] = [
         mark_dist_mm: 975,
         mark_pull_pm: 150,
         teammate_contain_zone_pm: 1_000,
-        shot_sky_pm: 170,
-        shot_err_pm: 480,
+        shot_sky_pm: 250,
+        shot_err_pm: 600,
         pass_err_pm: 500,
         pass_pace_err_pm: 60,
         charge_err_units: 0,
@@ -460,6 +460,16 @@ pub fn shot_error_pm(p: Option<&LevelProfile>, dist_mm: i64) -> i64 {
         let dist_pm = (dist_mm * 1_000 / 11_000).clamp(450, 2_200);
         p.shot_err_pm * CPU_SHOT_ERR_BASE_PM / 1_000 * dist_pm / 1_000
     })
+}
+
+/// Permille multiplier on the attribute-based aim error of a header under `p` (1000 with none):
+/// the level's shot error relative to Professional (`shot_err_pm`). A header's own attribute
+/// error already misses about as often at Professional as the CPU's foot shots do, so the level
+/// scales it the way it scales a foot shot, without the foot shot's calibration base
+/// (`CPU_SHOT_ERR_BASE_PM`) or its distance growth (the header's error is at the target).
+#[inline]
+pub fn header_error_pm(p: Option<&LevelProfile>) -> i64 {
+    p.map_or(1_000, |p| p.shot_err_pm)
 }
 
 /// Permille multiplier on the attribute-based pass error under `p` (1000 with none).

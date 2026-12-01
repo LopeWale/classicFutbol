@@ -7879,8 +7879,15 @@ impl MatchSimulation {
                 let hdr_origin = self.state.players[s_idx][idx].pos;
                 // Attribute-scaled aim error (`+/-0.14..1.0m` at the target) and a realistic header speed
                 // (`11..15 m/s`, biomechanics: ~10-16 m/s off a ~13 m/s cross) instead of a laser 17-19 m/s.
+                // The CPU (and the virtual user auto-piloting a human side) heads with its level's
+                // execution error, as it shoots: FIFA's difficulty scales the CPU's shot error
+                // whatever the body part, so the level's shot error (`ai::header_error_pm`,
+                // relative to Professional) scales the attribute error. A person's header carries
+                // none.
                 let hdr_shooting = self.state.players[s_idx][idx].attributes.shooting as i64;
-                let aim_err_mm = (110 - hdr_shooting).clamp(10, 70) * 14;
+                let aim_err_mm = (110 - hdr_shooting).clamp(10, 70) * 14
+                    * crate::ai::header_error_pm(self.execution_profile(side))
+                    / 1_000;
                 let aim_err = self.state.rng.range_milli(-aim_err_mm, aim_err_mm);
                 let hdr_dir = (Vec2::new(opp_goal_x, corner_y + aim_err) - hdr_origin).normalize_or_zero();
                 let hdr_spd = Fp::from_milli(11_000 + hdr_shooting * 40).min(Fp::from_milli(15_500));
