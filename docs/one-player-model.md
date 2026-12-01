@@ -1,6 +1,7 @@
 # One player model: the same footballer in 5v5 and 11v11
 
-Status: implemented in four commits (categories A to D), 2026-12-01. Amends
+Status: implemented 2026-12-01 in four category commits (A to D), then four format-free
+behaviour rules and a level retune that the one body needed (section E). Amends
 [ADR-0003](adr/0003-five-a-side-staging-and-match-format.md).
 
 ## The principle
@@ -236,7 +237,7 @@ Team shape from the pitch (`along`, `across`, `pitch_scaled`) and the penalty ar
 | `ai::attack_block` | style line ± | 1, 1.5 / 2, 3 m | `along(2)`, `along(3)` |
 | `ai::attack_block` | counter-press line behind the ball / length | 9, 13 / 17, 24 m | `along(17)`, `along(24)` (10.3, 14.6) |
 | `ai::attack_block` | rest defence goal-side of the deepest forward / final-third cap | 4, 18 / 7, 45 m | `along(7)`, `along(45)` (4.2, 27.3) |
-| `ai::slot_pos` | rest-offence outlet (a low-work-rate striker stays up) | none / ball + 6 m, ≤ halfway | both: ball + `along(6)`, never past halfway |
+| `ai::slot_pos` | rest-offence outlet (a low-work-rate striker stays up) | none / ball + 6 m, ≤ halfway | both: ball + `along(6)`, never past halfway; only with rest-defence superiority (section E) |
 | `ai::slot_pos` and counter-press hold | forward holding line by work rate | 2, 3.5, 5 / 8, 10, 12 m | `along(8, 10, 12)` (4.9, 6.1, 7.3) |
 | `ai::slot_pos` | centre-back rest-defence half-width cap | none / 14 m | `across(14)` (9.6) |
 | `ai::update_team_plan` | counter-press escape distance | 9 / 14 m | `along(14)` (8.5) |
@@ -279,10 +280,56 @@ Head count as a quantity, and roles:
 | `ai::outfield_shape_intent` | 5v5-only central-box run | 5v5 only | removed: no 11v11 counterpart; the box-run arbiter serves crosses in both formats |
 | `ai::fmt_pick`, `(11v11, 5v5)` constant pairs | helper | – | removed |
 
-Every scaling reproduces its reference value on the 11v11 pitch, so **11v11 plays bit-identically
-to the reference**: the 11v11 configs of every preset end on the same final state hashes as
-before. Nothing beyond the unification was added. Three format-free additions were built and
-measured, then left out, because each changes 11v11 play (see Open items).
+Every scaling reproduces its reference value on the 11v11 pitch. After categories A to D, 11v11
+played bit-identically to the reference: the 11v11 configs of every preset ended on the same final
+state hashes as before. Section E then changed 11v11 on purpose, because one model means the same
+rules in both formats.
+
+### E. Format-free behaviour the one body needed, and the level retune
+
+On the one body, two 5v5 behaviour tests failed (`defending.rs`, three engagers;
+`team_shape.rs`, the 5v5 median |dv|/dt). Neither expectation encoded a format split, so the fix
+went into the model, in both formats, with no bound changed:
+
+- **Recovery line** (`ai::outfield_shape_intent`). A cover, second or third man who is still
+  behind the carrier, within 4.5 m, and whose straight run to his goal-side point would cross the
+  2.5 m engager radius first runs to the carrier's flank on his own side. The engager cap (one
+  presser plus at most one Teammate Contain man) now holds on the way to the cover point, not
+  only at it. Before, the one body's lower acceleration let the AI cover catch the carrier from
+  behind and run through the radius.
+- **No man up when outnumbered** (`ai::update_team_plan`). When the ball is lost, the
+  low-work-rate striker stays up as the outlet only if the rest of the outfield outnumbers the
+  opponents' outfielders in our half at that moment. Bundesliga teams keep 3.70 defenders against
+  2.01 attackers at a ball loss ([Forcher et al. 2023](https://www.jssm.org/volume22/iss4/cap/jssm-22-707.pdf);
+  peer-reviewed). The decision is taken at the turnover and held until the ball is won back. With
+  ten outfielders a side the striker almost always stays up; with four, only against two or fewer.
+- **Outlet deadband**. The outlet re-targets only when his point has moved by half his outlet
+  distance (`along(3 m)`). He waits instead of shadowing every touch.
+- **Jogging repositioning** (`ai::outfield_shape_intent`). Routine movement (not pressing,
+  chasing, covering or on a run) commands the speed from which a comfortable ~5 m/s² stop ends at
+  the target, v = 0.75 √(10 d). Before, it used the urgent ~9 m/s² profile, v = 0.75 √(18 d).
+  On the gentler one body, the AI's routine re-targets had kept half of all 5v5 player-ticks
+  acceleration-limited.
+
+The recovery line removed most three-man swarms. That was the point, but World Class and
+Legendary had partly relied on them, and the ladder thinned. The edge was restored through
+`LevelProfile` on the axes a level is meant to differ on (reaction, positioning, execution error,
+decision quality), never by more pressers:
+
+| Level | Knob | Before | After |
+|---|---|---:|---:|
+| Legendary | positioning error `shape_err_pm` | 280 | 140 |
+| Legendary | shot / pass / pass pace error, sky chance | 580 / 600 / 70 / 200 | 480 / 500 / 60 / 170 |
+| World Class | interception read `intercept_contest_ticks` | 22 | 24 |
+| World Class | lane-block leash | 3.5 m | 3.65 m |
+| Semi-Pro | shot / pass error | 1300 / 1700 | 1400 / 1900 |
+| Amateur | positioning error `shape_err_pm` | 1540 | 1700 |
+
+Professional is the human side's reference and is unchanged. So are the World Class values the
+old Hard level fixed, which a unit test pins, positioning error among them. Lower World Class
+execution error was tried first: pass and shot error 700 left World Class behind Professional on
+seeds 4-6, and lower pace error and sky chance took the edge away from Legendary. Every profile
+stays monotone on every axis (`docs/cpu-difficulty-levels.md` has the full table).
 
 ### What still depends on the format, and why that is legitimate
 
@@ -300,94 +347,144 @@ measured, then left out, because each changes 11v11 play (see Open items).
 
 Measured with `psfc-replay analyze --seeds 3 --seed-base 1 --minutes 10 --jobs 4` for each preset,
 compared with `--compare` against `match-analytics-ladder-top-{levels,ladder}.json` and
-`match-analytics-autopilot-error-{parity,baseline}.json`. The base commit reproduces those files
-exactly (identical final hashes), so "before" is the current main. New files:
+`match-analytics-autopilot-error-{parity,baseline}.json`. The base commit (f2da888, the current
+main) reproduces those files exactly (identical final hashes), so "base" is the current main.
+"A-D" is commit 71bf341: categories A to D only, before section E. "Now" is the final model. Files:
 `match-analytics-one-model-{levels,ladder,parity,baseline}.{json,md}` and
 `match-analytics-one-model-ladder-seeds4-6.{json,md}` (ladder, seeds 4-6).
 
-**11v11 is unchanged, bit for bit.** Every 11v11 config of every preset ends on the same final
-state hashes as before, so every 11v11 number below is identical to the reference: ladder, parity,
-reference bands and movement.
+11v11 is no longer bit-identical to the base. Section E applies to both formats.
 
 ### Ladder (higher level's point of view, both orientations pooled)
 
-| format | pairing | seeds 1-3 before | seeds 1-3 after | seeds 4-6 before | seeds 4-6 after |
-|---|---|---|---|---|---|
-| 11v11 | semi_pro vs amateur | 4-1-1, +1.00 | 4-1-1, +1.00 | 4-2-0, +0.83 | 4-2-0, +0.83 |
-| 11v11 | professional vs semi_pro | 3-2-1, +0.50 | 3-2-1, +0.50 | 2-1-3, +0.17 | 2-1-3, +0.17 |
-| 11v11 | world_class vs professional | 4-2-0, +1.17 | 4-2-0, +1.17 | 4-0-2, +0.83 | 4-0-2, +0.83 |
-| 11v11 | legendary vs world_class | 4-1-1, +0.67 | 4-1-1, +0.67 | 2-3-1, +0.17 | 2-3-1, +0.17 |
-| 11v11 | legendary vs amateur | 5-0-1, +1.50 | 5-0-1, +1.50 | 3-3-0, +1.17 | 3-3-0, +1.17 |
-| 5v5 | semi_pro vs amateur | 4-2-0, +3.67 | 5-0-1, +3.33 | 6-0-0, +2.50 | 3-2-1, +1.50 |
-| 5v5 | professional vs semi_pro | 3-1-2, +0.17 | 3-1-2, +0.67 | 4-2-0, +3.50 | 4-1-1, +1.50 |
-| 5v5 | world_class vs professional | 4-1-1, +1.83 | 3-1-2, +1.33 | 3-0-3, **−0.17** | 3-3-0, +1.50 |
-| 5v5 | legendary vs world_class | 5-1-0, +1.33 | 4-0-2, **−0.17** | 5-0-1, +1.17 | 5-0-1, +1.83 |
-| 5v5 | legendary vs amateur | 6-0-0, +8.00 | 6-0-0, +6.83 | 6-0-0, +9.50 | 6-0-0, +9.50 |
+W-D-L and mean goal difference over 6 matches per cell.
 
-Every 11v11 pairing stays ahead on goal difference in both seed sets. In 5v5, one pairing is
-behind in each seed set: before, World Class vs Professional on seeds 4-6; after, Legendary vs
-World Class on seeds 1-3 (4 wins, 2 losses, −0.17). Over the twelve matches of both seed sets,
-Legendary is 9-0-3 against World Class with +0.83.
+| format | pairing | seeds 1-3 base | A-D | now | seeds 4-6 base | A-D | now |
+|---|---|---|---|---|---|---|---|
+| 11v11 | semi_pro vs amateur | 4-1-1, +1.00 | 4-1-1, +1.00 | 4-1-1, +1.00 | 4-2-0, +0.83 | 4-2-0, +0.83 | 3-1-2, +0.33 |
+| 11v11 | professional vs semi_pro | 3-2-1, +0.50 | 3-2-1, +0.50 | 3-1-2, +0.17 | 2-1-3, +0.17 | 2-1-3, +0.17 | 2-2-2, +0.17 |
+| 11v11 | world_class vs professional | 4-2-0, +1.17 | 4-2-0, +1.17 | 3-1-2, +0.33 | 4-0-2, +0.83 | 4-0-2, +0.83 | 5-0-1, +0.83 |
+| 11v11 | legendary vs world_class | 4-1-1, +0.67 | 4-1-1, +0.67 | 3-2-1, +0.50 | 2-3-1, +0.17 | 2-3-1, +0.17 | 3-2-1, +0.17 |
+| 11v11 | legendary vs amateur | 5-0-1, +1.50 | 5-0-1, +1.50 | 6-0-0, +2.67 | 3-3-0, +1.17 | 3-3-0, +1.17 | 5-1-0, +2.00 |
+| 5v5 | semi_pro vs amateur | 4-2-0, +3.67 | 5-0-1, +3.33 | 5-0-1, +2.00 | 6-0-0, +2.50 | 3-2-1, +1.50 | 5-0-1, +3.67 |
+| 5v5 | professional vs semi_pro | 3-1-2, +0.17 | 3-1-2, +0.67 | 3-3-0, +1.00 | 4-2-0, +3.50 | 4-1-1, +1.50 | 4-0-2, +1.17 |
+| 5v5 | world_class vs professional | 4-1-1, +1.83 | 3-1-2, +1.33 | 5-0-1, +3.00 | 3-0-3, **−0.17** | 3-3-0, +1.50 | 6-0-0, +4.83 |
+| 5v5 | legendary vs world_class | 5-1-0, +1.33 | 4-0-2, **−0.17** | 3-0-3, +1.83 | 5-0-1, +1.17 | 5-0-1, +1.83 | 5-0-1, +2.00 |
+| 5v5 | legendary vs amateur | 6-0-0, +8.00 | 6-0-0, +6.83 | 6-0-0, +9.67 | 6-0-0, +9.50 | 6-0-0, +9.50 | 6-0-0, +10.50 |
+
+Now, every pairing is ahead on goal difference in both formats and both seed sets. At the base
+and at A-D, one 5v5 pairing was behind in one seed set.
+
+The level retune was measured on seeds 1-6. Six matches per cell is a noisy sample, so the same
+check was run on held-out seeds 7-9 and 10-12 for the base and the final model:
+
+| format | pairing | base 7-9 / 10-12 | now 7-9 / 10-12 | base seeds 1-12 | now seeds 1-12 |
+|---|---|---|---|---|---|
+| 11v11 | semi_pro vs amateur | +0.33 / +0.83 | +0.83 / +0.50 | 14-8-2, +0.75 | 14-4-6, +0.67 |
+| 11v11 | professional vs semi_pro | **−0.17** / +1.50 | **0.00** / +0.33 | 11-7-6, +0.50 | 11-6-7, +0.17 |
+| 11v11 | world_class vs professional | +0.83 / +0.50 | +0.50 / +0.17 | 15-7-2, +0.83 | 13-5-6, +0.46 |
+| 11v11 | legendary vs world_class | +0.33 / **0.00** | **−0.17** / +0.50 | 10-10-4, +0.29 | 9-11-4, +0.25 |
+| 11v11 | legendary vs amateur | +2.00 / +1.83 | +1.33 / +2.83 | 19-4-1, +1.62 | 21-3-0, +2.21 |
+| 5v5 | semi_pro vs amateur | +3.83 / +3.67 | +1.17 / +3.00 | 21-3-0, +3.42 | 20-2-2, +2.46 |
+| 5v5 | professional vs semi_pro | +1.67 / +1.67 | +0.33 / +1.67 | 15-5-4, +1.75 | 14-6-4, +1.04 |
+| 5v5 | world_class vs professional | +0.67 / +2.83 | +4.50 / +1.50 | 15-3-6, +1.29 | 21-0-3, +3.46 |
+| 5v5 | legendary vs world_class | **−0.67** / +1.83 | +1.17 / **−0.50** | 14-4-6, +0.92 | 15-1-8, +1.12 |
+| 5v5 | legendary vs amateur | +7.17 / +9.17 | +7.67 / +7.50 | 24-0-0, +8.46 | 24-0-0, +8.83 |
+
+On the held-out seeds, three cells are not ahead, for the base and for the final model alike. Over
+all 24 matches of seeds 1-12, every pairing is ahead in both formats, for both. The 11v11 steps
+from Semi-Pro to World Class are thinner than at the base (Professional vs Semi-Pro +0.50 → +0.17,
+World Class vs Professional +0.83 → +0.46). The 5v5 World Class vs Professional step is wider.
 
 ### Parity at Professional (auto-piloted human path / CPU)
 
-| format | level | shots | goals | xG | tackles won | contact initiated | carrier contact |
-|---|---|---:|---:|---:|---:|---:|---:|
-| 11v11 | professional | 1.19 (same) | 0.80 (same) | 1.10 (same) | 1.16 (same) | 0.97 (same) | 1.01 (same) |
-| 11v11 | world_class | 0.81 (same) | 0.60 (same) | 0.68 (same) | 1.06 (same) | 0.88 (same) | 1.32 (same) |
-| 5v5 | professional | 1.11 → 0.86 | 0.88 → **1.80** | 1.11 → 0.75 | 0.88 → 0.94 | 1.05 → 1.00 | 1.12 → 1.00 |
-| 5v5 | world_class | 0.88 → 0.85 | 0.85 → 0.79 | 0.81 → 0.82 | 0.99 → 0.83 | 0.98 → 1.05 | 1.09 → 0.93 |
+Ratios, base → A-D → now:
 
-11v11 Professional parity is unchanged and within ±25 % on shots, xG, tackles and contact; goals sit
-at −20 %, as before. At 5v5 Professional, shots, tackles and contact are within ±25 %. xG is at
-−25 %. Goals are at +80 %: the human path averaged 4.5 goals a match against the CPU's 2.5, on
-fewer shots (16.2 against 18.8) and less xG (2.9 against 3.9). That is finishing variance over six
-matches, not a chance-creation edge.
+| format | level | shots | goals | xG | tackles won | contact initiated | carrier contact |
+|---|---|---|---|---|---|---|---|
+| 11v11 | professional | 1.19 → 1.19 → 0.87 | 0.80 → 0.80 → 0.75 | 1.10 → 1.10 → 0.87 | 1.16 → 1.16 → 0.97 | 0.97 → 0.97 → 0.95 | 1.01 → 1.01 → 0.99 |
+| 11v11 | world_class | 0.81 → 0.81 → 1.52 | 0.60 → 0.60 → 2.00 | 0.68 → 0.68 → 1.60 | 1.06 → 1.06 → 0.79 | 0.88 → 0.88 → 1.06 | 1.32 → 1.32 → 1.15 |
+| 5v5 | professional | 1.11 → 0.86 → 1.09 | 0.88 → 1.80 → 1.00 | 1.11 → 0.75 → 1.05 | 0.88 → 0.94 → 0.87 | 1.05 → 1.00 → 0.87 | 1.12 → 1.00 → 0.86 |
+| 5v5 | world_class | 0.88 → 0.85 → 0.77 | 0.85 → 0.79 → 0.73 | 0.81 → 0.82 → 0.72 | 0.99 → 0.83 → 0.80 | 0.98 → 1.05 → 0.91 | 1.09 → 0.93 → 0.90 |
+
+At Professional, every ratio is within ±25 % in both formats. 11v11 goals sit at the edge (0.75:
+1.5 against 2.0 goals a match), and 5v5 Professional goal parity is back from 1.80 to 1.00. The
+World Class rows are outside ±25 % in places, as they were at the base. In 11v11 the World Class
+CPU now shoots less (3.5 shots and 0.53 xG a match against the auto-pilot's 5.3 and 0.85), so the
+ratio flipped from 0.81 to 1.52 on small counts.
 
 ### Reference bands (levels preset, per team per 10-minute match, home / away)
 
+FIFA's bands: shots 4-7 (11v11) and 8-12 (5v5), on target 45-55 % and 40-50 %, fouls 0.3-2,
+pass completion 78-91 % and 79-90 %. Base → now:
+
 | config | shots | on target % | fouls | pass completion % |
 |---|---|---|---|---|
-| 11v11 amateur | 7.33 / 8.33 (same) | 47.8 / 40.2 (same) | 1.33 / 0.67 (same) | 80.4 / 77.0 (same) |
-| 11v11 semi_pro | 6.33 / 6.67 (same) | 43.9 / 36.2 (same) | 2.00 / 0.33 (same) | 77.8 / 76.2 (same) |
-| 11v11 professional | 8.67 / 7.00 (same) | 44.4 / 45.6 (same) | 1.67 / 0.33 (same) | 74.8 / 73.6 (same) |
-| 11v11 world_class | 5.67 / 6.67 (same) | 24.1 / 65.8 (same) | 1.00 / 1.33 (same) | 74.9 / 76.4 (same) |
-| 11v11 legendary | 4.33 / 6.33 (same) | 56.0 / 61.9 (same) | 1.33 / 2.33 (same) | 75.9 / 78.9 (same) |
-| 5v5 amateur | 14.67 / 22.67 → 21.00 / 23.67 | 27.4 / 44.8 → 44.6 / 25.4 | 0 / 0.67 → 0 / 0.67 | 84.0 / 84.2 → 88.0 / 86.5 |
-| 5v5 semi_pro | 22.00 / 15.67 → 20.67 / 20.00 | 51.3 / 44.6 → 51.0 / 54.3 | 0.33 / 0 → 0.33 / 1.00 | 86.1 / 82.8 → 86.5 / 86.9 |
-| 5v5 professional | 19.33 / 17.33 → 23.00 / 19.67 | 55.9 / 46.7 → 48.0 / 60.4 | 1.33 / 0.67 → 0.33 / 2.33 | 85.4 / 83.7 → 87.8 / 85.4 |
-| 5v5 world_class | 10.33 / 16.00 → 10.33 / 12.00 | 55.3 / 66.4 → 66.0 / 41.6 | 1.33 / 2.00 → 1.00 / 1.33 | 88.3 / 88.2 → 85.0 / 87.0 |
-| 5v5 legendary | 8.67 / 10.00 → 6.33 / 15.33 | 78.0 / 75.1 → 77.3 / 59.5 | 2.67 / 2.67 → 2.67 / 0.67 | 86.1 / 87.1 → 86.7 / 86.0 |
+| 11v11 amateur | 7.33 / 8.33 → 8.33 / 7.00 | 47.8 / 40.2 → 44.1 / 28.8 | 1.33 / 0.67 → 0 / 0.67 | 80.4 / 77.0 → 80.6 / 78.8 |
+| 11v11 semi_pro | 6.33 / 6.67 → 8.67 / 5.67 | 43.9 / 36.2 → 23.5 / 52.4 | 2.00 / 0.33 → 1.33 / 1.33 | 77.8 / 76.2 → 76.4 / 74.5 |
+| 11v11 professional | 8.67 / 7.00 → 10.67 / 6.67 | 44.4 / 45.6 → 35.0 / 42.1 | 1.67 / 0.33 → 1.00 / 2.00 | 74.8 / 73.6 → 77.5 / 72.8 |
+| 11v11 world_class | 5.67 / 6.67 → 5.33 / 2.67 | 24.1 / 65.8 → 42.1 / 50.0 | 1.00 / 1.33 → 1.33 / 2.67 | 74.9 / 76.4 → 76.8 / 77.2 |
+| 11v11 legendary | 4.33 / 6.33 → 3.33 / 6.00 | 56.0 / 61.9 → 62.5 / 67.2 | 1.33 / 2.33 → 1.33 / 2.33 | 75.9 / 78.9 → 79.5 / 77.5 |
+| 5v5 amateur | 14.67 / 22.67 → 24.00 / 21.67 | 27.4 / 44.8 → 30.2 / 39.8 | 0 / 0.67 → 1.00 / 0.33 | 84.0 / 84.2 → 84.6 / 87.2 |
+| 5v5 semi_pro | 22.00 / 15.67 → 20.67 / 22.00 | 51.3 / 44.6 → 36.4 / 36.3 | 0.33 / 0 → 1.00 / 0.67 | 86.1 / 82.8 → 85.4 / 86.8 |
+| 5v5 professional | 19.33 / 17.33 → 14.67 / 20.00 | 55.9 / 46.7 → 57.3 / 45.1 | 1.33 / 0.67 → 0.67 / 0 | 85.4 / 83.7 → 85.5 / 86.7 |
+| 5v5 world_class | 10.33 / 16.00 → 9.67 / 10.33 | 55.3 / 66.4 → 66.2 / 55.0 | 1.33 / 2.00 → 1.33 / 0.67 | 88.3 / 88.2 → 85.4 / 88.0 |
+| 5v5 legendary | 8.67 / 10.00 → 6.00 / 8.67 | 78.0 / 75.1 → 71.0 / 57.1 | 2.67 / 2.67 → 1.33 / 2.00 | 86.1 / 87.1 → 84.3 / 86.6 |
 
-The 11v11 bands are exactly as before. They were already off FIFA's bands in places: pass
-completion is below 78 % at Semi-Pro to World Class, the on-target share swings with 3 seeds, and
-Amateur and Professional shoot slightly above 7. The unification changed none of that. 5v5 shot
-volume rose at the lower levels, because the 30 m shooting limit and the absolute through-ball lead
-cover more of a 63.7 m pitch. The 5v5 shot-volume work will be redone on top of this model.
+11v11 was not inside FIFA's bands at the base and is not now: 20 of the 40 11v11 values were
+outside at the base and 23 are outside now. The persistent misses are the same: pass completion
+below 78 % from Semi-Pro to World Class, and an on-target share that swings with 3 seeds. New
+misses: World Class (away 2.67) and Legendary (home 3.33) shoot below 4 a match. With the
+three-man swarm gone, the top levels win fewer balls high up. Professional's home side shoots
+10.67 a match (was 8.67), above 7.
 
 ### Movement
 
 | config | side flips / player-min | overlap depth mean / max (m) |
 |---|---|---|
-| 11v11 (all levels, baseline) | identical | identical (0.00-0.03 / 0.00-0.07) |
-| 5v5 amateur | 25.71 → 26.00 | 0.00 / 0.00 → 0.07 / 0.07 |
-| 5v5 semi_pro | 32.74 → 29.49 | 0.00 / 0.00 → 0.00 / 0.00 |
-| 5v5 professional | 33.51 → 31.09 | 0.00 / 0.00 → 0.02 / 0.07 |
-| 5v5 world_class | 35.92 → 36.01 | 0.07 / 0.07 → 0.15 / 0.15 |
-| 5v5 legendary | 38.85 → 39.05 | 0.15 / 0.15 → 0.06 / 0.15 |
-| 5v5 autopilot world_class (baseline) | 36.54 → 36.77 | 0.03 / 0.08 → 0.00 / 0.00 |
+| 5v5 amateur | 25.71 → 23.96 | 0.00 / 0.00 → 0.00 / 0.00 |
+| 5v5 semi_pro | 32.74 → 27.86 | 0.00 / 0.00 → 0.00 / 0.00 |
+| 5v5 professional | 33.51 → 30.33 | 0.00 / 0.00 → 0.00 / 0.00 |
+| 5v5 world_class | 35.92 → 34.25 | 0.07 / 0.07 → 0.05 / 0.15 |
+| 5v5 legendary | 38.85 → 37.52 | 0.15 / 0.15 → 0.06 / 0.08 |
+| 5v5 autopilot world_class (baseline) | 36.54 → 34.97 | 0.03 / 0.08 → 0.15 / 0.15 |
+| 11v11 amateur | 13.88 → 13.10 | 0.00 / 0.00 → 0.05 / 0.07 |
+| 11v11 semi_pro | 16.55 → 14.37 | 0.03 / 0.07 → 0.00 / 0.00 |
+| 11v11 professional | 17.65 → 15.35 | 0.00 / 0.00 → 0.05 / 0.07 |
+| 11v11 world_class | 18.06 → 16.95 | 0.01 / 0.01 → 0.00 / 0.00 |
+| 11v11 legendary | 19.18 → 17.70 | 0.03 / 0.07 → 0.03 / 0.07 |
+| 11v11 autopilot professional (baseline) | 17.84 → 16.34 | 0.00 / 0.00 → 0.09 / 0.15 |
 
-5v5 side flips are lower or within 0.3 per player-minute of before. Overlap depth is a per-match
-maximum over a handful of contact frames: it stays at or under the 0.15 m seen before, but rose
-from 0 to 0.07 m (Amateur, Professional) and from 0.07 to 0.15 m (World Class) and fell at
-Legendary and on the auto-pilot.
+Side flips fell in every config, in both formats. Overlap depth is a per-match maximum over a
+handful of contact frames. It stays at or under the base's largest value, 0.15 m. The maximum
+rose in five configs: from 0 to 0.07 m in 11v11 Amateur and Professional, from 0 to 0.15 m in the
+11v11 auto-pilot, and from 0.07-0.08 to 0.15 m in 5v5 World Class and its auto-pilot. It fell in
+three.
+
+Three-engager ticks (`coord.engagers3_pct_of_carrier_ticks`, % of carrier ticks, levels preset,
+base → A-D → now):
+
+| level | 11v11 | 5v5 |
+|---|---|---|
+| amateur | 0.02 → 0.02 → 0.05 | 0.04 → 0.00 → 0.02 |
+| semi_pro | 0.10 → 0.10 → 0.15 | 0.37 → 0.00 → 0.00 |
+| professional | 0.08 → 0.08 → 0.04 | 0.01 → 0.01 → 0.00 |
+| world_class | 0.26 → 0.26 → 0.16 | 0.69 → 0.48 → 0.19 |
+| legendary | 0.70 → 0.70 → 0.04 | 1.81 → 1.37 → 0.09 |
+
+In `defending.rs::teammate_contain_never_yields_three_engagers`, ticks with three engagers went
+0 → 20 → 0.
+
+5v5 median |dv|/dt (`team_shape.rs::team_shape_5v5_hard_vs_hard`, the test's 3 seeds, bound
+< 16 m/s²): 12.8 → 17.2 → 12.8. The test's other figures, base → now: goal-side share 62.4 % →
+60.7 % (bound > 60 %), swarming 1.11 % → 2.65 %, dv-direction reversals 23.7 → 28.4 per 1000,
+p95 |dv|/dt 26.2 → 28.8 m/s².
 
 ## Tests
 
-`cargo test --workspace --release --no-fail-fast` from `sim/`: **193 passed, 2 failed, 5 ignored**
-(base: 190 passed, 5 ignored; 5 tests are new). The two failures are 5v5 behaviour tests, listed
-under Open items. `cargo clippy --workspace --all-targets` reports the same 11 warnings as the
-base commit.
+`cargo test --workspace --release --no-fail-fast` from `sim/`: **195 passed, 0 failed, 5 ignored**
+(base: 190 passed, 5 ignored; 5 tests are new). `cargo clippy --workspace --all-targets` reports
+the same 11 warnings as the base commit.
 
 New (`sim/psfc-sim/tests/one_model.rs`):
 
@@ -424,34 +521,24 @@ Changed (each one encoded a format split):
   `tests/contact.rs` (`motion_step` without the format flag), and `tests/team_shape.rs`
   (`realistic_velocity_step` without its unused flag).
 
+Section E changed no test. `defending.rs::teammate_contain_never_yields_three_engagers` and
+`team_shape.rs::team_shape_5v5_hard_vs_hard`, which failed at A-D, pass with every bound as it
+was. `referee.rs::keeper_holding_the_ball_over_eight_seconds_concedes_a_corner`, which an earlier
+form of the outlet rule had flipped, passes without a setup change. The level profile tests
+(monotone on every axis; World Class keeps the old Hard values) pass unchanged.
+
 ## Open items
 
-1. **Two 5v5 behaviour tests fail on the one model.** Both were passing on the base commit. Neither
-   expectation encodes only a format split, so neither was changed.
-   - `tests/defending.rs::teammate_contain_never_yields_three_engagers`: 20 ticks with three
-     away outfielders within 2.5 m of the carrier. The trigger is the one body: with its lower
-     acceleration, the AI cover catches up with the carrier from behind and runs through the
-     engager radius on his way goal-side. A format-free **recovery line** fixes it (a cover or
-     second man behind the carrier, within 4.5 m, whose run would cross the radius, first goes to
-     the carrier's flank). Measured: three-engager ticks fall 60-98 % in both formats (11v11
-     Legendary 0.70 → 0.03 %, 5v5 Legendary 1.81 → 0.03 %). But it changes 11v11 play: Legendary
-     vs World Class goes from +0.67 to −0.67 on seeds 1-3, and World Class shots fall from 6.2 to
-     2.8. Legendary's edge partly relied on swarming the carrier, which the engager cap is meant to
-     forbid. Adding the line therefore needs a per-level retune of Legendary, so it is left out.
-   - `tests/team_shape.rs::team_shape_5v5_hard_vs_hard`: the median |dv|/dt is 17.25 m/s² on the
-     test's 3 seeds against a bound of 16. Base commit: 12.8 (8 seeds). The one body alone
-     gives 14.2: a gentler body spends more ticks accelerating, while every reversal metric
-     improved (accel reversals 73.7 → 66.3 per player-minute, dv flips 29.3 → 26.6 per 1000). The
-     rest is the rest-offence outlet. 5v5 now uses the same outlet rule as 11v11, which it skipped
-     before; with no outlet at all the median is 14.2. Two format-free mitigations were measured.
-     An outlet deadband brings it to 16.25-16.75. A rest-defence superiority rule (no man up when
-     outnumbered in your own half) improves goal-side share from 62 % to 63-64 %. Both perturb 11v11:
-     the keeper in `referee.rs::keeper_holding_the_ball_over_eight_seconds_concedes_a_corner` drifts
-     to y = +0.16 m and the test's corner flips side. All other bounds of the test pass (goal-side
-     63.0 % against > 60 %, swarming 2.6 %, anchor distances, reversals, goals, shots, passes).
-2. **5v5 numbers moved**, as expected. Shot volume is up at the lower levels, one ladder pairing is
-   behind in each seed set (above), and 5v5 Professional goal parity is +80 % on small counts. The
-   5v5 shot-volume and accuracy work should be redone on top of this model.
+1. **Thin margins.** The ladder target holds on seeds 1-3 and 4-6. On held-out seeds 7-12 three
+   cells are level or behind, as at the base, and the 11v11 steps from Semi-Pro to World Class are
+   thinner than at the base. A larger seed set (or longer matches) would give the level tuning a
+   steadier target. `team_shape_5v5_hard_vs_hard` passes its goal-side bound with 0.7 points to
+   spare (60.7 % against > 60 %).
+2. **Shot volume.** 5v5 shot volume stays above FIFA's 8-12 band from Amateur to Professional,
+   and Legendary's home side (6.0) falls below it. The 30 m shooting limit and the absolute through-ball lead cover more of a 63.7 m pitch. In 11v11,
+   World Class and Legendary now shoot below 4 a match on some sides, and Professional above 7.
+   Shot volume and accuracy should be tuned on top of this model, through `LevelProfile` decision
+   knobs (shot gate, patience), not format branches.
 3. **Short-term stamina under the Laws.** The Laws model spends only long-term stamina and the Rush
    model only short-term stamina. FIFA has both bars in 11v11. A two-component stamina (short-term
    in every rule book, long-term only under the Laws) is the faithful next step. It would change
