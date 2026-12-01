@@ -1177,6 +1177,8 @@ pub fn analyze_seed(cfg: &AnalyzeConfig, seed: u64) -> Result<SeedReport, String
     let mut tackling_prev: [Vec<bool>; 2] = [Vec::new(), Vec::new()];
     let mut contact_run: Vec<bool> = vec![false; n_flat * n_flat];
     let (mut contact_eps, mut contact_offball) = (0_u64, 0_u64);
+    // Loose ball: current open-play stretch with no owner (ticks), the longest, and those >= 10 s.
+    let (mut loose_run, mut loose_longest, mut loose_long) = (0_u64, 0_u64, 0_u64);
     let mut last_owner_slot: Option<(usize, usize)> = None;
     let mut prev_open = false;
     let mut prev_pen: Option<TeamSide> = None;
@@ -1206,6 +1208,13 @@ pub fn analyze_seed(cfg: &AnalyzeConfig, seed: u64) -> Result<SeedReport, String
         let events = sim.drain_events();
         let st = sim.state();
         let open = matches!(st.phase, MatchPhase::OpenPlay);
+        if open && st.ball.owner.is_none() {
+            loose_run += 1;
+        } else if loose_run > 0 {
+            loose_longest = loose_longest.max(loose_run);
+            loose_long += u64::from(loose_run >= 600);
+            loose_run = 0;
+        }
         let swapped = st.second_half_swapped();
         // Round 6: phase of the previous tick (a set piece or kick-off is taken on the tick the
         // phase turns OpenPlay, so a pass launched with `!was_open` is a restart delivery).
@@ -3278,6 +3287,10 @@ pub fn analyze_seed(cfg: &AnalyzeConfig, seed: u64) -> Result<SeedReport, String
         ins(m, "ref.advantages_played", r.advantages as f64);
         // Contact (episodes_per_10min / off_ball_* are match-level, identical in both maps).
         ins(m, "contact.episodes_per_10min", per10(contact_eps));
+        // Loose ball (match-level, identical in both maps).
+        let longest = loose_longest.max(loose_run);
+        ins(m, "loose.longest_s", longest as f64 / 60.0);
+        ins(m, "loose.stretches_over_10s", (loose_long + u64::from(loose_run >= 600)) as f64);
         ins(m, "contact.off_ball_episodes_per_10min", per10(contact_offball));
         ins(m, "contact.carrier_episodes_per_10min", per10(r.contact_carrier));
         ins(m, "contact.initiated_per_10min", per10(r.contact_initiated));
@@ -3654,6 +3667,7 @@ pub fn metric_definitions() -> BTreeMap<String, String> {
         ("ref.fouls_per_yellow", "Round 6. ref.fouls / ref.yellow_cards; omitted without a yellow card."),
         ("ref.penalties_awarded / penalties_conceded", "Round 6. MatchEventType::PenaltyKick events whose team is this side (awarded) / the opponent (conceded), per match."),
         ("ref.advantages_played", "Round 6. MatchEventType::Advantage events whose team is this side (advantage played for this side after an opponent foul), per match."),
+        ("loose.longest_s / loose.stretches_over_10s", "Match-level (identical in both maps). The longest continuous stretch of open play (MatchPhase::OpenPlay) in which nobody owns the ball (BallState::owner is None), in seconds, and the number of such stretches of 10 s or more. A pass or shot in flight counts as loose. A real loose ball is contested within a few seconds; a stretch of tens of seconds means chasers are failing to take it (docs/loose-ball-orbit.md)."),
         ("contact.episodes_per_10min / off_ball_episodes_per_10min", "Round 6. Match-level (identical in both maps). Contact episodes (general.contact_episode) per 10 open-play minutes, and those in which neither body was the ball carrier (ball.owner) on the first tick."),
         ("contact.carrier_episodes_per_10min", "Round 6. Contact episodes whose first tick has this side's player as the ball carrier (the carrier being contacted); off-ball + home carrier + away carrier = all episodes."),
         ("contact.initiated_per_10min", "Round 6. Contact episodes initiated by this side: on the first tick, this side's body had the larger closing speed along the centre line (velocity . unit vector toward the other body, using the previous tick's velocities when that tick was open play; ties go to home). Home + away = all episodes."),

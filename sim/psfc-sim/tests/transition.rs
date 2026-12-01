@@ -121,8 +121,16 @@ fn turnover_forwards_sprint_back_and_one_low_dwr_forward_holds_high() {
     for t in 0..360 {
         idle(&mut sim, 1);
         let st = sim.state();
-        if st.ball.owner.is_some_and(|(s, _)| s == TeamSide::Home) || !matches!(st.phase, MatchPhase::OpenPlay) {
-            regained = st.ball.owner.is_some_and(|(s, _)| s == TeamSide::Home);
+        // The episode ends when the home side plays the ball again: it owns it, or a home player
+        // touches it first-time without owning it (a clearance or a block). Since the loose-ball
+        // arrive rule (`docs/loose-ball-orbit.md`) the rest offence reaches a loose ball and clears
+        // it first-time at t = 138; ending only on ownership measured a later, unrelated episode
+        // (an away deflection 200 ticks on). Before that change the episode ended on ownership at
+        // t = 342 either way.
+        let home_played = st.ball.owner.is_some_and(|(s, _)| s == TeamSide::Home)
+            || st.ball.last_touch_player.is_some_and(|(s, _)| s == TeamSide::Home);
+        if home_played || !matches!(st.phase, MatchPhase::OpenPlay) {
+            regained = home_played;
             break;
         }
         let rest = st.ai_memory.borrow()[HOME].rest_offence as usize;
@@ -176,7 +184,21 @@ fn turnover_forwards_sprint_back_and_one_low_dwr_forward_holds_high() {
             );
         }
     }
-    assert!(f(st.players[HOME][rest].pos.x) > f(st.ball.pos.x), "the rest offence holds high");
+    // The rest offence holds the outlet line (`ai.rs` `FrontMode::Outlet`): at least 6 m beyond the
+    // ball, but that floor never goes past halfway (x = 0; home attacks +x in the first half), so
+    // with the ball still in his attacking half he holds at or beyond halfway, not ahead of the
+    // ball. The test used to check `x > ball x`, which is the rule only with the ball in his own
+    // half. This staged turnover never leaves the home attacking half: on the old code the regain
+    // came at t = 342 with the forward 0.85 m ahead of the ball; since the loose-ball arrive rule
+    // the home side wins it back at t = 270, the forward at x = 8.6 m (floor 0) and the ball at
+    // x = 10.4 m. 1 m of slack for the walk toward a moving floor.
+    let rest_x = f(st.players[HOME][rest].pos.x);
+    let outlet_floor = (f(st.ball.pos.x) + 6.0).min(0.0);
+    assert!(
+        rest_x >= outlet_floor - 1.0,
+        "the rest offence holds the outlet line: x {rest_x:.2} against a floor of {outlet_floor:.2} (ball x {:.2})",
+        f(st.ball.pos.x)
+    );
 }
 
 /// Two runs of the same 11v11 CPU match produce the same state-hash series.

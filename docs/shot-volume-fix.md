@@ -1,7 +1,8 @@
 # Shot volume and on-target share on the one player model
 
 Status: implemented on top of the one player model (`098e3ee`), in four steps, each a format-free
-rule or a `LevelProfile` value. Nothing branches on the head count, the pitch size or the rule
+rule or a `LevelProfile` value, and a fifth that restored the two thin ladder steps (Legendary v
+World Class, Professional v Semi-Pro; [step 5](#step-5-the-two-thin-ladder-steps-legendary-v-world-class-professional-v-semi-pro)). Nothing branches on the head count, the pitch size or the rule
 book; `tests/one_model.rs::no_format_branch_in_sim_source` still passes. The diagnosis behind it is
 [`shot-volume-diagnosis.md`](shot-volume-diagnosis.md); this file is what was done about it.
 
@@ -232,7 +233,7 @@ cells are 11v11 Professional v Semi-Pro (+0.17 and +0.33; before +0.17 and +0.17
 Semi-Pro v Amateur on seeds 4-6 (+0.17). Legendary v Amateur wins by less than before in both
 formats (5v5 +3.67 / +3.83 against +9.67 / +10.50), because both sides take fewer shots.
 
-Held-out seeds 7-12 (after; `--seed-base 7` and `--seed-base 10`, not saved):
+Held-out seeds 7-12 (after; `match-analytics-shots-ladder-seeds7-9` and `-seeds10-12`):
 
 | format | pairing | seeds 7-9 | seeds 10-12 | seeds 7-12 pooled |
 |---|---|---|---|---|
@@ -279,9 +280,9 @@ Ratios on the parity preset (seeds 1-3), before → after; outside ±25% marked 
 On the preset's three seeds, 11v11 Professional is outside ±25% on shots, goals, xG and tackles
 won, and 5v5 Professional on goals. With 4.5-6.5 shots and 1-2 goals a side a match, six matches
 cannot resolve 25%: the same build gives 11v11 Professional shot ratios of 0.69 on seeds 1-3, 2.19
-on seeds 4-6 and 1.32 on seeds 7-12. Pooled over seeds 1-24 (`--seed-base 1`, `--seed-base 4`,
-`--seeds 6 --seed-base 7`, `--seeds 12 --seed-base 13`; 48 matches per format and level, not saved),
-every Professional ratio is inside ±25%:
+on seeds 4-6 and 1.32 on seeds 7-12. Pooled over seeds 1-24 (`match-analytics-shots-parity`,
+`-parity-seeds4-6`, `-parity-seeds7-12`, `-parity-seeds13-24`; 48 matches per format and level,
+each file weighted by its seed count), every Professional ratio is inside ±25%:
 
 | format | level | shots | goals | xG | tackles won | contact initiated | carrier contact |
 |---|---|---:|---:|---:|---:|---:|---:|
@@ -368,3 +369,222 @@ bits in the recorded auto-pilot frames, and `psfc-sim` stays fixed-point only.
 - **The 5v5 Legendary v World Class step is thin on held-out seeds** (-0.17 and -0.83 on seeds 7-9
   and 10-12; +0.42 over seeds 1-12). A larger seed set would give the top-level tuning a steadier
   target than six matches a cell.
+
+## Step 5: the two thin ladder steps (Legendary v World Class, Professional v Semi-Pro)
+
+After steps 1-4 two adjacent steps were thin over seeds 1-12 (both orientations, 24 matches a cell):
+5v5 Legendary v World Class 12-1-11, +0.42 (seeds 7-12: 4-0-8, -0.50), and 11v11 Professional v
+Semi-Pro 7-8-9, +0.21. The target is each adjacent step clearly ahead (wins well above losses,
+goal difference about +0.5 or more) on seeds 1-12 pooled, with seeds 13-24 held out. Professional
+and World Class are not touched (Professional is the parity reference); the changes are two
+`LevelProfile` values per level, every axis still monotone.
+
+### What FIFA's top levels do better
+
+- FIFPlay's per-level table (FIFA 19-23, the only quantified one): World Class 75 / 75 / 80 / 80%,
+  Legendary 90 / 90 / 90 / 90% on attacking intelligence, defending intelligence, reaction speed,
+  and marking and space (`fifa_controls_and_difficulty.md`, Key Question 4).
+- FIFA 12 players: from World Class up "a small increase in CPU interceptions, tighter marking and an
+  increase in ... the 'punishment rate'"; on Legendary the CPU is "too deadly on the offensive ...
+  with open shots, corners and headers -- they're almost automatic"; a lower-league CPU on
+  Legendary plays "possession football, accurate passes, super timed tackles"
+  (`fifa_controls_and_difficulty.md` Key Questions 3 and 4, `match_flow_and_shot_selection.md`
+  Key Question 1).
+- FIFA 14's CPU "flat out refuses to shoot unless the conditions are all met and the shot is
+  perfection", and on Legendary "about half of the CPU's shots end up in the back of the net"
+  (`match_flow_and_shot_selection.md`, Key Question 2). FIFA 21's Legendary-only Competitor Mode
+  "will constantly look to create better scoring opportunities" (same, Key Question 2).
+
+Reactions, interception reading, pass accuracy, positioning and pressing are already Legendary's
+and at or near their end stops: decision interval 2 ticks against 5, interception read 26 against
+24, pass error 500 against 750, positioning error 140 against 550, tackle cadence 7 against 12.
+The knock-out runs in `cpu-difficulty-levels.md` ("The top of the ladder") found each of them
+inside the noise. What the head-to-head shows instead is chance selection.
+
+### Legendary v World Class: Legendary took worse chances, it did not aim worse
+
+5v5 head to head, seeds 1-12 (24 matches, `match-analytics-shots-ladder*` files): Legendary took
+9.5 shots a match against World Class's 8.2, with 50% on target against 57%, at 0.212 xG per shot
+against 0.243; it scored 0.48 goals per shot on target against 0.41. So Legendary placed its
+on-target shots better (aim 900 against 870) but shot more often at worse chances. In same-level
+matches over seeds 1-12 the gap was noise: 5v5 Legendary 55% on target, World Class 53%
+(`match-analytics-shots-levels` and `-levels-seeds4-12`); the 50% against 61% on seeds 1-3 does
+not hold. The cause is the patience window: it is counted in decision beats, and with the same take
+rate and gate Legendary's 2-tick interval spends a 16-beat window in 32 ticks where World Class
+spends 80, so it re-rolls a marginal chance about 2.5 times as often.
+
+The fix is attacking intelligence, not a finishing gap: **Legendary's gate 90 → 100** (World Class
+90). Legendary now waits for the better chance, as FIFA's Legendary does. Candidates screened on
+5v5 Legendary v World Class, seeds 1-12 (screening rows ran through a temporary environment
+override of `LevelProfile`, reverted and not committed; the "none" and kept rows are reproduced by
+the committed files):
+
+| Legendary's change | W-D-L | goal difference | shot share | xG share |
+|---|---|---:|---:|---:|
+| none (before) | 12-1-11 | +0.42 | 54% | 51% |
+| patience window 40 beats (80 ticks, World Class's) | 12-4-8 | +0.50 | 49% | 51% |
+| take rate 160 | 11-5-8 | +0.58 | 52% | 50% |
+| gate 105 | 14-0-10 | +0.67 | 55% | 56% |
+| gate 100 and take 180 | 13-5-6 | +0.92 | 50% | 52% |
+| **gate 100** | **13-3-8** | **+1.12** | **52%** | **53%** |
+| gate 100 and window 40 beats | 13-6-5 | +1.25 | 52% | 54% |
+
+Gate 100 alone was kept: one value, on an existing axis. It was then checked on seeds 25-48, which
+played no part in the choice (48 matches, `match-analytics-*-seeds25-48-5v5-*`): 18-9-21, +0.35
+before, **30-4-14, +1.23** after. Head to head (seeds 1-12) Legendary now takes 9.3 shots at 65% on
+target and 0.247 xG per shot, against World Class's 8.4 at 52% and 0.245, and scores 2.96 a match
+against 1.83. Aim 900 was not too wide for Legendary's error: with execution unchanged, its
+on-target share rose by 15 points once it chose better chances. In 11v11, Legendary v World Class held (seeds 1-12: +0.79 → +0.75; seeds 13-24: +0.33 →
++0.58).
+
+### Professional v Semi-Pro: Semi-Pro passes and controls less cleanly
+
+FIFA 12 players: "Semi-Pro to Pro is the biggest jump. The CPU starts to intercept, accurately man
+mark, play inventive passes and close down far more on Pro", and "After Pro and up, nothing
+significant changes, simply the pass/tackle/shot %s increase" (`fifa_controls_and_difficulty.md`,
+Key Question 4). Only Semi-Pro may move. 11v11 Professional v Semi-Pro on 24 matches has a standard
+error of about 0.3 goals, so the candidates on seeds 1-12 could not be told apart (before +0.21;
+interception reading and lane leash toward Amateur +0.21; closing down toward Amateur +0.21;
+marking toward Amateur +0.33; vision 400 +0.29; take rate 250 0.00; patience window 8 beats +0.04).
+Screening moved to seeds 25-48 (48 matches; the same temporary override; the "none" and kept rows
+are the committed `match-analytics-*-seeds25-48-11v11-*` files):
+
+| Semi-Pro's change (seeds 25-48, 11v11 Professional v Semi-Pro) | W-D-L | goal difference |
+|---|---|---:|
+| none (before) | 23-9-16 | +0.23 |
+| keeper latency 1 → 2 ticks (the axis line value) | 21-14-13 | +0.31 |
+| **pass error 2200, pace error 210, first touch -5500 mm/s** | **27-7-14** | **+0.60** |
+| the same, shot error 1550 and mis-hit 345 | 25-12-11 | +0.48 |
+| the same, interception reading, lane leash, shape reaction and marking toward Amateur | 27-9-12 | +0.52 |
+| the same, keeper latency 2 and marking toward Amateur | 20-12-16 | +0.21 |
+| the same, tackle window 200, interception reading and shape toward Amateur | 21-12-15 | +0.17 |
+| the same, decision interval 19 ticks and counter-press reaction 17 | 22-7-19 | +0.10 |
+
+Kept: **Semi-Pro pass error 1900 → 2200, pace error 180 → 210, first touch -4000 → -5500 mm/s**,
+toward Amateur (2500, 250, -7000). Semi-Pro's passes go astray and its touches run further, so it
+keeps the ball less against Professional's interceptors. Seeds 25-48 are the screening set here, so
+for this step only seeds 13-24 are held out.
+
+### Ladder
+
+All ten cells over seeds 1-12 and the held-out seeds 13-24
+(`match-analytics-ladder-fix-ladder-seeds1-12` and `-seeds13-24`; before: the four
+`match-analytics-shots-ladder*` 3-seed files and `match-analytics-shots-ladder-seeds13-24`). W-D-L,
+goal difference per match, shot share, xG share:
+
+| format | pairing | seeds 1-12 before | seeds 1-12 after | seeds 13-24 before | seeds 13-24 after |
+|---|---|---|---|---|---|
+| 11v11 | Semi-Pro v Amateur | 14-6-4, +0.71, 58%, 65% | 15-3-6, +0.79, 44%, 49% | 15-5-4, +0.71, 51%, 62% | 16-7-1, +1.08, 44%, 52% |
+| 11v11 | Professional v Semi-Pro | 7-8-9, +0.21, 48%, 47% | 8-9-7, +0.25, 53%, 53% | 10-5-9, +0.38, 55%, 54% | 13-5-6, +0.38, 54%, 58% |
+| 11v11 | World Class v Professional | 16-5-3, +1.00, 71%, 71% | 16-5-3, +1.00, 71%, 71% | 15-6-3, +0.96, 64%, 66% | 15-6-3, +0.96, 64%, 66% |
+| 11v11 | Legendary v World Class | 13-10-1, +0.79, 59%, 62% | 12-11-1, +0.75, 70%, 73% | 6-15-3, +0.33, 55%, 53% | 12-9-3, +0.58, 61%, 64% |
+| 11v11 | Legendary v Amateur | 19-3-2, +1.83, 69%, 69% | 19-4-1, +1.92, 68%, 69% | 20-3-1, +1.79, 71%, 69% | 19-4-1, +1.83, 75%, 77% |
+| 5v5 | Semi-Pro v Amateur | 16-6-2, +1.75, 55%, 66% | 18-2-4, +1.75, 54%, 61% | 19-1-4, +1.62, 56%, 64% | 15-5-4, +1.21, 55%, 61% |
+| 5v5 | Professional v Semi-Pro | 14-4-6, +0.71, 53%, 52% | 19-4-1, +2.04, 55%, 55% | 15-5-4, +1.38, 54%, 54% | 17-5-2, +1.62, 53%, 50% |
+| 5v5 | World Class v Professional | 17-4-3, +1.92, 66%, 66% | 17-4-3, +1.92, 66%, 66% | 17-2-5, +2.00, 62%, 65% | 17-2-5, +2.00, 62%, 65% |
+| 5v5 | Legendary v World Class | 12-1-11, +0.42, 55%, 52% | 13-3-8, +1.12, 52%, 52% | 10-5-9, +0.29, 52%, 52% | 11-3-10, +0.17, 50%, 51% |
+| 5v5 | Legendary v Amateur | 24-0-0, +4.08, 70%, 72% | 24-0-0, +5.33, 73%, 78% | 23-1-0, +6.38, 72%, 73% | 23-0-1, +5.25, 73%, 77% |
+
+Over seeds 1-12 every adjacent step is ahead in both formats. 5v5 Legendary v World Class is
+13-3-8, +1.12 (was 12-1-11, +0.42). 11v11 Professional v Semi-Pro is 8-9-7, +0.25 (was 7-8-9,
++0.21): **still short of the +0.5 target**. 5v5 Professional v Semi-Pro widened to 19-4-1, +2.04.
+
+On the held-out seeds 13-24 every step is ahead, but **5v5 Legendary v World Class is thin again**:
+11-3-10, +0.17 (before 10-5-9, +0.29). Over every seed run for the two steps (seeds 1-48, 96
+matches; 25-48 from the files above):
+
+| step | before | after |
+|---|---|---|
+| 5v5 Legendary v World Class | 40-15-41, +0.35 | 54-10-32, +0.94 |
+| 11v11 Professional v Semi-Pro | 40-22-34, +0.26 | 48-21-27, +0.46 |
+
+So the Legendary step went from level to clearly ahead on average, and seeds 13-24 are the weak set
+of the four. The Semi-Pro step is ahead in each set but stays the thinnest step on the ladder:
+11v11 Professional v Semi-Pro plays about 1.3 goals a side, and no Semi-Pro change that left
+Semi-Pro v Amateur ahead moved it past about +0.5 on 48 matches.
+
+### What it cost
+
+- **Bands.** Seeds 1-3 (the levels preset): 9 of 20 values inside, against 11 before. 5v5
+  Legendary's on-target share went from 50% to 63% (it chooses better chances), and 11v11
+  Semi-Pro's from 46% to 40%. Over seeds 1-12 (`match-analytics-*-levels` plus `-levels-seeds4-12`):
+  8 of 20, against 9 before. 5v5 Semi-Pro's shots moved into the band (12.2 → 11.5) and its
+  on-target share out by a point (49% → 51%), and 11v11 Semi-Pro's on-target share left it (48% →
+  43%). 5v5 Legendary sits at 64% against World Class's 53%: Legendary now finishes better than
+  World Class, but above the 5v5 band and above FIFA's 50-60% for the top levels.
+
+| format | level | shots | on target | goals | xG per shot | fouls | three-engager % | side flips |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| 5v5 | Amateur | 10.8 → 10.8 | 35% → 35% | 1.04 → 1.04 | 0.210 → 0.210 | 0.33 → 0.33 | 0.00 → 0.00 | 26.6 → 26.6 |
+| 5v5 | Semi-Pro | 12.2 → 11.5 | 49% → 51% | 2.75 → 2.62 | 0.251 → 0.257 | 0.67 → 0.42 | 0.01 → 0.00 | 29.2 → 29.0 |
+| 5v5 | Professional | 11.8 → 11.8 | 56% → 56% | 3.08 → 3.08 | 0.246 → 0.246 | 0.29 → 0.29 | 0.01 → 0.01 | 31.7 → 31.7 |
+| 5v5 | World Class | 9.0 → 9.0 | 53% → 53% | 1.67 → 1.67 | 0.206 → 0.206 | 1.17 → 1.17 | 0.13 → 0.13 | 36.2 → 36.2 |
+| 5v5 | Legendary | 7.2 → 7.5 | 55% → 64% | 1.58 → 2.62 | 0.207 → 0.265 | 1.58 → 1.58 | 0.15 → 0.17 | 37.5 → 36.1 |
+| 11v11 | Amateur | 5.7 → 5.7 | 35% → 35% | 0.67 → 0.67 | 0.194 → 0.194 | 0.92 → 0.92 | 0.03 → 0.03 | 12.9 → 12.9 |
+| 11v11 | Semi-Pro | 5.8 → 5.1 | 48% → 43% | 1.33 → 1.17 | 0.257 → 0.277 | 1.04 → 1.46 | 0.04 → 0.04 | 14.5 → 13.9 |
+| 11v11 | Professional | 5.0 → 5.0 | 41% → 41% | 1.25 → 1.25 | 0.248 → 0.248 | 1.42 → 1.42 | 0.02 → 0.02 | 15.2 → 15.2 |
+| 11v11 | World Class | 3.5 → 3.5 | 49% → 49% | 0.75 → 0.75 | 0.217 → 0.217 | 1.67 → 1.67 | 0.15 → 0.15 | 16.8 → 16.8 |
+| 11v11 | Legendary | 3.8 → 3.1 | 58% → 56% | 0.83 → 0.50 | 0.214 → 0.206 | 2.25 → 2.38 | 0.15 → 0.09 | 17.2 → 17.5 |
+
+- **11v11 Semi-Pro v Amateur** stays ahead on goals (seeds 1-12 +0.71 → +0.79; 13-24 +0.71 →
+  +1.08), but Semi-Pro no longer out-creates Amateur: its shot share fell from 58% to 44% and its xG
+  share from 65% to 49% on seeds 1-12. Looser passing costs Semi-Pro its build-up, and it wins on
+  finishing.
+- **Legendary scores more in its own matches**: 5v5 1.58 → 2.62 goals a team over seeds 1-12, xG
+  per shot 0.207 → 0.265.
+- **Parity and baseline presets are bit-identical** to before (same final hashes): only
+  Professional and World Class play in them.
+- **Movement.** On seeds 1-3, 5v5 Legendary's overlap maximum went from 0 to 0.15 m (at the bound)
+  and its three-engager ticks from 0.09% to 0.28%. Over seeds 1-12, three-engager ticks are 0.17%
+  against 0.15% (5v5 Legendary) and 0.09% against 0.15% (11v11 Legendary), and the largest per-config
+  overlap (the mean of the per-match maxima) is 0.17 m, as it was before (before: 5v5 World Class, an
+  unchanged config; after: 11v11 Legendary, was 0.12 m). The 0.15 m bound does not hold over twelve
+  seeds before or after.
+
+Seeds 1-3, before → after (only Semi-Pro and Legendary configs changed):
+
+| format | level | shots | on target | goals | xG per shot | fouls | tackles won |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 5v5 | Amateur | 10.5 → **10.5** | 37% → **37%** | 1.50 → 1.50 | 0.193 → 0.193 | 0.33 → 0.33 | 5.2 → 5.2 |
+| 5v5 | Semi-Pro | 11.3 → **11.3** | 50% → **43%** | 3.33 → 3.00 | 0.290 → 0.282 | 0.83 → 0.33 | 12.2 → 11.8 |
+| 5v5 | Professional | 12.5 → **12.5** | 52% → **52%** | 3.83 → 3.83 | 0.249 → 0.249 | 0.67 → 0.67 | 18.7 → 18.7 |
+| 5v5 | World Class | 9.8 → **9.8** | 61% → **61%** | 2.67 → 2.67 | 0.228 → 0.228 | 0.83 → 0.83 | 27.2 → 27.2 |
+| 5v5 | Legendary | 7.7 → **6.8** | 50% → **63%** | 1.33 → 2.00 | 0.217 → 0.253 | 1.67 → 1.33 | 31.0 → 25.3 |
+| 11v11 | Amateur | 6.0 → **6.0** | 33% → **33%** | 0.50 → 0.50 | 0.193 → 0.193 | 1.50 → 1.50 | 2.7 → 2.7 |
+| 11v11 | Semi-Pro | 6.2 → **5.0** | 46% → **40%** | 1.50 → 0.67 | 0.237 → 0.246 | 1.17 → 1.00 | 9.3 → 7.8 |
+| 11v11 | Professional | 5.3 → **5.3** | 50% → **50%** | 1.33 → 1.33 | 0.235 → 0.235 | 2.00 → 2.00 | 11.8 → 11.8 |
+| 11v11 | World Class | 3.7 → **3.7** | 55% → **55%** | 1.33 → 1.33 | 0.256 → 0.256 | 2.00 → 2.00 | 13.2 → 13.2 |
+| 11v11 | Legendary | 2.3 → **2.5** | 71% → **67%** | 1.33 → 0.67 | 0.318 → 0.217 | 1.33 → 1.50 | 18.0 → 18.0 |
+
+| config | side flips / player-min | overlap depth mean / max (m) | three-engager ticks (% of carrier ticks) |
+|---|---|---|---|
+| 5v5 amateur vs amateur | 26.16 → 26.16 | 0.00 / 0.00 → 0.00 / 0.00 | 0.00 → 0.00 |
+| 5v5 semi_pro vs semi_pro | 29.68 → 29.40 | 0.08 / 0.08 → 0.04 / 0.07 | 0.02 → 0.00 |
+| 5v5 professional vs professional | 31.73 → 31.73 | 0.00 / 0.00 → 0.00 / 0.00 | 0.02 → 0.02 |
+| 5v5 world_class vs world_class | 36.29 → 36.29 | 0.07 / 0.07 → 0.07 / 0.07 | 0.12 → 0.12 |
+| 5v5 legendary vs legendary | 37.47 → 30.23 | 0.00 / 0.00 → 0.15 / 0.15 | 0.09 → 0.28 |
+| 11v11 amateur vs amateur | 12.85 → 12.85 | 0.05 / 0.07 → 0.05 / 0.07 | 0.00 → 0.00 |
+| 11v11 semi_pro vs semi_pro | 15.07 → 13.80 | 0.03 / 0.07 → 0.00 / 0.00 | 0.05 → 0.07 |
+| 11v11 professional vs professional | 15.94 → 15.94 | 0.06 / 0.15 → 0.06 / 0.15 | 0.00 → 0.00 |
+| 11v11 world_class vs world_class | 17.26 → 17.26 | 0.00 / 0.00 → 0.00 / 0.00 | 0.25 → 0.25 |
+| 11v11 legendary vs legendary | 17.33 → 17.34 | 0.00 / 0.00 → 0.04 / 0.07 | 0.14 → 0.13 |
+
+### A defect found on the way (fixed next: `docs/loose-ball-orbit.md`)
+
+5v5 Legendary v Legendary, seed 2: the ball lies loose at (-20.2, -3.3) m from tick 16,892 to the
+final whistle (337 s of open play) while the two controlled players, both elected chasers, circle
+it at 1.2-1.4 m at about 6 m/s and neither takes it. That match has 79 and 96 pass attempts per 10 minutes
+against about 200 in the others, and it pulls 5v5 Legendary's side flips on seeds 1-3 from 37.5 to
+30.2. The same symptom (a match with a fraction of the usual passes) appears in runs of the code
+before this step: 5v5 Semi-Pro v Amateur, seed 11 (`match-analytics-shots-ladder-seeds10-12`), and
+the 5v5 auto-pilot Professional config, seed 16 (`match-analytics-shots-parity-seeds13-24`). It
+looks like a loose-ball chase or avoidance deadlock between two chasers of the top movement class,
+outside the shot code. It was not fixed in this step, because a fix there would change every match. The cause is
+the chase steering, not avoidance: the chaser sprints at a ball inside his turning circle and
+orbits it. The arrive rule in `docs/loose-ball-orbit.md` fixes it.
+
+### Tests
+
+`cargo test --workspace --release --no-fail-fast`: 195 passed, 0 failed, 5 ignored.
+`cargo clippy --workspace --all-targets`: the same 11 warnings. `no_format_branch_in_sim_source`
+and the monotone level-profile test pass.

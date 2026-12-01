@@ -75,7 +75,7 @@ chances (FIFA's Long Shot Taker trait).
 | `driven_and_skills` | false | false | false | true | true |
 | `finesse_shot` | false | true | true | true | true |
 | `chip_shot` | false | false | false | true | true |
-| `shot_min_quality_pm` | 60 | 75 | 90 | 90 | 90 |
+| `shot_min_quality_pm` | 60 | 75 | 90 | 90 | 100 |
 | `shot_take_at_gate_pm` | 250 | 200 | 200 | 200 | 200 |
 | `shot_sure_quality_pm` | 300 | 300 | 320 | 280 | 280 |
 | `shot_reads_alternatives` | false | true | true | true | true |
@@ -103,10 +103,10 @@ chances (FIFA's Long Shot Taker trait).
 | `teammate_contain_zone_pm` (of the half-length, any pitch) | 0 | 0 | 0 | 667 | 1000 |
 | `shot_sky_pm` | 360 | 330 | 300 | 260 | 250 |
 | `shot_err_pm` | 1600 | 1450 | 1000 | 800 | 600 |
-| `pass_err_pm` | 2500 | 1900 | 1000 | 750 | 500 |
-| `pass_pace_err_pm` | 250 | 180 | 120 | 90 | 60 |
+| `pass_err_pm` | 2500 | 2200 | 1000 | 750 | 500 |
+| `pass_pace_err_pm` | 250 | 210 | 120 | 90 | 60 |
 | `charge_err_units` | 4 | 3 | 2 | 1 | 0 |
-| `touch_adj_mm_s` | -7000 | -4000 | 0 | 0 | 0 |
+| `touch_adj_mm_s` | -7000 | -5500 | 0 | 0 | 0 |
 
 One-model retune (`docs/one-player-model.md`). Once the cover and second man stopped running
 through the 2.5 m engager radius on their way goal-side (the recovery line), World Class and
@@ -131,6 +131,13 @@ closer to Professional and better through placement: shot error 800 / 600 (was 7
 the level's shot error relative to Professional (`ai::header_error_pm`). AI teammates already on
 the carrier challenge him in their own third (`ai::ai_teammate_challenge`). The same values play
 both formats.
+
+Ladder fix (`docs/shot-volume-fix.md`, step 5). Two steps had thinned on seeds 1-12: 5v5 Legendary
+v World Class and 11v11 Professional v Semi-Pro. Legendary's gate went to 100 (World Class 90):
+with the same take rate and a 2-tick decision interval it had been re-taking marginal chances
+2.5 times as often as World Class. Semi-Pro's pass error went to 2200 (was 1900), its pace error
+to 210 (was 180) and its first touch to -5500 mm/s (was -4000), toward Amateur: FIFA 12 players
+call Semi-Pro to Professional "the biggest jump". Professional and World Class are unchanged.
 
 What the knobs do:
 
