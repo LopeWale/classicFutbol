@@ -3494,6 +3494,14 @@ impl MatchSimulation {
                 } else {
                     None
                 };
+                // An AI teammate already engaged on the carrier challenges him in its own third
+                // when the opportunity is right (`ai::ai_teammate_challenge`): the same standing
+                // tackle as a pressed Tackle button, through the same contact model.
+                let ai_challenge = if !is_gk && !is_controlled {
+                    crate::ai::ai_teammate_challenge(&self.state, side, idx)
+                } else {
+                    None
+                };
 
                 // Round 4, area T: pressing engagers drain stamina x2.5 while counter-pressing.
                 let press_drain_pm = crate::ai::stamina_drain_mult_pm(&self.state, side, idx);
@@ -3875,6 +3883,12 @@ impl MatchSimulation {
                                         takeoff_vz_mm_s: dive.takeoff_vz_mm_s,
                                     };
                                 }
+                            }
+                            if let Some(lunge_dir) = ai_challenge {
+                                // The controlled player's standing tackle (`Tackling`, 13 ticks,
+                                // facing the ball): same lunge, reach and refereeing.
+                                p.facing_bam = lunge_dir.to_bam();
+                                p.action = PlayerActionState::Tackling { ticks_left: 13 };
                             }
 
                             let gk_human_distribute =

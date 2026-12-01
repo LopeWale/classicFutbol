@@ -3590,6 +3590,67 @@ fn cpu_engage_move(
     (move_dir, buttons)
 }
 
+/// An AI teammate's challenge on the carrier in his own third (defending intelligence). FIFA 12's
+/// Teammate Contain mate "will only launch a tackle when the opportunity is right" (FIFA 12 PC
+/// manual), and the FIFA 11 manual's defender moves in "at the first sign of a bad touch". Only
+/// an engager already on the carrier may challenge, the plan's committed presser or the Teammate
+/// Contain mate, so the engager cap (one presser plus at most one contain man) is untouched; only
+/// while the ball is within a third of the pitch length of his own goal line; and only on the
+/// reading the virtual user's own defender uses: the ball, four ticks ahead, will sit within the
+/// level's `tackle_window_mm` of his boot while he faces it, and he is not behind the carrier
+/// (the same confidence-scaled cone). The level is the side's AI level (`side_ai_level`: the CPU
+/// side's level, Professional for a human side's AI teammates), so the rule is the same body rule
+/// on both sides and in every format. Returns the lunge direction (toward the ball four ticks
+/// ahead); the sim starts the same standing tackle a pressed Tackle button starts, resolved and
+/// refereed by the same contact model as every other tackle.
+pub fn ai_teammate_challenge(state: &MatchState, side: TeamSide, idx: usize) -> Option<Vec2> {
+    if idx == 0 || !matches!(state.phase, MatchPhase::OpenPlay) {
+        return None;
+    }
+    let (o_side, o_idx) = state.ball.owner?;
+    if o_side == side
+        || state.ball.possession_grace_ticks > 0
+        || (o_idx == 0 && state.ball.gk_hold_ticks > 0)
+        || state.ball.pos.z > Fp::from_milli(520)
+    {
+        return None;
+    }
+    let lp = level_profile(side_ai_level(state, side));
+    if lp.tackle_window_mm <= 0 {
+        return None;
+    }
+    let engager = state.teammate_contain_idx[side.index()] == Some(idx)
+        || state
+            .ai_memory
+            .try_borrow()
+            .is_ok_and(|m| plan_idx(m[side.index()].presser) == Some(idx));
+    if !engager {
+        return None;
+    }
+    let me = state.players[side.index()].get(idx)?;
+    if me.sent_off || me.z > Fp::ZERO || !me.can_control_ball() || !matches!(me.action, PlayerActionState::Normal) {
+        return None;
+    }
+    // Own third: a third of the pitch length from the goal line, on any pitch.
+    let half_len = state.format.half_length();
+    let own_goal_x = Fp::from_milli(-side.attack_sign(state.second_half_swapped()) * half_len.to_milli());
+    if (state.ball.pos.x - own_goal_x).abs() > half_len.mul(Fp::from_milli(667)) {
+        return None;
+    }
+    let carrier = state.players[o_side.index()].get(o_idx)?;
+    let rash_pm = 480 + (600 - player_style(me).tackle_confidence).max(0);
+    let def_to_c = (carrier.pos - me.pos).normalize_or_zero();
+    if def_to_c.dot(Vec2::from_bam(carrier.facing_bam, Fp::ONE)) >= Fp::from_milli(rash_pm) {
+        return None;
+    }
+    let fwd = Vec2::from_bam(me.facing_bam, Fp::ONE);
+    let ball_soon = predict_ball_xy_at_ticks(state, 4);
+    let to_ball = (ball_soon - me.pos).normalize_or_zero();
+    let boot = me.pos + fwd.scale(Fp::from_milli(550));
+    (fwd.dot(to_ball) >= Fp::from_milli(500) && boot.dist(ball_soon) <= Fp::from_milli(lp.tackle_window_mm))
+        .then_some(to_ball)
+}
+
 pub fn world_anchor_for_player(
     state: &MatchState,
     side: TeamSide,
