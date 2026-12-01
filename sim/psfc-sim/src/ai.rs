@@ -140,7 +140,10 @@ pub struct LevelProfile {
 /// Class) restored that ordering once the engager cap stopped the top levels' three-man swarm.
 /// The shot-volume retune (`docs/shot-volume-fix.md`) set the take rate, gate and sure chance for
 /// both formats together once patience became a decision per chance, and moved World Class and
-/// Legendary's finishing toward Professional's, with the aim nearer the post.
+/// Legendary's finishing toward Professional's, with the aim nearer the post. The ladder fix that
+/// followed gave Legendary a stricter gate than World Class (100 against 90: it waits for the better
+/// chance) and Semi-Pro looser passing and first touches (pass error 2200, pace error 210, touch
+/// -5500 mm/s), the two steps that had thinned (`docs/shot-volume-fix.md`, step 5).
 pub const LEVEL_PROFILES: [LevelProfile; 5] = [
     LevelProfile {
         level: CpuDifficulty::Amateur,
@@ -231,10 +234,10 @@ pub const LEVEL_PROFILES: [LevelProfile; 5] = [
         teammate_contain_zone_pm: 0,
         shot_sky_pm: 330,
         shot_err_pm: 1450,
-        pass_err_pm: 1900,
-        pass_pace_err_pm: 180,
+        pass_err_pm: 2200,
+        pass_pace_err_pm: 210,
         charge_err_units: 3,
-        touch_adj_mm_s: -4000,
+        touch_adj_mm_s: -5500,
     },
     LevelProfile {
         level: CpuDifficulty::Professional,
@@ -346,7 +349,7 @@ pub const LEVEL_PROFILES: [LevelProfile; 5] = [
         driven_and_skills: true,
         finesse_shot: true,
         chip_shot: true,
-        shot_min_quality_pm: 90,
+        shot_min_quality_pm: 100,
         shot_take_at_gate_pm: 200,
         shot_sure_quality_pm: 280,
         shot_reads_alternatives: true,
