@@ -1255,6 +1255,14 @@ pub struct MatchState {
     /// Desired pass/shot charge in legacy 22-unit scale (converted with `charge_units_to_ticks` at use).
     #[serde(default)]
     pub cpu_target_charge: [u8; 2],
+    /// The virtual user's shooting patience per side (FIFA's Chance Creation: Shooting "Little"):
+    /// `0` none; `k >= 1` since it passed up a chance, `k - 1` of its decision beats have gone by
+    /// (`ai::generate_cpu_input` takes only a sure chance while `k <= ai::SHOT_PATIENCE_BEATS`).
+    /// Written by the sim inside the tick from the virtual user's frame
+    /// (`input::RESERVED_PATIENCE_MASK`), for a CPU side and the auto-pilot alike, and cleared when
+    /// the side loses the ball. Serialized with a default and hashed only when non-default.
+    #[serde(default)]
+    pub shot_patience: [u8; 2],
     /// Untouched set-piece / kickoff state for IFAB double-touch & direct-goal enforcement.
     #[serde(default)]
     pub restart_touch_state: Option<RestartTouchState>,
@@ -1312,7 +1320,6 @@ impl MatchState {
 
     /// Earliest reachable ball-intercept tick across active outfielders (`1..len`) for `side`.
     pub fn fastest_outfield_intercept_ticks(&self, side: TeamSide) -> u32 {
-        let is_5v5 = self.format.players_per_side <= 6;
         let mut best = 120_u32;
         if self.ball.owner.is_some() {
             let pt = crate::ai::predict_ball_xy_at_ticks(self, 8);
@@ -1330,7 +1337,7 @@ impl MatchState {
         let waypoints = crate::ai::sample_ball_3d_waypoints(self);
         for p in self.players[side.index()].iter().skip(1) {
             if !p.sent_off {
-                let (_, t) = crate::ai::best_intercept_from_waypoints(p, &waypoints, is_5v5, false);
+                let (_, t) = crate::ai::best_intercept_from_waypoints(p, &waypoints, false);
                 if t < best {
                     best = t;
                 }
@@ -1550,6 +1557,12 @@ impl MatchState {
         if !self.referee.is_default() {
             h.u8(0x5E);
             self.referee.hash_into(&mut h);
+        }
+        // Shooting patience: hashed only when non-default (older states keep their hash).
+        if self.shot_patience != [0, 0] {
+            h.u8(0x5A);
+            h.u8(self.shot_patience[0]);
+            h.u8(self.shot_patience[1]);
         }
 
         // Phase

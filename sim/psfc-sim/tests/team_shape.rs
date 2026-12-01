@@ -583,15 +583,15 @@ fn movement_model_caps_acceleration_braking_turning_and_facing() {
     let a = FixtureSnapshot::sample_five_a_side(1).home.starters[1].attributes;
     let mm = |x: i64, y: i64| Vec2::from_milli(x, y);
     // From rest: one tick of at most (6 + 0.03 * acceleration) m/s^2.
-    let v = realistic_velocity_step(Vec2::ZERO, mm(7_000, 0), &a, true);
+    let v = realistic_velocity_step(Vec2::ZERO, mm(7_000, 0), &a);
     let cap = (6_000 + a.acceleration as i64 * 30) / 60;
     assert!(v.len().to_milli() <= cap + 2 && v.len().to_milli() > 0);
     // Braking at most (9 + 0.03 * acceleration) m/s^2.
-    let v = realistic_velocity_step(mm(7_000, 0), Vec2::ZERO, &a, true);
+    let v = realistic_velocity_step(mm(7_000, 0), Vec2::ZERO, &a);
     let dec = (9_000 + a.acceleration as i64 * 30) / 60;
     assert!((7_000 - v.len().to_milli() - dec).abs() <= 3);
     // A 90 degree request at 7 m/s turns only a few degrees this tick and never overshoots.
-    let v = realistic_velocity_step(mm(7_000, 0), mm(0, 7_000), &a, true);
+    let v = realistic_velocity_step(mm(7_000, 0), mm(0, 7_000), &a);
     let turned = (v.y.to_milli() as f64).atan2(v.x.to_milli() as f64).to_degrees();
     assert!(turned > 0.5 && turned < 6.0, "turned {turned} deg");
     // One turn limit for every body: below 4.5 m/s (walk, jog) the turn is never limited.

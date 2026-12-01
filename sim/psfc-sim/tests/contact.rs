@@ -366,7 +366,7 @@ struct Tick {
 fn step(ds: &mut [Driven], a: &PlayerAttributes) -> Tick {
     let dt = Fp::from_ratio(1, 60);
     for d in ds.iter_mut() {
-        d.body.vel = avoidance::motion_step(d.body.vel, d.desired, a, false);
+        d.body.vel = avoidance::motion_step(d.body.vel, d.desired, a);
         d.body.pos += d.body.vel.scale(dt);
     }
     let mut bodies: Vec<Body> = ds.iter().map(|d| d.body).collect();

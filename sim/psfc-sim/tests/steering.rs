@@ -97,7 +97,7 @@ fn run(mut rs: Vec<Runner>, ticks: u32) -> Outcome {
             };
             let sel = avoidance::select_velocity_mem(&frame, &mut mem, tick, i, v_des, r.speed);
             let cmd = psfc_sim::ai::filter_velocity_command(&mut filt, n, i, tick, &a, false, sel);
-            new_v.push(avoidance::motion_step(r.vel, cmd, &a, false));
+            new_v.push(avoidance::motion_step(r.vel, cmd, &a));
         }
         for (i, r) in rs.iter_mut().enumerate() {
             let old = r.vel;

@@ -36,6 +36,21 @@ pub const RESERVED_DUAL_MAP_FLAG: u16 = 0x0800;
 /// layer (the AI command filter and full avoidance), exactly as on a CPU side; a person's stick is
 /// never filtered. Recorded with the frame, so replays reproduce it.
 pub const RESERVED_VIRTUAL_USER_FLAG: u16 = 0x0400;
+/// Normal gameplay `reserved` bits `8..=9` (`0x0300`) of a virtual-user frame (a CPU side's own
+/// frame, or one tagged [`RESERVED_VIRTUAL_USER_FLAG`]): what the virtual user's shooting patience
+/// did this frame (FIFA's Chance Creation: Shooting "Little": "The team will be patient, and only
+/// shoot if the opportunity is extremely good, opting to keep possession"). The sim keeps the state
+/// in `MatchState::shot_patience` and writes it inside the tick from these bits, for a CPU side and
+/// the auto-pilot alike, because the virtual user cannot keep memory of its own
+/// (`ai::suggest_cpu_input` restores the AI memory). A person's frame never carries them, and the
+/// sim ignores them on a frame that is not the virtual user's.
+pub const RESERVED_PATIENCE_MASK: u16 = 0x0300;
+/// The virtual user passed up a chance: patient from now.
+pub const RESERVED_PATIENCE_ARM: u16 = 0x0100;
+/// One of the virtual user's decision beats went by while it was patient.
+pub const RESERVED_PATIENCE_BEAT: u16 = 0x0200;
+/// Patience over: a shot was taken, the ball went back out of shooting range, or the window ended.
+pub const RESERVED_PATIENCE_END: u16 = 0x0300;
 
 /// Legacy single-scale power-bar resolution (`22` ticks = 367 ms). AI planning tables, set-piece
 /// default deliveries and `ai::desired_pass_charge_ticks` are expressed in these "charge units";
@@ -318,6 +333,17 @@ impl InputFrame {
     pub const fn is_virtual_user_frame(self) -> bool {
         (self.reserved & (RESERVED_SUB_FLAG | RESERVED_SETTINGS_FLAG)) == 0
             && (self.reserved & RESERVED_VIRTUAL_USER_FLAG) != 0
+    }
+
+    /// The shooting-patience bits of a gameplay frame ([`RESERVED_PATIENCE_MASK`]; `0` on a
+    /// substitution or settings frame).
+    #[inline]
+    pub const fn patience_op(self) -> u16 {
+        if (self.reserved & (RESERVED_SUB_FLAG | RESERVED_SETTINGS_FLAG)) != 0 {
+            0
+        } else {
+            self.reserved & RESERVED_PATIENCE_MASK
+        }
     }
 
     #[inline]

@@ -39,6 +39,24 @@ impl TeamSide {
     }
 }
 
+/// Reference pitch of the sim's FIFA-calibrated tuning: 105 x 68 m, the Law 1 16.5 x 40.32 m
+/// penalty area and ten outfielders a side (`MatchFormat::eleven_a_side()`). Format-dependent
+/// distances are written as their value on this pitch and scaled by `MatchFormat::along`,
+/// `across`, `pitch_scaled`, `spacing`, `box_deep` or `box_wide`.
+pub const REF_PITCH_LENGTH_MM: i64 = 105_000;
+pub const REF_PITCH_WIDTH_MM: i64 = 68_000;
+pub const REF_BOX_DEPTH_MM: i64 = 16_500;
+pub const REF_BOX_WIDTH_MM: i64 = 40_320;
+pub const REF_OUTFIELD_PER_SIDE: i64 = 10;
+
+/// Integer square root (floor) of a non-negative `i64`; deterministic on every target.
+pub const fn isqrt_i64(v: i64) -> i64 {
+    if v <= 0 {
+        return 0;
+    }
+    (v as u64).isqrt() as i64
+}
+
 /// Parameterized pitch geometry and squad count per team (ADR-0003).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MatchFormat {
@@ -120,6 +138,89 @@ impl MatchFormat {
     #[inline]
     pub fn center_circle_radius(&self) -> Fp {
         Fp::from_milli(self.center_circle_radius_mm)
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // One model, any format (`docs/one-player-model.md`). The footballer, the ball and the decision
+    // logic are the same in every format; the format enters only through these measurements of the
+    // pitch, its markings and the number of players. A distance that depends on the format is
+    // written as its value on the reference pitch (`REF_*`, the FIFA-calibrated 105 x 68 m pitch
+    // with ten outfielders a side) and scaled by one of the methods below, so
+    // `MatchFormat::eleven_a_side()` reproduces the reference value exactly.
+    // ---------------------------------------------------------------------------------------------
+
+    /// Outfield players per side (`players_per_side - 1`, at least 1).
+    #[inline]
+    pub fn outfield_per_side(&self) -> i64 {
+        (self.players_per_side as i64 - 1).max(1)
+    }
+
+    /// A length along the pitch: `ref_mm` on the reference pitch as the same fraction of this
+    /// pitch's length (line heights, block lengths, depths behind the ball, run lengths).
+    #[inline]
+    pub fn along(&self, ref_mm: i64) -> i64 {
+        ref_mm * self.pitch_length_mm / REF_PITCH_LENGTH_MM
+    }
+
+    /// A length across the pitch: `ref_mm` on the reference pitch as the same fraction of this
+    /// pitch's width (lateral offsets, rest-defence width).
+    #[inline]
+    pub fn across(&self, ref_mm: i64) -> i64 {
+        ref_mm * self.pitch_width_mm / REF_PITCH_WIDTH_MM
+    }
+
+    /// A radius tied to the pitch itself (formation leashes, search radii around a slot):
+    /// `ref_mm` scaled by the square root of the pitch-area ratio.
+    #[inline]
+    pub fn pitch_scaled(&self, ref_mm: i64) -> i64 {
+        ref_mm * isqrt_i64(self.pitch_length_mm * self.pitch_width_mm)
+            / isqrt_i64(REF_PITCH_LENGTH_MM * REF_PITCH_WIDTH_MM)
+    }
+
+    /// A distance between players (support rings, separation, marking and cover radii): `ref_mm`
+    /// scaled by the square root of the pitch area per outfield player. The Rush pitch gives each
+    /// of its 4 outfielders a side 742 m^2, the 11v11 pitch each of its 10 714 m^2, so these
+    /// distances come out about 2 % longer in Rush: player density, not pitch size, sets them.
+    #[inline]
+    pub fn spacing(&self, ref_mm: i64) -> i64 {
+        ref_mm * isqrt_i64(self.pitch_length_mm * self.pitch_width_mm / self.outfield_per_side())
+            / isqrt_i64(REF_PITCH_LENGTH_MM * REF_PITCH_WIDTH_MM / REF_OUTFIELD_PER_SIDE)
+    }
+
+    /// A depth inside the penalty area: `ref_mm` in the Law 1 16.5 m area as the same fraction of
+    /// this format's penalty-area depth (delivery zones, runner spots, the penalty mark).
+    #[inline]
+    pub fn box_deep(&self, ref_mm: i64) -> i64 {
+        ref_mm * self.penalty_box_depth_mm / REF_BOX_DEPTH_MM
+    }
+
+    /// A width inside the penalty area: `ref_mm` in the Law 1 40.32 m area as the same fraction of
+    /// this format's penalty-area width.
+    #[inline]
+    pub fn box_wide(&self, ref_mm: i64) -> i64 {
+        ref_mm * self.penalty_box_width_mm / REF_BOX_WIDTH_MM
+    }
+
+    /// Distance of the penalty mark from the goal line: Law 1 puts it 11 m out in a 16.5 m area,
+    /// two thirds of the area's depth (7.67 m on the Rush pitch).
+    #[inline]
+    pub fn penalty_spot_distance_mm(&self) -> i64 {
+        self.penalty_box_depth_mm * 2 / 3
+    }
+
+    /// Depth of the goal area: Law 1's 5.5 m in a 16.5 m penalty area, one third of its depth.
+    #[inline]
+    pub fn goal_area_depth_mm(&self) -> i64 {
+        self.penalty_box_depth_mm / 3
+    }
+
+    /// The restart distance (opponents at free kicks, corners and the penalty arc). Law 1 draws
+    /// the centre circle and the penalty arc at the 9.15 m of Laws 13, 14 and 17, so a format's
+    /// restart distance is its centre-circle radius (6.5 m on the Rush pitch, whose circle EA
+    /// draws "proportionately larger" than the 11v11 one).
+    #[inline]
+    pub fn restart_distance_mm(&self) -> i64 {
+        self.center_circle_radius_mm
     }
 
     pub fn validate(&self) -> Result<(), String> {

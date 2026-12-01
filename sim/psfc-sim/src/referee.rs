@@ -115,6 +115,13 @@ pub const JUDGEMENT_NOISE_MILLI: i32 = 60;
 // Rules profile
 // =====================================================================================
 
+/// Long-term stamina floor (permille): a High-work-rate midfielder ends a 90-minute match near 450
+/// (`docs/transition-and-defending.md` section 9); nobody drops below 150.
+pub const STAMINA_FLOOR_LONG_TERM_PM: i32 = 150;
+/// Short-term stamina floor (permille): a body that only spends short-term stamina keeps at least
+/// 58 % (about -10 % top speed at the floor, the drop after a peak period, Vigh-Larsen 2025).
+pub const STAMINA_FLOOR_SHORT_TERM_PM: i32 = 580;
+
 /// Which rule book a match plays. `Auto` (the default, also for old RuleSet JSON) picks
 /// [`RulesProfile::Rush`] for 5-a-side and [`RulesProfile::Laws`] for 11-a-side.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -186,6 +193,57 @@ impl RulesProfile {
     #[inline]
     pub const fn single_period(self) -> bool {
         matches!(self, Self::Rush)
+    }
+
+    /// How far past the halfway line, toward the goal being attacked, offside starts to apply
+    /// (mm). Laws: the halfway line (Law 11: an attacker in his own half is never offside). Rush:
+    /// "dotted offside lines, placed at one-third of the pitch's length on each side. Once a
+    /// player crosses the offside line in their attacking third, regular offside rules apply"
+    /// (EA, FC 25 Rush Deep Dive), i.e. a sixth of the pitch length past halfway.
+    #[inline]
+    pub const fn offside_zone_mm(self, format: &MatchFormat) -> i64 {
+        match self {
+            Self::Laws => 0,
+            Self::Rush => format.pitch_length_mm / 2 / 3,
+        }
+    }
+
+    /// Pressing Shoot (no lob, no finesse) clears the ball instead of shooting when the kicker's
+    /// progress (from the halfway line toward the goal he attacks) is below this line. Rush: "players
+    /// can take shots at the opponent's goal from before the halfway line, as long as they have
+    /// crossed their own defensive offside line. Attempts made from before the defensive offside
+    /// line will result in a clearance" (EA, FC 25 Rush Deep Dive), the line a third of the half
+    /// from halfway. Laws: the sim's own-half clearance zone, deeper than 56 % of the half.
+    #[inline]
+    pub fn shot_clearance_line(self, format: &MatchFormat) -> Fp {
+        let half_len = format.half_length();
+        match self {
+            Self::Laws => -half_len.mul(Fp::from_milli(560)),
+            Self::Rush => -half_len.div(Fp::from_int(3)),
+        }
+    }
+
+    /// Long-term (match) stamina depletion. Rush has none: "Substitutions are not a part of Rush.
+    /// This means players won't have to worry about injuries or long-term stamina depletion, as
+    /// only short-term stamina will be affected during matches" (EA, FC 25 Rush Deep Dive). Under
+    /// the Laws a sprint costs long-term stamina that only rest restores (FIFA's long-term bar);
+    /// under Rush it costs short-term stamina that jogging restores. The body that spends it (top
+    /// speed `0.76 + 0.24 x stamina`) is the same in both (`docs/one-player-model.md`).
+    #[inline]
+    pub const fn long_term_stamina(self) -> bool {
+        matches!(self, Self::Laws)
+    }
+
+    /// Lowest stamina (permille) a sprint or a collision can take a body to: the long-term floor
+    /// ([`STAMINA_FLOOR_LONG_TERM_PM`]) under the Laws, the short-term floor
+    /// ([`STAMINA_FLOOR_SHORT_TERM_PM`]) where only short-term stamina is spent (Rush).
+    #[inline]
+    pub const fn stamina_floor_pm(self) -> i32 {
+        if self.long_term_stamina() {
+            STAMINA_FLOOR_LONG_TERM_PM
+        } else {
+            STAMINA_FLOOR_SHORT_TERM_PM
+        }
     }
 
     pub const fn source(self) -> &'static str {

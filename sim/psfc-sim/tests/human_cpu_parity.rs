@@ -382,7 +382,8 @@ fn virtual_user_calls_teammate_contain_in_its_danger_zone_from_world_class() {
         }
     };
     for d in CpuDifficulty::ALL {
-        let zone = psfc_sim::ai::level_profile(d).teammate_contain_zone_pm * psfc_sim::ai::RUSH_CONTAIN_ZONE_PM / 1_000;
+        // The zone is a fraction of the half-length from the own goal line on any pitch.
+        let zone = psfc_sim::ai::level_profile(d).teammate_contain_zone_pm;
         assert_eq!(zone > 0, d.level() >= CpuDifficulty::WorldClass.level(), "{d:?}: zone {zone}");
         for x_frac in [300, 550, 800, 1_400] {
             let cpu = sim_with(SideController::Cpu(d), SideController::Cpu(d), place(x_frac));

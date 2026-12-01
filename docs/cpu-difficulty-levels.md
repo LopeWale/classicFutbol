@@ -75,12 +75,12 @@ chances (FIFA's Long Shot Taker trait).
 | `driven_and_skills` | false | false | false | true | true |
 | `finesse_shot` | false | true | true | true | true |
 | `chip_shot` | false | false | false | true | true |
-| `shot_min_quality_pm` | 60 | 75 | 90 | 105 | 120 |
-| `shot_take_at_gate_pm` | 300 | 250 | 200 | 180 | 160 |
-| `shot_sure_quality_pm` | 300 | 300 | 320 | 340 | 360 |
+| `shot_min_quality_pm` | 60 | 75 | 90 | 90 | 90 |
+| `shot_take_at_gate_pm` | 250 | 200 | 200 | 200 | 200 |
+| `shot_sure_quality_pm` | 300 | 300 | 320 | 280 | 280 |
 | `shot_reads_alternatives` | false | true | true | true | true |
 | `shot_reads_blockers` | false | true | true | true | true |
-| `shot_aim_pm` | 700 | 740 | 780 | 810 | 830 |
+| `shot_aim_pm` | 680 | 720 | 800 | 870 | 900 |
 | `run_cadence_mult` | 3 | 2 | 1 | 1 | 1 |
 | `sprint_carry_space_mm` | 8000 | 6400 | 5600 | 3600 | 2400 |
 | `sprint_carry_clear_mm` | 3760 | 3120 | 2800 | 2000 | 1520 |
@@ -90,9 +90,9 @@ chances (FIFA's Long Shot Taker trait).
 | `tackle_cadence` | 30 | 23 | 20 | 12 | 7 |
 | `tackle_reach_mm` | 1004 | 1068 | 1100 | 1180 | 1228 |
 | `tackle_window_mm` | 0 | 450 | 520 | 580 | 620 |
-| `shape_err_pm` | 1540 | 1180 | 1000 | 550 | 280 |
-| `intercept_contest_ticks` | 6 | 10 | 18 | 22 | 26 |
-| `lane_block_leash_mm` | 2400 | 2800 | 3000 | 3500 | 3800 |
+| `shape_err_pm` | 1700 | 1180 | 1000 | 550 | 140 |
+| `intercept_contest_ticks` | 6 | 10 | 18 | 24 | 26 |
+| `lane_block_leash_mm` | 2400 | 2800 | 3000 | 3650 | 3800 |
 | `gk_claim_base` | 8 | 7 | 6 | 4 | 3 |
 | `gk_sweep_base` | 11 | 10 | 9 | 7 | 6 |
 | `gk_judgement_err_ticks` | 4 | 3 | 2 | 0 | 0 |
@@ -100,13 +100,37 @@ chances (FIFA's Long Shot Taker trait).
 | `mark_margin` | 11 | 9 | 8 | 6 | 5 |
 | `mark_dist_mm` | 1725 | 1475 | 1350 | 1100 | 975 |
 | `mark_pull_pm` | -150 | -50 | 0 | 100 | 150 |
-| `teammate_contain_zone_pm` (11v11; 5v5 x 2/3) | 0 | 0 | 0 | 667 | 1000 |
-| `shot_sky_pm` | 360 | 330 | 300 | 250 | 200 |
-| `shot_err_pm` | 1600 | 1300 | 1000 | 750 | 580 |
-| `pass_err_pm` | 2500 | 1700 | 1000 | 750 | 600 |
-| `pass_pace_err_pm` | 250 | 180 | 120 | 90 | 70 |
+| `teammate_contain_zone_pm` (of the half-length, any pitch) | 0 | 0 | 0 | 667 | 1000 |
+| `shot_sky_pm` | 360 | 330 | 300 | 260 | 250 |
+| `shot_err_pm` | 1600 | 1450 | 1000 | 800 | 600 |
+| `pass_err_pm` | 2500 | 1900 | 1000 | 750 | 500 |
+| `pass_pace_err_pm` | 250 | 180 | 120 | 90 | 60 |
 | `charge_err_units` | 4 | 3 | 2 | 1 | 0 |
 | `touch_adj_mm_s` | -7000 | -4000 | 0 | 0 | 0 |
+
+One-model retune (`docs/one-player-model.md`). Once the cover and second man stopped running
+through the 2.5 m engager radius on their way goal-side (the recovery line), World Class and
+Legendary no longer won the ball by putting three men on the carrier. Their edge was restored on
+the axes a level is meant to differ on. Legendary got lower positioning error (`shape_err_pm`
+280 → 140) and lower execution error (shot 580 → 480, pass 600 → 500, pace 70 → 60, sky 200 → 170).
+World Class got a quicker interception read (`intercept_contest_ticks` 22 → 24) and a longer
+lane-block leash (3.5 → 3.65 m). Semi-Pro's shot and pass error rose (1300 → 1400, 1700 → 1900),
+and so did Amateur's positioning error (1540 → 1700). After that, every level beats the one below
+it on goal difference in both formats, on seeds 1-3 and 4-6. Professional is the human side's
+reference and is unchanged, as are the World Class values the old Hard level fixed.
+
+Shot-volume retune (`docs/shot-volume-fix.md`). Patience is now a decision per chance: after the
+virtual user passes up a chance, its team takes only a sure chance for 16 decision beats or until
+the ball has gone back out of range (`SHOT_PATIENCE_BEATS`, `MatchState::shot_patience`). With
+that, the take rate and gate no longer need to fall with the level to hold volume down: take 250
+at Amateur and 200 above (was 300 / 250 / 200 / 180 / 160), gate 90 at World Class and Legendary
+(was 105 / 120), sure chance 280 at the top (was 340 / 360). World Class and Legendary finish
+closer to Professional and better through placement: shot error 800 / 600 (was 750 / 480), mis-hit
+260 / 250 (was 250 / 170), aim 870 / 900 (was 810 / 830). Amateur, Semi-Pro and Professional aim
+680 / 720 / 800 (was 700 / 740 / 780) and Semi-Pro's shot error is 1450 (was 1400). Headers carry
+the level's shot error relative to Professional (`ai::header_error_pm`). AI teammates already on
+the carrier challenge him in their own third (`ai::ai_teammate_challenge`). The same values play
+both formats.
 
 What the knobs do:
 
@@ -306,12 +330,15 @@ sim now does this:
    0.79 per defender in the shot triangle and 1.5 for a keeper out of it (StatsBomb odds ratios
    0.79 and 1.83, [Tureen and Olthof 2022](https://researchonline.ljmu.ac.uk/id/eprint/17636/1/Tahmeed-Tureen-and-Sigrid-Olthof-%E2%80%93-Estimated-Player-Impact-EPI-Quantifying-The-Effects-Of-Individual-Players-On-Football-Actions-.pdf)),
    body shape and a full sprint.
-2. The level's gate `shot_min_quality_pm` rises with level: Amateur shoots from anywhere, Legendary
-   only at a real chance. Never beyond 30 m (22 m in 5v5).
+2. The level's gate `shot_min_quality_pm` rises with level: Amateur shoots from anywhere, Professional
+   and above only at a real chance. Never beyond 30 m, in every format.
 3. Patience: at the gate a chance is taken with the level's `shot_take_at_gate_pm`, rising to
    certain at `shot_sure_quality_pm`. A declined chance is recycled by the safest square or backward
    pass, never dribbled closer (FIFA's high-level CPU "spam of passes"). Measured: patience without
    the backward recycle did not cut the shot count at all; the CPU just shot later and closer.
+   Since the shot-volume fix the decision holds for the chance (FIFA's Chance Creation: Shooting
+   "Little"): having passed one up, the team takes only a sure chance until the ball has gone back
+   out of range or 16 of the virtual user's decision beats have gone by (`docs/shot-volume-fix.md`).
 4. From Semi-Pro the carrier passes up a shot for a clearly better-placed teammate he can reach
    ("will constantly look to create better scoring opportunities"), and reads blockers in the
    corridor; Amateur shoots into them.
