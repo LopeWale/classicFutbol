@@ -195,6 +195,34 @@ impl RulesProfile {
         matches!(self, Self::Rush)
     }
 
+    /// How far past the halfway line, toward the goal being attacked, offside starts to apply
+    /// (mm). Laws: the halfway line (Law 11: an attacker in his own half is never offside). Rush:
+    /// "dotted offside lines, placed at one-third of the pitch's length on each side. Once a
+    /// player crosses the offside line in their attacking third, regular offside rules apply"
+    /// (EA, FC 25 Rush Deep Dive), i.e. a sixth of the pitch length past halfway.
+    #[inline]
+    pub const fn offside_zone_mm(self, format: &MatchFormat) -> i64 {
+        match self {
+            Self::Laws => 0,
+            Self::Rush => format.pitch_length_mm / 2 / 3,
+        }
+    }
+
+    /// Pressing Shoot (no lob, no finesse) clears the ball instead of shooting when the kicker's
+    /// progress (from the halfway line toward the goal he attacks) is below this line. Rush: "players
+    /// can take shots at the opponent's goal from before the halfway line, as long as they have
+    /// crossed their own defensive offside line. Attempts made from before the defensive offside
+    /// line will result in a clearance" (EA, FC 25 Rush Deep Dive), the line a third of the half
+    /// from halfway. Laws: the sim's own-half clearance zone, deeper than 56 % of the half.
+    #[inline]
+    pub fn shot_clearance_line(self, format: &MatchFormat) -> Fp {
+        let half_len = format.half_length();
+        match self {
+            Self::Laws => -half_len.mul(Fp::from_milli(560)),
+            Self::Rush => -half_len.div(Fp::from_int(3)),
+        }
+    }
+
     /// Long-term (match) stamina depletion. Rush has none: "Substitutions are not a part of Rush.
     /// This means players won't have to worry about injuries or long-term stamina depletion, as
     /// only short-term stamina will be affected during matches" (EA, FC 25 Rush Deep Dive). Under

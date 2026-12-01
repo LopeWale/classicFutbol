@@ -833,7 +833,7 @@ impl MatchSimulation {
                                 aim: live_aim,
                             };
                         } else if wait_ticks >= timeout_ticks {
-                            let is_5v5 = !RulesProfile::of(&self.state).direct_free_kicks();
+                            let no_direct_fk = !RulesProfile::of(&self.state).direct_free_kicks();
                             let is_indirect_fk = self
                                 .state
                                 .restart_touch_state
@@ -846,7 +846,7 @@ impl MatchSimulation {
                                     b
                                 }
                                 RestartKind::FreeKick => {
-                                    if is_5v5 || is_indirect_fk {
+                                    if no_direct_fk || is_indirect_fk {
                                         BTN_PASS
                                     } else {
                                         let attack_sign = team.attack_sign(self.state.second_half_swapped());
@@ -4825,12 +4825,10 @@ impl MatchSimulation {
         };
 
         let kicker_prog_x = kicker_pos.x.mul(Fp::from_int(attack_sign as i32));
-        // EA SPORTS FC 25 *5v5 Rush*: pressing Shoot before the defensive third line (`-half_len / 3`) always triggers a clearance!
-        let in_own_def_third = if is_5v5 {
-            kicker_prog_x < -half_len.div(Fp::from_int(3))
-        } else {
-            kicker_prog_x < -half_len.mul(Fp::from_milli(560))
-        };
+        // Pressing Shoot deep in our own half clears the ball (rule book: Rush's defensive offside
+        // line, the Laws' own-half clearance zone; `RulesProfile::shot_clearance_line`).
+        let in_own_def_third =
+            kicker_prog_x < RulesProfile::of(&self.state).shot_clearance_line(&self.state.format);
         let in_own_box = kicker_prog_x
             < -(half_len - self.state.format.penalty_box_depth() - Fp::from_milli(2_000))
             && kicker_pos.y.abs()
@@ -5621,14 +5619,9 @@ impl MatchSimulation {
             .x
             .to_milli()
             * attack_sign;
-        // EA SPORTS FC 25/26 *5v5 Rush* Attacking-Third Offside:
-        // Offside only applies once the attacker crosses into the final attacking third (`+half_len / 3`),
-        // whereas 11v11 uses the halfway line (`0`).
-        let offside_line_mm = if self.state.format.players_per_side <= 6 {
-            self.state.format.half_length().to_milli() / 3
-        } else {
-            0
-        };
+        // Offside applies past the rule book's offside zone line: the halfway line under the Laws,
+        // the attacking-third line under Rush (`RulesProfile::offside_zone_mm`).
+        let offside_line_mm = RulesProfile::of(&self.state).offside_zone_mm(&self.state.format);
         if recv_proj <= offside_line_mm {
             return false;
         }
@@ -6360,8 +6353,10 @@ impl MatchSimulation {
         if goal_side == 0 && v_dist <= box_depth.mul(Fp::from_int(2)) {
             return Tactical::DeniedGoalScoringOpportunity;
         }
-        let spa_defenders = if st.format.players_per_side <= 6 { 0 } else { 1 };
-        if progress > 0 && goal_side <= spa_defenders {
+        // A promising attack: at most a tenth of the defending outfield goal-side of the victim
+        // (one of ten in 11v11, none of Rush's four).
+        let spa_defenders = st.format.outfield_per_side() / 10;
+        if progress > 0 && goal_side as i64 <= spa_defenders {
             return Tactical::StoppedPromisingAttack;
         }
         Tactical::None

@@ -2368,8 +2368,7 @@ fn better_placed_mate(state: &MatchState, side: TeamSide, carrier: usize, own_q:
     let me = &state.players[side.index()][carrier];
     let attack_sign = side.attack_sign(state.second_half_swapped());
     let onside_x = compute_onside_limit_x(state, side).to_milli() * attack_sign;
-    let half_len_mm = state.format.half_length().to_milli();
-    let offside_zone_mm = if state.format.players_per_side <= 6 { half_len_mm / 3 } else { 0 };
+    let offside_zone_mm = crate::referee::RulesProfile::of(state).offside_zone_mm(&state.format);
     let opps = &state.players[side.opponent().index()];
     let mut best: Option<(i64, Vec2)> = None;
     for (i, mate) in state.players[side.index()].iter().enumerate().skip(1) {
@@ -2701,9 +2700,11 @@ pub fn generate_cpu_input(
                         (gk_btn, gk_aim)
                     }
                     RestartKind::FreeKick => {
-                        // EA SPORTS FC 25 *5v5 Rush*: all 5v5 Free Kicks (and any IFAB indirect FK) MUST be passed to a teammate!
-                        let is_indirect_fk =
-                            is_5v5 || state.restart_touch_state.is_some_and(|rt| rt.indirect);
+                        // Rush free kicks are always indirect ("shooting directly at the goal is not
+                        // allowed", EA FC 25 Rush Deep Dive), as is any IFAB indirect free kick:
+                        // pass to a teammate.
+                        let is_indirect_fk = !crate::referee::RulesProfile::of(state).direct_free_kicks()
+                            || state.restart_touch_state.is_some_and(|rt| rt.indirect);
                         let goal_vec = Vec2::new(opp_goal_x, Fp::ZERO) - spot;
                         if !is_indirect_fk && goal_vec.len() <= Fp::from_milli(25_000) {
                             (BTN_SHOOT | BTN_FINESSE, goal_vec.normalize_or_zero())
@@ -3052,7 +3053,7 @@ pub fn generate_cpu_input(
         // 3. Time-To-Intercept (`TTI`) & Rush Offside-Aware Pass / Through-Ball / Switch Evaluation!
         if on_decision_beat {
             let in_own_half = prog_x < Fp::ZERO;
-            let offside_zone_mm = if is_5v5 { half_len.to_milli() / 3 } else { 0 };
+            let offside_zone_mm = crate::referee::RulesProfile::of(state).offside_zone_mm(&state.format);
             let onside_limit_proj = compute_onside_limit_x(state, side).to_milli() * attack_sign;
             let recent_passer_id = state
                 .ball
@@ -3097,7 +3098,7 @@ pub fn generate_cpu_input(
                     continue;
                 }
 
-                // Never pass to an offside teammate (respecting 5v5 Rush `1/3` offside line)!
+                // Never pass to an offside teammate (past the rule book's offside zone line)!
                 let mate_proj = mate.pos.x.to_milli() * attack_sign;
                 let my_proj = me.pos.x.to_milli() * attack_sign;
                 if state.rules.offsides_enabled
@@ -3534,11 +3535,7 @@ pub(crate) fn compute_onside_limit_x(state: &MatchState, attacking_side: TeamSid
     if !state.rules.offsides_enabled {
         return Fp::from_milli(attack_sign * (half_len.to_milli() - 1_800));
     }
-    let min_offside_zone = if state.format.players_per_side <= 6 {
-        half_len.to_milli() / 3
-    } else {
-        0
-    };
+    let min_offside_zone = crate::referee::RulesProfile::of(state).offside_zone_mm(&state.format);
     let opp_side = attacking_side.opponent();
     let mut opp_proj: Vec<i64> = state.players[opp_side.index()]
         .iter()
@@ -3903,6 +3900,8 @@ struct ShapeCtx {
     half_wid: i64,
     len: i64,
     is_5v5: bool,
+    /// Rule book's offside zone, mm past halfway (`RulesProfile::offside_zone_mm`).
+    offside_zone: i64,
     style: TeamStyle,
     slots: Vec<ShapeSlot>,
 }
@@ -3917,6 +3916,7 @@ impl ShapeCtx {
             half_wid: state.format.half_width().to_milli(),
             len: half_len * 2,
             is_5v5: state.format.players_per_side <= 6,
+            offside_zone: crate::referee::RulesProfile::of(state).offside_zone_mm(&state.format),
             style: team_style(state, side),
             slots: formation_shape(
                 &state.teams[side.index()].formation,
@@ -3993,8 +3993,9 @@ fn defend_block(ctx: &ShapeCtx, state: &MatchState, ref_ball: Vec2, retreat: boo
         TeamStyle::Possession => {}
     }
     let mut line = (min_line + (ball_p - pivot) * DEF_LINE_RATE_PM / 1_000).min(ball_p - gap_min);
-    // Offside-line tie: only hold a line above an attacker where offside protects it.
-    let off_zone = if ctx.is_5v5 { ctx.len / 3 } else { ctx.len / 2 };
+    // Offside-line tie: only hold a line above an attacker where offside protects it (the
+    // opponents' offside zone starts `offside_zone` past halfway, i.e. in our half under Rush).
+    let off_zone = ctx.len / 2 - ctx.offside_zone;
     let deepest_opp = state.players[ctx.side.opponent().index()]
         .iter()
         .skip(1)

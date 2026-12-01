@@ -129,7 +129,8 @@ fn second_last_proj(st: &MatchState, defending: TeamSide, sign: f64) -> Option<f
 }
 
 /// Offside position of `players[side][idx]`, mirroring the sim's `is_player_offside_at_pass`
-/// (offsides enabled, past the offside zone line: halfway in 11v11, +half_len/3 in 5v5; more than
+/// (offsides enabled, past the rule book's offside zone line, `RulesProfile::offside_zone_mm`:
+/// halfway under the Laws, +half_len/3 under Rush; more than
 /// 0.15 m ahead of the ball and more than 0.2 m ahead of the second-last opponent). The GK is never
 /// offside.
 fn offside_position(st: &MatchState, side: TeamSide, idx: usize, sign: f64) -> bool {
@@ -137,11 +138,7 @@ fn offside_position(st: &MatchState, side: TeamSide, idx: usize, sign: f64) -> b
         return false;
     }
     let recv = f(st.players[side.index()][idx].pos.x) * sign;
-    let zone = if st.format.players_per_side <= 6 {
-        f(st.format.half_length()) / 3.0
-    } else {
-        0.0
-    };
+    let zone = psfc_sim::referee::RulesProfile::of(st).offside_zone_mm(&st.format) as f64 / 1_000.0;
     if recv <= zone || recv <= f(st.ball.pos.x) * sign + 0.15 {
         return false;
     }
