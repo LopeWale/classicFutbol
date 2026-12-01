@@ -133,7 +133,9 @@ pub struct LevelProfile {
 /// the keeper's save rate to 49% in Easy-vs-Easy 5v5); Amateur's pass safety is the old Easy -2;
 /// and the knobs new this round (shot gate, patience, aim, sky, shot / pass / pace error, touch,
 /// tackle window, run frequency) were set by measurement against the report's bands and the
-/// requirement that each level beats the one below it.
+/// requirement that each level beats the one below it. The one-model retune (positioning and
+/// execution error at Amateur, Semi-Pro and Legendary, interception read and lane leash at World
+/// Class) restored that ordering once the engager cap stopped the top levels' three-man swarm.
 pub const LEVEL_PROFILES: [LevelProfile; 5] = [
     LevelProfile {
         level: CpuDifficulty::Amateur,
@@ -164,7 +166,7 @@ pub const LEVEL_PROFILES: [LevelProfile; 5] = [
         tackle_cadence: 30,
         tackle_reach_mm: 1_004,
         tackle_window_mm: 0,
-        shape_err_pm: 1_540,
+        shape_err_pm: 1_700,
         intercept_contest_ticks: 6,
         lane_block_leash_mm: 2_400,
         gk_claim_base: 8,
@@ -223,8 +225,8 @@ pub const LEVEL_PROFILES: [LevelProfile; 5] = [
         mark_pull_pm: -50,
         teammate_contain_zone_pm: 0,
         shot_sky_pm: 330,
-        shot_err_pm: 1300,
-        pass_err_pm: 1700,
+        shot_err_pm: 1400,
+        pass_err_pm: 1900,
         pass_pace_err_pm: 180,
         charge_err_units: 3,
         touch_adj_mm_s: -4000,
@@ -306,8 +308,8 @@ pub const LEVEL_PROFILES: [LevelProfile; 5] = [
         tackle_reach_mm: 1_180,
         tackle_window_mm: 580,
         shape_err_pm: 550,
-        intercept_contest_ticks: 22,
-        lane_block_leash_mm: 3_500,
+        intercept_contest_ticks: 24,
+        lane_block_leash_mm: 3_650,
         gk_claim_base: 4,
         gk_sweep_base: 7,
         gk_judgement_err_ticks: 0,
@@ -355,7 +357,7 @@ pub const LEVEL_PROFILES: [LevelProfile; 5] = [
         tackle_cadence: 7,
         tackle_reach_mm: 1_228,
         tackle_window_mm: 620,
-        shape_err_pm: 280,
+        shape_err_pm: 140,
         intercept_contest_ticks: 26,
         lane_block_leash_mm: 3_800,
         gk_claim_base: 3,
@@ -366,10 +368,10 @@ pub const LEVEL_PROFILES: [LevelProfile; 5] = [
         mark_dist_mm: 975,
         mark_pull_pm: 150,
         teammate_contain_zone_pm: 1_000,
-        shot_sky_pm: 200,
-        shot_err_pm: 580,
-        pass_err_pm: 600,
-        pass_pace_err_pm: 70,
+        shot_sky_pm: 170,
+        shot_err_pm: 480,
+        pass_err_pm: 500,
+        pass_pace_err_pm: 60,
         charge_err_units: 0,
         touch_adj_mm_s: 0,
     },
