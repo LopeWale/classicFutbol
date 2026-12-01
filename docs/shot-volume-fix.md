@@ -569,17 +569,19 @@ Seeds 1-3, before → after (only Semi-Pro and Legendary configs changed):
 | 11v11 world_class vs world_class | 17.26 → 17.26 | 0.00 / 0.00 → 0.00 / 0.00 | 0.25 → 0.25 |
 | 11v11 legendary vs legendary | 17.33 → 17.34 | 0.00 / 0.00 → 0.04 / 0.07 | 0.14 → 0.13 |
 
-### A defect found on the way (not fixed here)
+### A defect found on the way (fixed next: `docs/loose-ball-orbit.md`)
 
-5v5 Legendary v Legendary, seed 2: the ball lies loose at (-20.2, -3.3) m from about tick 16,900
-for over four minutes while the two controlled players, both elected chasers, circle it at 1.2-1.4 m
-at about 6 m/s and neither takes it. That match has 79 and 96 pass attempts per 10 minutes
+5v5 Legendary v Legendary, seed 2: the ball lies loose at (-20.2, -3.3) m from tick 16,892 to the
+final whistle (337 s of open play) while the two controlled players, both elected chasers, circle
+it at 1.2-1.4 m at about 6 m/s and neither takes it. That match has 79 and 96 pass attempts per 10 minutes
 against about 200 in the others, and it pulls 5v5 Legendary's side flips on seeds 1-3 from 37.5 to
 30.2. The same symptom (a match with a fraction of the usual passes) appears in runs of the code
 before this step: 5v5 Semi-Pro v Amateur, seed 11 (`match-analytics-shots-ladder-seeds10-12`), and
 the 5v5 auto-pilot Professional config, seed 16 (`match-analytics-shots-parity-seeds13-24`). It
 looks like a loose-ball chase or avoidance deadlock between two chasers of the top movement class,
-outside the shot code. It was not fixed in this step, because a fix there would change every match.
+outside the shot code. It was not fixed in this step, because a fix there would change every match. The cause is
+the chase steering, not avoidance: the chaser sprints at a ball inside his turning circle and
+orbits it. The arrive rule in `docs/loose-ball-orbit.md` fixes it.
 
 ### Tests
 
