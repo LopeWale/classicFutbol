@@ -538,7 +538,9 @@ form of the outlet rule had flipped, passes without a setup change. The level pr
    and Legendary's home side (6.0) falls below it. The 30 m shooting limit and the absolute through-ball lead cover more of a 63.7 m pitch. In 11v11,
    World Class and Legendary now shoot below 4 a match on some sides, and Professional above 7.
    Shot volume and accuracy should be tuned on top of this model, through `LevelProfile` decision
-   knobs (shot gate, patience), not format branches.
+   knobs (shot gate, patience), not format branches. Done in
+   [`shot-volume-fix.md`](shot-volume-fix.md): patience per chance, AI teammates challenging in
+   their own third, top-level finishing through placement and one recalibration for both formats.
 3. **Short-term stamina under the Laws.** The Laws model spends only long-term stamina and the Rush
    model only short-term stamina. FIFA has both bars in 11v11. A two-component stamina (short-term
    in every rule book, long-term only under the Laws) is the faithful next step. It would change

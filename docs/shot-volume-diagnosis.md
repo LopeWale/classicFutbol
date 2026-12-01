@@ -1,6 +1,7 @@
 # 5v5 shot volume and on-target share: diagnosis and experiments
 
-Status: diagnosis only. No gameplay change was committed. Work stopped once format-specific knobs
+Status: diagnosis only. No gameplay change was committed here; the recommendation was implemented
+on the one player model in [`shot-volume-fix.md`](shot-volume-fix.md). Work stopped once format-specific knobs
 were ruled out: a player has to behave the same way in both formats, and only the pitch, the number
 of players and the rule book may differ. Shot volume will be redone on the unified model once the
 `is_5v5` branches are gone. This file records what was measured, so that work does not have to start
