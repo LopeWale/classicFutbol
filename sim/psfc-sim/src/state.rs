@@ -1312,7 +1312,6 @@ impl MatchState {
 
     /// Earliest reachable ball-intercept tick across active outfielders (`1..len`) for `side`.
     pub fn fastest_outfield_intercept_ticks(&self, side: TeamSide) -> u32 {
-        let is_5v5 = self.format.players_per_side <= 6;
         let mut best = 120_u32;
         if self.ball.owner.is_some() {
             let pt = crate::ai::predict_ball_xy_at_ticks(self, 8);
@@ -1330,7 +1329,7 @@ impl MatchState {
         let waypoints = crate::ai::sample_ball_3d_waypoints(self);
         for p in self.players[side.index()].iter().skip(1) {
             if !p.sent_off {
-                let (_, t) = crate::ai::best_intercept_from_waypoints(p, &waypoints, is_5v5, false);
+                let (_, t) = crate::ai::best_intercept_from_waypoints(p, &waypoints, false);
                 if t < best {
                     best = t;
                 }

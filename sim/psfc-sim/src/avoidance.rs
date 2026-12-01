@@ -943,17 +943,19 @@ pub fn opponent_in_contact(frame: &Frame, id: usize) -> bool {
 // 0.7-1.0 s, made the controlled player slower than he has ever been, and left AI recovery runs
 // behind `ai::estimate_ticks_to_point`, which plans with near-instant acceleration.
 
-/// Low-speed base acceleration in mm/s^2: `14.4 + 0.095 * acc` m/s^2 (11v11; `17.8 + 0.105 * acc`
-/// in 5v5 Rush), the controlled player's long-standing response, now every body's.
+/// Low-speed base acceleration in mm/s^2: `14.4 + 0.095 * acc` m/s^2, the controlled player's
+/// long-standing response, now every body's, in every format: one footballer plays 5v5 and 11v11
+/// (EA: Rush harnesses "the same gameplay controls and football mechanics of 11v11"). The former
+/// 5v5 retune (`17.8 + 0.105 * acc`) is gone (`docs/one-player-model.md`).
 #[inline]
-pub fn loco_base_mm_s2(acceleration: u8, five_a_side: bool) -> i64 {
-    let acc = acceleration as i64;
-    if five_a_side {
-        17_800 + acc * 105
-    } else {
-        14_400 + acc * 95
-    }
+pub fn loco_base_mm_s2(acceleration: u8) -> i64 {
+    14_400 + acceleration as i64 * 95
 }
+
+/// Full-sprint top-speed bonus over the jog/run top speed (permille): `x 1.22` at full sprint
+/// throttle, the same for every body in every format (the former 5v5 value was `x 1.205`). The
+/// motion model (`sim.rs` `step_all_players`) and every AI time-to-point estimate read it.
+pub const MAX_SPRINT_BONUS_PM: i64 = 220;
 
 /// Speed below which a start from (near) rest gets the explosive factor (`x 1.25`).
 pub const LOCO_START_MM_S: i64 = 3_200;
@@ -961,8 +963,8 @@ pub const LOCO_START_MM_S: i64 = 3_200;
 /// Braking / cutting cap in mm/s^2: `base x (1.14 + 0.002 * Balance)` (1.24 x base at Balance 50,
 /// the controlled player's old cutting response; FIFA 19 test: Balance governs 180-degree stops).
 /// From 8.9 m/s to rest in about 0.33 s: FIFA 10-13 "stop on a dime".
-pub fn brake_cap_mm_s2(attrs: &PlayerAttributes, five_a_side: bool) -> i64 {
-    loco_base_mm_s2(attrs.acceleration, five_a_side) * (1_140 + 2 * attrs.balance() as i64) / 1_000
+pub fn brake_cap_mm_s2(attrs: &PlayerAttributes) -> i64 {
+    loco_base_mm_s2(attrs.acceleration) * (1_140 + 2 * attrs.balance() as i64) / 1_000
 }
 
 /// Lateral grip of the turn limit in mm/s^2: `17.6 + 0.128 * Agility` m/s^2 (26.6 m/s^2 at Agility
@@ -988,16 +990,15 @@ pub fn locomotion_step(
     old_vel: Vec2,
     desired: Vec2,
     attrs: &PlayerAttributes,
-    five_a_side: bool,
     moving: bool,
     away_from_facing: bool,
 ) -> Vec2 {
-    let base = loco_base_mm_s2(attrs.acceleration, five_a_side);
+    let base = loco_base_mm_s2(attrs.acceleration);
     let s = old_vel.len();
     let dv = desired - old_vel;
     let cutting_or_braking = s > Fp::from_milli(900) && dv.dot(old_vel) < Fp::ZERO;
     let mut rate = if cutting_or_braking {
-        brake_cap_mm_s2(attrs, five_a_side)
+        brake_cap_mm_s2(attrs)
     } else if moving && s < Fp::from_milli(LOCO_START_MM_S) {
         base * 125 / 100
     } else {
@@ -1017,9 +1018,9 @@ pub fn locomotion_step(
 /// [`locomotion_step`] plus the turn limit ([`crate::ai::limit_turn_rate`]) for a moving body that
 /// faces where it runs: the full free-movement step of every outfield body. Scenario harnesses
 /// (tests, tools) drive bodies with it.
-pub fn motion_step(old_vel: Vec2, desired: Vec2, attrs: &PlayerAttributes, five_a_side: bool) -> Vec2 {
+pub fn motion_step(old_vel: Vec2, desired: Vec2, attrs: &PlayerAttributes) -> Vec2 {
     let moving = desired.len() > Fp::from_milli(50);
-    let v = locomotion_step(old_vel, desired, attrs, five_a_side, moving, false);
+    let v = locomotion_step(old_vel, desired, attrs, moving, false);
     crate::ai::limit_turn_rate(old_vel, v, attrs)
 }
 

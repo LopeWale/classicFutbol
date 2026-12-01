@@ -83,7 +83,7 @@ fn top_speed(st: &MatchState, side: usize, idx: usize) -> f64 {
     let p = &st.players[side][idx];
     let pace = (5_450 + i64::from(p.attributes.pace) * 26) as f64 / 1000.0;
     let stam = (760 + i64::from(p.stamina_permille) * 240 / 1000) as f64 / 1000.0;
-    let mult = if st.format.players_per_side <= 6 { 1.205 } else { 1.220 };
+    let mult = (1_000 + psfc_sim::avoidance::MAX_SPRINT_BONUS_PM) as f64 / 1_000.0;
     pace * stam * mult
 }
 

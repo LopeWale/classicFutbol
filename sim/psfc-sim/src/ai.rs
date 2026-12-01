@@ -525,12 +525,16 @@ pub struct AiMoveIntent {
     pub trigger_dive: Option<DiveTrigger>,
 }
 
+/// Power-bar curve of a pass (`execute_kick`'s `pref_dist`): an empty bar aims 4.5 m, a full bar
+/// 33 m. The footballer's leg, the same in every format (the former 5v5 curve was 3.8 + 22.5 m).
+pub const PASS_POWER_BASE_MM: i64 = 4_500;
+pub const PASS_POWER_SPAN_MM: i64 = 28_500;
+
 /// Computes exact desired charge ticks (`1..=22`) matching `execute_kick`'s `pref_dist` curve
-/// so CPU passes/lobs arrive crisp at the intended teammate instead of falling short.
-pub fn desired_pass_charge_ticks(dist: Fp, is_5v5: bool, is_lob: bool) -> u8 {
-    let base_mm = if is_5v5 { 3_800 } else { 4_500 };
-    let span_mm = if is_5v5 { 22_500 } else { 28_500 };
-    let raw = (((dist.to_milli() - base_mm).max(0) * 22) / span_mm).clamp(4, 20) as u8;
+/// so CPU passes/lobs arrive crisp at the intended teammate instead of falling short. Power
+/// depends on the distance only, never on the format.
+pub fn desired_pass_charge_ticks(dist: Fp, is_lob: bool) -> u8 {
+    let raw = (((dist.to_milli() - PASS_POWER_BASE_MM).max(0) * 22) / PASS_POWER_SPAN_MM).clamp(4, 20) as u8;
     if is_lob {
         raw.clamp(9, 19)
     } else {
@@ -558,13 +562,12 @@ pub fn predict_ball_3d_at_ticks(state: &MatchState, ticks_ahead: u32) -> Vec3 {
     let mut vel = state.ball.vel;
     let mut spin_side = state.ball.spin_side;
     let mut spin_top = state.ball.spin_top;
-    let is_5v5 = state.format.players_per_side <= 6;
     let half_len = state.format.half_length();
     let half_wid = state.format.half_width();
 
     let steps = ticks_ahead.min(96);
     for _ in 0..steps {
-        step_free_ball_kinematics(&mut pos, &mut vel, &mut spin_side, &mut spin_top, is_5v5);
+        step_free_ball_kinematics(&mut pos, &mut vel, &mut spin_side, &mut spin_top);
         let clamped_xy = pos.xy().clamp_box(half_len, half_wid);
         pos.x = clamped_xy.x;
         pos.y = clamped_xy.y;
@@ -655,12 +658,12 @@ pub fn choose_safe_gk_distribution(state: &MatchState, side: TeamSide) -> (u16, 
     }
 
     if let Some((dir, dist, _)) = best_short {
-        let charge = desired_pass_charge_ticks(dist, is_5v5, false) as u16;
+        let charge = desired_pass_charge_ticks(dist, false) as u16;
         return (BTN_PASS, charge_units_to_ticks(charge.clamp(6, 18), BTN_PASS), dir);
     }
 
     if let Some((dir, dist, _)) = best_long {
-        let charge = desired_pass_charge_ticks(dist, is_5v5, true) as u16;
+        let charge = desired_pass_charge_ticks(dist, true) as u16;
         return (BTN_LOB, charge_units_to_ticks(charge.clamp(11, 19), BTN_LOB), dir);
     }
 
@@ -889,10 +892,10 @@ struct LooseRead {
 const NO_REACH_TICKS: i64 = 200;
 
 /// First waypoint tick `p` can reach with the ball no higher than `reach_z`.
-fn first_reach_ticks(p: &PlayerState, waypoints: &[Vec3; 21], is_5v5: bool, reach_z: Fp) -> i64 {
+fn first_reach_ticks(p: &PlayerState, waypoints: &[Vec3; 21], reach_z: Fp) -> i64 {
     for (i, pt3) in waypoints.iter().enumerate() {
         let t = (i as u32 + 1) * 4;
-        if pt3.z <= reach_z && estimate_ticks_to_point(p, pt3.xy(), is_5v5) <= t {
+        if pt3.z <= reach_z && estimate_ticks_to_point(p, pt3.xy()) <= t {
             return t as i64;
         }
     }
@@ -926,7 +929,7 @@ fn read_loose_ball(
         if pt3.z > reach_z {
             continue;
         }
-        let need = estimate_ticks_to_point(gk, pt, geo.is_5v5) as i64 + err;
+        let need = estimate_ticks_to_point(gk, pt) as i64 + err;
         if need <= t {
             found = Some((pt, t));
             break;
@@ -936,13 +939,13 @@ fn read_loose_ball(
     let mut opp_t = NO_REACH_TICKS;
     for op in state.players[side.opponent().index()].iter().skip(1) {
         if !op.sent_off {
-            opp_t = opp_t.min(first_reach_ticks(op, waypoints, geo.is_5v5, opp_reach_z));
+            opp_t = opp_t.min(first_reach_ticks(op, waypoints, opp_reach_z));
         }
     }
     let mut mate_t = NO_REACH_TICKS;
     for mate in state.players[side.index()].iter().skip(1) {
         if !mate.sent_off {
-            mate_t = mate_t.min(first_reach_ticks(mate, waypoints, geo.is_5v5, Fp::from_milli(2_300)));
+            mate_t = mate_t.min(first_reach_ticks(mate, waypoints, Fp::from_milli(2_300)));
         }
     }
     Some(LooseRead {
@@ -1051,7 +1054,7 @@ fn gk_shot_save(
         let mut spin_top = state.ball.spin_top;
         let mut t = 0_u32;
         while t < 60 && (pos.x - hands_x).mul(geo.into) > Fp::ZERO {
-            step_free_ball_kinematics(&mut pos, &mut vel, &mut spin_side, &mut spin_top, geo.is_5v5);
+            step_free_ball_kinematics(&mut pos, &mut vel, &mut spin_side, &mut spin_top);
             t += 1;
         }
         (t.max(1), pos)
@@ -1869,7 +1872,7 @@ fn select_goalkeeper_scenario(
 }
 
 /// Two-phase agile time-to-ball estimator (Bastiaan Konings' momentum phase -> max sprint circle).
-pub fn estimate_ticks_to_point(p: &crate::state::PlayerState, target: Vec2, is_5v5: bool) -> u32 {
+pub fn estimate_ticks_to_point(p: &crate::state::PlayerState, target: Vec2) -> u32 {
     // Phase 1: ~9 ticks (150ms) carrying current momentum vector while turning hips
     let momentum_end = p.pos + p.vel.scale(Fp::from_milli(140));
     let rem_dist = momentum_end.dist(target);
@@ -1878,7 +1881,7 @@ pub fn estimate_ticks_to_point(p: &crate::state::PlayerState, target: Vec2, is_5
     }
     let pace_mm_s = 5_450 + (p.attributes.pace as i64) * 26;
     let stam_scale = 760 + (p.stamina_permille as i64) * 240 / 1_000;
-    let sprint_mult = if is_5v5 { 1_205 } else { 1_220 };
+    let sprint_mult = 1_000 + crate::avoidance::MAX_SPRINT_BONUS_PM;
     let max_speed_mm_s = (((pace_mm_s * stam_scale) / 1_000) * sprint_mult) / 1_000;
     let eff_dist_mm = (rem_dist.to_milli() - 520).max(0);
     let sprint_ticks = ((eff_dist_mm * 60) / max_speed_mm_s.max(3_500)) as u32;
@@ -1907,7 +1910,6 @@ pub fn sample_ball_3d_waypoints(state: &MatchState) -> [Vec3; 21] {
     let mut vel = state.ball.vel;
     let mut spin_side = state.ball.spin_side;
     let mut spin_top = state.ball.spin_top;
-    let is_5v5 = state.format.players_per_side <= 6;
     let half_len = state.format.half_length();
     let half_wid = state.format.half_width();
     let mut settled = pos.z <= Fp::from_milli(10) && vel.xy().len_sq() < Fp::from_milli(25) && vel.z.abs() <= Fp::from_milli(50);
@@ -1915,7 +1917,7 @@ pub fn sample_ball_3d_waypoints(state: &MatchState) -> [Vec3; 21] {
     for slot in &mut out {
         if !settled {
             for _ in 0..4 {
-                step_free_ball_kinematics(&mut pos, &mut vel, &mut spin_side, &mut spin_top, is_5v5);
+                step_free_ball_kinematics(&mut pos, &mut vel, &mut spin_side, &mut spin_top);
                 let clamped_xy = pos.xy().clamp_box(half_len, half_wid);
                 pos.x = clamped_xy.x;
                 pos.y = clamped_xy.y;
@@ -1934,14 +1936,13 @@ pub fn sample_ball_3d_waypoints(state: &MatchState) -> [Vec3; 21] {
 pub fn best_intercept_from_waypoints(
     p: &PlayerState,
     waypoints: &[Vec3; 21],
-    is_5v5: bool,
     is_gk: bool,
 ) -> (Vec2, u32) {
     let mut fallback = (waypoints[0].xy(), 96_u32);
     for (i, pt3) in waypoints.iter().enumerate() {
         let t = (i as u32 + 1) * 4;
         let pt = pt3.xy();
-        let need = estimate_ticks_to_point(p, pt, is_5v5);
+        let need = estimate_ticks_to_point(p, pt);
         fallback = (pt, need);
         if need <= t && (is_gk || pt3.z <= Fp::from_milli(2_250)) {
             return (pt, t);
@@ -1957,14 +1958,13 @@ pub fn best_ball_intercept_for_player(
     idx: usize,
 ) -> (Vec2, u32) {
     let p = &state.players[side.index()][idx];
-    let is_5v5 = state.format.players_per_side <= 6;
     if state.ball.owner.is_some() {
         let pt = predict_ball_xy_at_ticks(state, 8);
-        let t = estimate_ticks_to_point(p, pt, is_5v5);
+        let t = estimate_ticks_to_point(p, pt);
         return (pt, t);
     }
     let waypoints = sample_ball_3d_waypoints(state);
-    best_intercept_from_waypoints(p, &waypoints, is_5v5, idx == 0)
+    best_intercept_from_waypoints(p, &waypoints, idx == 0)
 }
 
 #[inline]
@@ -3134,7 +3134,7 @@ pub fn generate_cpu_input(
                         && m_idx != 0;
 
                     let avg_ball_spd_mm_s: i64 = if will_drive { 18_400 } else { 15_400 };
-                    let mate_arrive_ticks = estimate_ticks_to_point(mate, cand_pt, is_5v5) as i32;
+                    let mate_arrive_ticks = estimate_ticks_to_point(mate, cand_pt) as i32;
                     let total_ball_ticks = ((d_cand.to_milli() * 60) / avg_ball_spd_mm_s).max(4) as i32;
                     let recv_ready_ticks = mate_arrive_ticks.max(total_ball_ticks);
 
@@ -3147,7 +3147,7 @@ pub fn generate_cpu_input(
                             continue;
                         }
                         receiver_space = receiver_space.min(opp.pos.dist(cand_pt));
-                        let opp_to_end = estimate_ticks_to_point(opp, cand_pt, is_5v5) as i32;
+                        let opp_to_end = estimate_ticks_to_point(opp, cand_pt) as i32;
                         worst_margin_ticks = worst_margin_ticks.min(opp_to_end - recv_ready_ticks);
 
                         if o_idx != 0 {
@@ -3162,7 +3162,7 @@ pub fn generate_cpu_input(
                                 let ball_t_at_proj =
                                     ((proj.to_milli() * 60) / (avg_ball_spd_mm_s + 2_400)).max(2) as i32;
                                 let opp_t_to_lane =
-                                    estimate_ticks_to_point(opp, closest_pt, is_5v5) as i32;
+                                    estimate_ticks_to_point(opp, closest_pt) as i32;
                                 worst_margin_ticks =
                                     worst_margin_ticks.min(opp_t_to_lane - ball_t_at_proj);
                             }
@@ -3342,7 +3342,7 @@ pub fn generate_cpu_input(
     // no AI cover; `update_team_plan` 4).
     let covering = opp_owns_ball && plan_presser != AI_NONE && state.teammate_contain_idx[side_idx] != Some(ctrl_idx);
     let (move_dir, mut buttons) = if engage {
-        cpu_engage_move(state, side, difficulty, me, ctrl_idx, is_5v5, own_goal_x)
+        cpu_engage_move(state, side, difficulty, me, ctrl_idx, own_goal_x)
     } else if covering {
         let ctx = ShapeCtx::new(state, side);
         let pt = cover_point(&ctx, state.ball.pos.xy(), state.players[side_idx][plan_presser as usize].pos);
@@ -3433,7 +3433,6 @@ fn cpu_engage_move(
     difficulty: CpuDifficulty,
     me: &PlayerState,
     ctrl_idx: usize,
-    is_5v5: bool,
     own_goal_x: Fp,
 ) -> (Vec2, u16) {
     let ball_xy = state.ball.pos.xy();
@@ -3444,7 +3443,7 @@ fn cpu_engage_move(
         my_intercept = if my_dist <= Fp::from_milli(1_500) && state.ball.pos.z <= Fp::from_milli(900) {
             predict_ball_xy_at_ticks(state, 3)
         } else {
-            smooth_ball_intercept(me, &sample_ball_3d_waypoints(state), is_5v5)
+            smooth_ball_intercept(me, &sample_ball_3d_waypoints(state))
         };
     }
 
@@ -4561,9 +4560,9 @@ fn update_team_plan(state: &MatchState, side: TeamSide) {
         let eval = |i: usize| -> u32 {
             let p = &players[i];
             if state.ball.owner.is_some() {
-                estimate_ticks_to_point(p, owned_pt, is_5v5)
+                estimate_ticks_to_point(p, owned_pt)
             } else {
-                best_intercept_from_waypoints(p, &waypoints, is_5v5, false).1
+                best_intercept_from_waypoints(p, &waypoints, false).1
             }
         };
         let radius = Fp::from_milli(match (is_5v5, phase == AI_PHASE_COUNTER_PRESS) {
@@ -5051,7 +5050,6 @@ fn elect_chaser(
     let players = &state.players[side.index()];
     let n = players.len();
     let tick = state.tick;
-    let is_5v5 = state.format.players_per_side <= 6;
     let ball_xy = state.ball.pos.xy();
     let prev = mem.chaser;
     let mut chosen: u8 = 0;
@@ -5069,7 +5067,7 @@ fn elect_chaser(
             mem.keeper_claim = true;
         } else if let Some(r) = receiver {
             chosen = r as u8;
-            chosen_pt = best_intercept_from_waypoints(&players[r], &waypoints, is_5v5, false).0;
+            chosen_pt = best_intercept_from_waypoints(&players[r], &waypoints, false).0;
         } else {
             let user = controlled > 0 && controlled < n && !players[controlled].sent_off;
             // Interception read (defending intelligence): on an opponent's pass in flight the level
@@ -5093,7 +5091,7 @@ fn elect_chaser(
                 if p.sent_off {
                     continue;
                 }
-                let t = best_intercept_from_waypoints(p, &waypoints, is_5v5, false).1;
+                let t = best_intercept_from_waypoints(p, &waypoints, false).1;
                 let mut c = t + role_cost.get(i).copied().unwrap_or(0);
                 if user && i == controlled {
                     c = c.saturating_sub(USER_CHASE_PREF_TICKS);
@@ -5110,7 +5108,7 @@ fn elect_chaser(
             let mut opp_best = u32::MAX / 4;
             for (oi, op) in state.players[side.opponent().index()].iter().enumerate() {
                 if !op.sent_off {
-                    opp_best = opp_best.min(best_intercept_from_waypoints(op, &waypoints, is_5v5, oi == 0).1);
+                    opp_best = opp_best.min(best_intercept_from_waypoints(op, &waypoints, oi == 0).1);
                 }
             }
             let due = mem.chaser_eval_tick == 0
@@ -5119,12 +5117,12 @@ fn elect_chaser(
             // keeps it unless an AI teammate is clearly better: his user is acting on it.
             let user_keeps = user && prev as usize == controlled && {
                 let hp = &players[controlled];
-                let (h_pt, h_t) = best_intercept_from_waypoints(hp, &waypoints, is_5v5, false);
+                let (h_pt, h_t) = best_intercept_from_waypoints(hp, &waypoints, false);
                 human_closing(hp, h_pt, ball_xy) && !clearly_better(best_ai.unwrap_or(u32::MAX / 4), h_t)
             };
             if user_keeps {
                 chosen = controlled as u8;
-                chosen_pt = smooth_ball_intercept(&players[controlled], &waypoints, is_5v5);
+                chosen_pt = smooth_ball_intercept(&players[controlled], &waypoints);
             } else if let Some((best_c, best_i)) = best {
                 chosen = match inc_cost {
                     Some(ic) if ic > CHASE_CONTEST_TICKS && ic >= opp_best + CHASE_RELEASE_TICKS => 0,
@@ -5145,7 +5143,7 @@ fn elect_chaser(
                     None => 0,
                 };
                 if chosen != 0 {
-                    chosen_pt = smooth_ball_intercept(&players[chosen as usize], &waypoints, is_5v5);
+                    chosen_pt = smooth_ball_intercept(&players[chosen as usize], &waypoints);
                 }
             }
         }
@@ -5205,13 +5203,12 @@ fn plan_is_fresh(state: &MatchState, m: &TeamAiMemory) -> bool {
 /// controlled player of either side count as the chaser without that gate, because a person
 /// decides for himself; the virtual user decides like a sensible one.
 fn user_chase_contestable(state: &MatchState, side: TeamSide, idx: usize) -> bool {
-    let is_5v5 = state.format.players_per_side <= 6;
     let waypoints = sample_ball_3d_waypoints(state);
-    let t = best_intercept_from_waypoints(&state.players[side.index()][idx], &waypoints, is_5v5, false).1;
+    let t = best_intercept_from_waypoints(&state.players[side.index()][idx], &waypoints, false).1;
     let mut opp_best = u32::MAX / 4;
     for (oi, op) in state.players[side.opponent().index()].iter().enumerate() {
         if !op.sent_off {
-            opp_best = opp_best.min(best_intercept_from_waypoints(op, &waypoints, is_5v5, oi == 0).1);
+            opp_best = opp_best.min(best_intercept_from_waypoints(op, &waypoints, oi == 0).1);
         }
     }
     let opp_pass = state.ball.pass_in_flight.as_ref().is_some_and(|pf| pf.team != side);
@@ -5295,7 +5292,6 @@ const CHASE_NEAR_EXIT_MM: i64 = 1_900;
 /// call on the same tick returns the same point.
 fn chase_intent(state: &MatchState, side: TeamSide, idx: usize) -> AiMoveIntent {
     let p = &state.players[side.index()][idx];
-    let is_5v5 = state.format.players_per_side <= 6;
     let tick = state.tick;
     let count = state.players[side.index()].len();
     let (prev_pt, prev_tick, prev_near) = {
@@ -5318,7 +5314,7 @@ fn chase_intent(state: &MatchState, side: TeamSide, idx: usize) -> AiMoveIntent 
         let raw = if near {
             predict_ball_xy_at_ticks(state, 3)
         } else {
-            smooth_ball_intercept(p, &sample_ball_3d_waypoints(state), is_5v5)
+            smooth_ball_intercept(p, &sample_ball_3d_waypoints(state))
         };
         let band = Fp::from_milli(CHASE_DEADBAND_MM)
             .min(raw.dist(p.pos).mul(Fp::from_milli(CHASE_DEADBAND_REL_MILLI)));
@@ -6984,7 +6980,7 @@ fn outfield_shape_intent(state: &MatchState, side: TeamSide, idx: usize) -> AiMo
                 } else {
                     // A counter running at us also catches players not yet 3 m goal-side.
                     (counter_on && d > exit)
-                        || (d > 1_000 && estimate_ticks_to_point(p, raw, is_5v5) > RECOVERY_TRIGGER_TICKS)
+                        || (d > 1_000 && estimate_ticks_to_point(p, raw) > RECOVERY_TRIGGER_TICKS)
                 };
             // Back-liners caught upfield are exempt from the burst cap: full-backs sprint the most in
             // defensive transitions (Bortnik et al. 2024) and a capped one leaves the line uneven.
@@ -7401,14 +7397,14 @@ fn outfield_shape_intent(state: &MatchState, side: TeamSide, idx: usize) -> AiMo
     };
     if class == 3 {
         sprint = false;
-        let sprint_mult = if is_5v5 { 1_205 } else { 1_220 };
+        let sprint_mult = 1_000 + crate::avoidance::MAX_SPRINT_BONUS_PM;
         move_vec = move_vec.clamp_len(Fp::from_milli(CRUISE_TOP_SPEED_PM * sprint_mult / 1_000));
     } else if high_band && !force_sprint && !press_sprint {
         // High-speed band: sprint gait capped at a real 7 m/s (x 0.8 after a high-intensity peak),
         // relative to the stamina-scaled sprint top speed of sim.rs step_all_players, so a tired
         // player still reaches the band where his legs allow it.
         sprint = true;
-        let sprint_mult = if is_5v5 { 1_205 } else { 1_220 };
+        let sprint_mult = 1_000 + crate::avoidance::MAX_SPRINT_BONUS_PM;
         let top_mm_s = (5_450 + (p.attributes.pace as i64) * 26) * (760 + (p.stamina_permille as i64) * 240 / 1_000) / 1_000
             * sprint_mult
             / 1_000;
@@ -7423,8 +7419,8 @@ fn outfield_shape_intent(state: &MatchState, side: TeamSide, idx: usize) -> AiMo
         && plan_idx(chaser).is_some_and(|c| {
             // Only a plausible second chaser: intercept within 40 ticks of the elected chaser.
             let wp = sample_ball_3d_waypoints(state);
-            let mine = best_intercept_from_waypoints(p, &wp, is_5v5, false).1;
-            mine <= best_intercept_from_waypoints(&state.players[side.index()][c], &wp, is_5v5, false).1 + LOOSE_STANDOFF_TICKS
+            let mine = best_intercept_from_waypoints(p, &wp, false).1;
+            mine <= best_intercept_from_waypoints(&state.players[side.index()][c], &wp, false).1 + LOOSE_STANDOFF_TICKS
         })
     {
         // Exclusivity on a loose ball (a pass or clearance in flight): a recovery runner near it
@@ -7623,12 +7619,12 @@ fn keeper_corridor_yield(gk: Vec2, claim: Vec2, target: Vec2, me: Vec2, is_5v5: 
 /// Continuous loose-ball intercept for an outfield chaser: linearly interpolates the zero crossing
 /// of `(ticks needed - ticks available)` between consecutive 4-tick waypoints, so the chase target
 /// slides along the ball path instead of snapping between waypoints (a major source of flicker).
-pub fn smooth_ball_intercept(p: &PlayerState, waypoints: &[Vec3; 21], is_5v5: bool) -> Vec2 {
+pub fn smooth_ball_intercept(p: &PlayerState, waypoints: &[Vec3; 21]) -> Vec2 {
     let mut prev: Option<(i64, Vec2)> = None;
     for (i, pt3) in waypoints.iter().enumerate() {
         let t = ((i as u32 + 1) * 4) as i64;
         let pt = pt3.xy();
-        let slack = estimate_ticks_to_point(p, pt, is_5v5) as i64 - t;
+        let slack = estimate_ticks_to_point(p, pt) as i64 - t;
         if slack <= 0 && pt3.z <= Fp::from_milli(2_250) {
             return match prev {
                 Some((ps, ppt)) if ps > 0 => {
@@ -7862,7 +7858,6 @@ pub fn realistic_velocity_step(
     old_vel: Vec2,
     desired: Vec2,
     attrs: &crate::snapshot::PlayerAttributes,
-    _is_5v5: bool,
 ) -> Vec2 {
     let acc = attrs.acceleration as i64;
     let acc_cap = 6_000 + acc * 30; // mm/s^2

@@ -115,6 +115,13 @@ pub const JUDGEMENT_NOISE_MILLI: i32 = 60;
 // Rules profile
 // =====================================================================================
 
+/// Long-term stamina floor (permille): a High-work-rate midfielder ends a 90-minute match near 450
+/// (`docs/transition-and-defending.md` section 9); nobody drops below 150.
+pub const STAMINA_FLOOR_LONG_TERM_PM: i32 = 150;
+/// Short-term stamina floor (permille): a body that only spends short-term stamina keeps at least
+/// 58 % (about -10 % top speed at the floor, the drop after a peak period, Vigh-Larsen 2025).
+pub const STAMINA_FLOOR_SHORT_TERM_PM: i32 = 580;
+
 /// Which rule book a match plays. `Auto` (the default, also for old RuleSet JSON) picks
 /// [`RulesProfile::Rush`] for 5-a-side and [`RulesProfile::Laws`] for 11-a-side.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -186,6 +193,29 @@ impl RulesProfile {
     #[inline]
     pub const fn single_period(self) -> bool {
         matches!(self, Self::Rush)
+    }
+
+    /// Long-term (match) stamina depletion. Rush has none: "Substitutions are not a part of Rush.
+    /// This means players won't have to worry about injuries or long-term stamina depletion, as
+    /// only short-term stamina will be affected during matches" (EA, FC 25 Rush Deep Dive). Under
+    /// the Laws a sprint costs long-term stamina that only rest restores (FIFA's long-term bar);
+    /// under Rush it costs short-term stamina that jogging restores. The body that spends it (top
+    /// speed `0.76 + 0.24 x stamina`) is the same in both (`docs/one-player-model.md`).
+    #[inline]
+    pub const fn long_term_stamina(self) -> bool {
+        matches!(self, Self::Laws)
+    }
+
+    /// Lowest stamina (permille) a sprint or a collision can take a body to: the long-term floor
+    /// ([`STAMINA_FLOOR_LONG_TERM_PM`]) under the Laws, the short-term floor
+    /// ([`STAMINA_FLOOR_SHORT_TERM_PM`]) where only short-term stamina is spent (Rush).
+    #[inline]
+    pub const fn stamina_floor_pm(self) -> i32 {
+        if self.long_term_stamina() {
+            STAMINA_FLOOR_LONG_TERM_PM
+        } else {
+            STAMINA_FLOOR_SHORT_TERM_PM
+        }
     }
 
     pub const fn source(self) -> &'static str {

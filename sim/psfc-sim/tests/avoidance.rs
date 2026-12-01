@@ -495,7 +495,7 @@ fn run_scenario(mut rs: Vec<Runner>, ticks: u32) -> ScenarioResult {
             if r.class == avoidance::CLASS_LOCKED {
                 assert_eq!(v, v_des, "class-0 agent must never be steered");
             }
-            new_v.push(avoidance::motion_step(r.vel, v, &a, false));
+            new_v.push(avoidance::motion_step(r.vel, v, &a));
         }
         for (i, r) in rs.iter_mut().enumerate() {
             r.vel = new_v[i];

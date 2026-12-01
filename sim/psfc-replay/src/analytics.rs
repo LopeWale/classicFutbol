@@ -157,10 +157,11 @@ fn lane_open(st: &MatchState, opp: TeamSide, from: (f64, f64), to: (f64, f64)) -
 }
 
 /// Sprint top speed (m/s) at full stamina, mirroring `step_all_players`:
-/// `(5450 + 26 * pace) mm/s * (1 + max_sprint_bonus)`, bonus 0.205 (5v5) / 0.220 (11v11).
-fn approx_top_speed(pace: u8, five_a_side: bool) -> f64 {
+/// `(5450 + 26 * pace) mm/s * (1 + max_sprint_bonus)`, the same bonus in every format
+/// (`avoidance::MAX_SPRINT_BONUS_PM`, 0.220).
+fn approx_top_speed(pace: u8) -> f64 {
     let base = (5_450.0 + 26.0 * f64::from(pace)) / 1_000.0;
-    base * if five_a_side { 1.205 } else { 1.220 }
+    base * (1_000 + psfc_sim::avoidance::MAX_SPRINT_BONUS_PM) as f64 / 1_000.0
 }
 
 /// Nearest-rank percentile (`q` in 0..=1) of an unsorted sample; 0 for an empty sample.
@@ -2224,7 +2225,7 @@ pub fn analyze_seed(cfg: &AnalyzeConfig, seed: u64) -> Result<SeedReport, String
                 let v = v2(p.vel);
                 a.cruise_n += 1;
                 if (v.0 * v.0 + v.1 * v.1).sqrt()
-                    > CRUISE_FRACTION * approx_top_speed(p.attributes.pace, five)
+                    > CRUISE_FRACTION * approx_top_speed(p.attributes.pace)
                 {
                     a.cruise_over += 1;
                 }
@@ -3576,7 +3577,7 @@ pub fn metric_definitions() -> BTreeMap<String, String> {
         ("coord.dual_chaser_ticks_per_min / dual_chaser_pct_of_loose", "Open-play ticks with ball.owner == None (includes passes and shots in flight) on which >= 2 of this side's on-pitch players (GK included) are within 8 m of the ball (xy) and closing on it at > 1.5 m/s (vel . unit(ball - pos)); per open-play minute, and as % of loose-ball ticks."),
         ("coord.max_simultaneous_chasers", "Maximum number of this side's players meeting the chaser condition on one loose-ball tick."),
         ("coord.engagers3_ticks_per_min / engagers3_pct_of_carrier_ticks", "Open-play ticks where the opponent owns the ball and >= 3 of this side's outfielders are within 2.5 m of the carrier; per open-play minute, and as % of ticks with an opposing carrier (same denominator as swarm3_pct)."),
-        ("coord.cruise_over72_pct", "Over outfielder-ticks of eligible players (not the ball carrier, more than 8 m from the ball, and not one of the side's two outfielders closest to the ball, ties by slot): % with speed > 0.72 * top speed. Top speed approximates the sim's step_all_players at full stamina with full sprint throttle and no carrier/jockey/direction penalty: (5.45 + 0.026 * pace) m/s * 1.205 (5v5) or * 1.220 (11v11); stamina, the facing-alignment scale and run boosts are ignored, so a tired player's real top speed is lower than assumed (the metric is a lower bound on violations)."),
+        ("coord.cruise_over72_pct", "Over outfielder-ticks of eligible players (not the ball carrier, more than 8 m from the ball, and not one of the side's two outfielders closest to the ball, ties by slot): % with speed > 0.72 * top speed. Top speed approximates the sim's step_all_players at full stamina with full sprint throttle and no carrier/jockey/direction penalty: (5.45 + 0.026 * pace) m/s * 1.220 (every format, avoidance::MAX_SPRINT_BONUS_PM); stamina, the facing-alignment scale and run boosts are ignored, so a tired player's real top speed is lower than assumed (the metric is a lower bound on violations)."),
         ("move.side_flips_per_player_min", "Per player, over the heading-histogram samples (speed > 1 m/s on both ticks): lateral component l_t = cross(vel_t-1, vel_t) / |vel_t-1| (m/s, sign = turning left/right of the previous heading). A side flip is a sample whose l_t and the previous tick's l_t-1 are both above 0.02 m/s in magnitude with opposite signs (avoidance oscillation). Count / player-minutes."),
         ("move.heading_change_p95_deg_per_tick_gt3mps", "95th percentile (nearest rank) of the per-tick heading change |angle(vel_t-1, vel_t)| in degrees, over player-tick pairs with speed > 3 m/s on both ticks."),
         ("shape.<phase>.length_m / width_m / stretch_m", "Round 3 team shape over on-pitch outfielders (GK excluded): length = x extent, width = y extent (same numbers as bbox_depth_m / bbox_width_m, named after the literature), stretch index = mean distance of outfielders to their centroid. Phase attacking = in possession, defending = out of possession (general.phase). Peer-reviewed 11v11 envelope: length 31-46 m, width 35-48 m, stretch 7-16 m; there is no published 5v5 envelope."),

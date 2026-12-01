@@ -2290,7 +2290,6 @@ impl MatchSimulation {
     ) {
         let s_idx = side.index();
         let opp_s_idx = side.opponent().index();
-        let is_5v5 = self.state.format.players_per_side <= 6;
         let half_len = self.state.format.half_length();
         let half_wid = self.state.format.half_width();
         let attack_sign = side.attack_sign(self.state.second_half_swapped());
@@ -2313,8 +2312,8 @@ impl MatchSimulation {
         self.state.player_stats[s_idx][taker_idx].passes_attempted += 1;
 
         let is_space_throw = (button & (BTN_THROUGH | BTN_LOB)) != 0;
-        let pref_dist = Fp::from_milli(4_500)
-            + charge_norm.mul(Fp::from_milli(if is_5v5 { 13_500 } else { 18_500 }));
+        // Throw distance per charge: the thrower's arm, the same in every format.
+        let pref_dist = Fp::from_milli(4_500) + charge_norm.mul(Fp::from_milli(18_500));
 
         let mut best_recv: Option<(usize, Vec2)> = None;
         let mut best_score = Fp::from_int(-999_999);
@@ -2591,13 +2590,9 @@ impl MatchSimulation {
 
         let raw_delta = target_pos - spot;
         let dist = raw_delta.len().max(Fp::from_milli(4_000));
-        let horiz_speed = if is_5v5 {
-            (Fp::from_milli(15_200) + charge_norm.mul(Fp::from_milli(4_600)))
-                .clamp(Fp::from_milli(15_000), Fp::from_milli(20_000))
-        } else {
-            (Fp::from_milli(17_800) + charge_norm.mul(Fp::from_milli(5_600)))
-                .clamp(Fp::from_milli(17_800), Fp::from_milli(23_600))
-        };
+        // Corner strike pace: the kicker's leg, the same in every format.
+        let horiz_speed = (Fp::from_milli(17_800) + charge_norm.mul(Fp::from_milli(5_600)))
+            .clamp(Fp::from_milli(17_800), Fp::from_milli(23_600));
         let flight_t = dist.div(horiz_speed);
         let curve_comp_x = -Fp::from_int(attack_sign as i32)
             .mul(Fp::from_milli(whip_mag / 2))
@@ -2866,7 +2861,6 @@ impl MatchSimulation {
         let own_goal_x = -into.mul(half_len);
         let goal_hw = self.state.format.goal_half_width();
         let goal_h = self.state.format.goal_height();
-        let is_5v5 = self.state.format.players_per_side <= 6;
         let in_channel = |pos: Vec3| {
             (pos.x - own_goal_x).mul(into) <= Fp::from_milli(GK_CENTRAL_CHANNEL_DEPTH_MM)
                 && pos.y.abs() <= goal_hw
@@ -2876,7 +2870,7 @@ impl MatchSimulation {
         let mut spin_side = Fp::ZERO;
         let mut spin_top = Fp::ZERO;
         for _ in 0..240 {
-            step_free_ball_kinematics(&mut pos, &mut v, &mut spin_side, &mut spin_top, is_5v5);
+            step_free_ball_kinematics(&mut pos, &mut v, &mut spin_side, &mut spin_top);
             if (pos.x - own_goal_x).mul(into) < Fp::ZERO {
                 // Over his own goal line: a goal between the posts under the bar, else a corner.
                 return !(pos.y.abs() <= goal_hw && pos.z <= goal_h);
@@ -3434,6 +3428,7 @@ impl MatchSimulation {
 
     fn step_all_players(&mut self, inputs: &[InputFrame; 2], avoid_frame: &crate::avoidance::Frame) {
         let dt = Fp::from_ratio(1, TICKS_PER_SECOND as i64);
+        let stamina_rule = RulesProfile::of(&self.state);
         let half_len = self.state.format.half_length() + Fp::from_milli(1_500);
         let half_wid = self.state.format.half_width() + Fp::from_milli(1_500);
         for side in [TeamSide::Home, TeamSide::Away] {
@@ -3519,7 +3514,6 @@ impl MatchSimulation {
                 } else {
                     None
                 };
-                let is_5v5 = self.state.format.players_per_side <= 6;
                 let cpu_mate_dist_along = |aim_v: Vec2, k_pos: Vec2| -> Fp {
                     let aim_n = aim_v.normalize_or_zero();
                     let mut best_d = Fp::from_milli(11_500);
@@ -3707,7 +3701,6 @@ impl MatchSimulation {
                                     side,
                                     open_play: is_open_play,
                                     tick: current_tick,
-                                    is_5v5,
                                     into: side_attack_sign,
                                     own_goal_x: own_goal_x_now,
                                     goal_hw: goal_hw_now,
@@ -3949,7 +3942,6 @@ impl MatchSimulation {
                                             } else {
                                                 crate::ai::desired_pass_charge_ticks(
                                                     init_cpu_pass_dist,
-                                                    is_5v5,
                                                     (single_btn & BTN_LOB) != 0,
                                                 )
                                             };
@@ -4324,11 +4316,15 @@ impl MatchSimulation {
                         }
                     }
 
-                    // EA FC 25 *5v5 Rush* Short-Term Stamina Only:
-                    // No long-term stamina depletion in 5v5 (`min 580`), rapid recovery when jogging/walking!
+                    // Stamina: one body, the rule book decides which stamina a sprint spends
+                    // (`RulesProfile::long_term_stamina`). Rush: short-term stamina only ("only
+                    // short-term stamina will be affected during matches", EA FC 25 Rush Deep
+                    // Dive): floor 580, rapid recovery when jogging or walking. Laws: FIFA's
+                    // long-term stamina, recovered only at rest.
                     let moving = move_dir.len() > Fp::from_milli(120);
-                    let min_stamina = if is_5v5 { 580 } else { 150 };
-                    if eff_sprint_throttle > 200 && moving && is_5v5 {
+                    let min_stamina = stamina_rule.stamina_floor_pm();
+                    let long_term_stamina = stamina_rule.long_term_stamina();
+                    if eff_sprint_throttle > 200 && moving && !long_term_stamina {
                         let base_drain = (125_u32.saturating_sub(p.attributes.stamina as u32)).max(25);
                         let drain_mod = ((base_drain as i64 * eff_sprint_throttle) / 1_000 * press_drain_pm / 1_000)
                             .max(8) as u32;
@@ -4336,17 +4332,17 @@ impl MatchSimulation {
                             p.stamina_permille = (p.stamina_permille - 1).max(min_stamina);
                         }
                     } else if eff_sprint_throttle > 200 && moving {
-                        // 11v11 long-term stamina (round 4, area T fix). The 5v5 rate above (one
-                        // permille per ~10 sprint ticks) has 5v5's fast jog recovery to balance it;
-                        // 11v11 recovers only when standing, so the same rate emptied outfielders to
-                        // the 150 floor within ten minutes. The 11v11 rate is that rate x
+                        // Long-term stamina (round 4, area T fix). The short-term rate above (one
+                        // permille per ~10 sprint ticks) has the fast jog recovery to balance it;
+                        // long-term stamina recovers only when standing, so the same rate emptied
+                        // outfielders to the 150 floor within ten minutes. The long-term rate is that rate x
                         // STAM11_RATE_PM / 1000, scaled by the stamina left above the 150 floor, so it
                         // decays like FIFA's long-term stamina: outfielders end a 10-minute match near
                         // 890 permille and a High-work-rate midfielder a 90-minute one near 450
                         // (measured; docs/transition-and-defending.md section 9). Rate resolution:
                         // one permille per 42 000 / drain_mod ticks.
                         const STAM11_RATE_PM: i64 = 66;
-                        const STAM11_FLOOR: i64 = 150;
+                        const STAM11_FLOOR: i64 = crate::referee::STAMINA_FLOOR_LONG_TERM_PM as i64;
                         let base_drain = (125_u32.saturating_sub(p.attributes.stamina as u32)).max(25) as i64;
                         let left_pm = ((p.stamina_permille as i64 - STAM11_FLOOR) * 1_000 / (1_000 - STAM11_FLOOR)).max(0);
                         let drain_mod = (base_drain * eff_sprint_throttle / 1_000 * press_drain_pm / 1_000 * 100
@@ -4358,7 +4354,7 @@ impl MatchSimulation {
                         if (current_tick.wrapping_mul(drain_mod)) % 42_000 < drain_mod {
                             p.stamina_permille = (p.stamina_permille - 1).max(min_stamina);
                         }
-                    } else if is_5v5 {
+                    } else if !long_term_stamina {
                         if current_tick.is_multiple_of(6) {
                             p.stamina_permille = (p.stamina_permille + 2).min(1_000);
                         }
@@ -4384,7 +4380,7 @@ impl MatchSimulation {
                     let pace_mm_s = 5_450 + (p.attributes.pace as i64) * 26;
                     let stamina_scale = Fp::from_milli(760 + (p.stamina_permille as i64) * 240 / 1_000);
                     let mut top_speed = Fp::from_milli(pace_mm_s).mul(stamina_scale);
-                    let max_sprint_bonus = if is_5v5 { 205_i64 } else { 220_i64 };
+                    let max_sprint_bonus = crate::avoidance::MAX_SPRINT_BONUS_PM;
                     if jockey && !has_ball {
                         // FIFA 23 *ML-Jockey* + FC 27 Boosted Manual Jockey: speed scales with `Defensive Awareness` (`tackling + positioning`)!
                         let def_aware_base =
@@ -4573,12 +4569,11 @@ impl MatchSimulation {
                             vel_before,
                             desired_vel,
                             &p.attributes,
-                            is_5v5,
                             moving,
                             away_from_facing,
                         )
                     } else {
-                        let base_accel = crate::avoidance::loco_base_mm_s2(p.attributes.acceleration, is_5v5);
+                        let base_accel = crate::avoidance::loco_base_mm_s2(p.attributes.acceleration);
                         let dv = desired_vel - p.vel;
                         let cutting_or_braking = p.vel.len() > Fp::from_milli(900) && dv.dot(p.vel) < Fp::ZERO;
                         let mut accel_rate_mm_s2 = if cutting_or_braking {
@@ -4705,8 +4700,8 @@ impl MatchSimulation {
                         _ => p.facing_bam,
                     };
                     let spd_mm = p.vel.len().to_milli().clamp(0, 8_500);
-                    let pivot_bam: i64 = if is_5v5 { 5_400 } else { 3_900 };
-                    let sprint_min_bam: i64 = if is_5v5 { 2_850 } else { 2_100 };
+                    let pivot_bam: i64 = SCRIPTED_TURN_PIVOT_BAM;
+                    let sprint_min_bam: i64 = SCRIPTED_TURN_SPRINT_BAM;
                     let dyn_turn = (pivot_bam - (spd_mm * (pivot_bam - sprint_min_bam)) / 8_500)
                         .clamp(sprint_min_bam, pivot_bam) as u16;
                     p.facing_bam = if free_move {
@@ -4831,7 +4826,7 @@ impl MatchSimulation {
         self.state.ball.gk_hold_ticks = 0;
         self.state.ball.dribble_touch_cd = 0;
         self.state.ball.possession_grace_ticks = 0;
-        self.state.ball.kicker_lockout = Some((side, kicker_idx, if is_5v5 { 24 } else { 20 }));
+        self.state.ball.kicker_lockout = Some((side, kicker_idx, KICKER_LOCKOUT_TICKS));
         self.state.ball.shot_launched_tick = 0;
         self.state.ball.pending_shot_on_target = None;
         self.state.restart_touch_state = None;
@@ -4839,7 +4834,7 @@ impl MatchSimulation {
         self.set_last_touch(side, kicker_idx);
         self.snapshot_offside_mask(side, kicker_idx);
         self.state.players[s_idx][kicker_idx].action = PlayerActionState::Cooldown {
-            ticks_left: if is_5v5 { 7 } else { 10 },
+            ticks_left: KICK_COOLDOWN_TICKS,
         };
         self.state.players[s_idx][kicker_idx].recent_kick_ticks = 12;
         self.state.players[s_idx][kicker_idx].recent_kick_kind = if (button & BTN_SHOOT) != 0 {
@@ -5089,7 +5084,7 @@ impl MatchSimulation {
                         raw_fin_vz
                     }
                 };
-                let curl_mag = (if is_5v5 { 5_400 } else { 4_950 }) * attack_sign;
+                let curl_mag = FINESSE_CURL_MM_S2 * attack_sign;
                 let curl = if target_y >= Fp::ZERO {
                     Fp::from_milli(-curl_mag)
                 } else {
@@ -5261,11 +5256,10 @@ impl MatchSimulation {
             && aim_norm.y.mul(if kicker_pos.y >= Fp::ZERO { Fp::ONE } else { Fp::NEG_ONE })
                 < Fp::from_milli(250);
 
-        let pref_dist = if is_5v5 {
-            Fp::from_milli(3_800) + charge_norm.mul(Fp::from_milli(22_500))
-        } else {
-            Fp::from_milli(4_500) + charge_norm.mul(Fp::from_milli(28_500))
-        };
+        // Power bar -> intended distance: the footballer's leg, the same in every format
+        // (`ai::desired_pass_charge_ticks` inverts it).
+        let pref_dist = Fp::from_milli(crate::ai::PASS_POWER_BASE_MM)
+            + charge_norm.mul(Fp::from_milli(crate::ai::PASS_POWER_SPAN_MM));
 
         let min_cone_align = match assist_level {
             AssistLevel::Manual => Fp::from_int(2),
@@ -5539,7 +5533,7 @@ impl MatchSimulation {
                     .clamp(Fp::from_milli(780), Fp::from_milli(1_680))
             };
             let (spd, lift) =
-                solve_ballistic_lob_launch(solver_dist, launch_z, target_z, flight_t, spin_top, is_5v5);
+                solve_ballistic_lob_launch(solver_dist, launch_z, target_z, flight_t, spin_top);
             let whip_mag = if is_driven { 5_100 } else { 3_800 };
             pass_spin_side = if kicker_pos.y >= Fp::ZERO {
                 Fp::from_milli(-whip_mag * attack_sign)
@@ -5566,7 +5560,6 @@ impl MatchSimulation {
                 Fp::from_milli(280),
                 flight_t,
                 check_backspin,
-                is_5v5,
             );
             (
                 spd.clamp(Fp::from_milli(7_800), Fp::from_milli(22_000)),
@@ -5576,12 +5569,12 @@ impl MatchSimulation {
         } else if is_through {
             let blocker_zip = if bypassing_blocker { Fp::from_milli(2_200) } else { Fp::ZERO };
             let target_arr = Fp::from_milli(4_200) + charge_norm.mul(Fp::from_milli(3_800));
-            let spd = (solve_ground_pass_speed(solver_dist, target_arr, is_5v5) + blocker_zip)
+            let spd = (solve_ground_pass_speed(solver_dist, target_arr) + blocker_zip)
                 .clamp(Fp::from_milli(8_600), Fp::from_milli(22_800));
             (spd, Fp::ZERO, Fp::from_milli(-1_150))
         } else if is_driven {
             let target_arr = Fp::from_milli(15_200) + charge_norm.mul(Fp::from_milli(4_400));
-            let spd = solve_ground_pass_speed(solver_dist, target_arr, is_5v5)
+            let spd = solve_ground_pass_speed(solver_dist, target_arr)
                 .clamp(Fp::from_milli(18_200), Fp::from_milli(24_800));
             (spd, Fp::ZERO, Fp::from_milli(350))
         } else {
@@ -5597,7 +5590,7 @@ impl MatchSimulation {
             } else {
                 (charged_arr, Fp::from_milli(8_200))
             };
-            let spd = (solve_ground_pass_speed(solver_dist, target_arr, is_5v5) + blocker_zip)
+            let spd = (solve_ground_pass_speed(solver_dist, target_arr) + blocker_zip)
                 .clamp(min_spd, Fp::from_milli(22_800));
             let skim_vz = if solver_dist > Fp::from_milli(12_000) && charge_norm > Fp::from_milli(620) {
                 Fp::from_milli(220)
@@ -7143,13 +7136,11 @@ impl MatchSimulation {
         };
 
         // Case B: Free 3D flight / bounce / roll (shared deterministically with `ai::predict_ball_3d_at_ticks`!)
-        let is_5v5 = self.state.format.players_per_side <= 6;
         step_free_ball_kinematics(
             &mut self.state.ball.pos,
             &mut self.state.ball.vel,
             &mut self.state.ball.spin_side,
             &mut self.state.ball.spin_top,
-            is_5v5,
         );
 
         // Swept goalpost & crossbar collisions
@@ -8468,7 +8459,7 @@ impl MatchSimulation {
                 let n_ab = if dist > Fp::from_milli(10) { delta.normalize_or_zero() } else { Vec2::new(Fp::ONE, Fp::ZERO) };
                 let closing = -(bodies[b].vel - bodies[a].vel).dot(n_ab);
                 if closing > Fp::from_milli(4_800) {
-                    let min_stam = if self.state.format.players_per_side <= 6 { 580 } else { 150 };
+                    let min_stam = RulesProfile::of(&self.state).stamina_floor_pm();
                     for (s, i) in [(sa, ia), (sb, ib)] {
                         let p = &mut self.state.players[s][i];
                         p.stamina_permille = (p.stamina_permille - 2).max(min_stam);
@@ -9117,6 +9108,27 @@ impl MatchSimulation {
     }
 }
 
+/// Turf rolling resistance of the free ball (Coulomb term, mm/s^2). One ball, one pitch surface:
+/// the same in every format (EA: Rush harnesses "the same gameplay controls and football mechanics
+/// of 11v11"). The former 5v5 value (1.75 m/s^2) was a per-format retune; the 11v11 value is the
+/// FIFA-calibrated one (`docs/one-player-model.md`).
+pub const BALL_ROLL_DECEL_MM_S2: i64 = 1_880;
+/// Base vertical restitution of a bounce on turf (permille), before the topspin modifier. Same in
+/// every format (was 610 in 5v5, 585 in 11v11).
+pub const BALL_TURF_RESTITUTION_PM: i64 = 585;
+
+/// Ticks after a kick during which the kicker cannot touch the ball again (same body, every format;
+/// was 24 in 5v5, 20 in 11v11).
+pub const KICKER_LOCKOUT_TICKS: u8 = 20;
+/// Recovery cooldown of the kicker after a kick, in ticks (was 7 in 5v5, 10 in 11v11).
+pub const KICK_COOLDOWN_TICKS: u8 = 10;
+/// Side-spin of a finesse finish (mm/s^2 of curl; was 5.4 in 5v5, 4.95 in 11v11).
+pub const FINESSE_CURL_MM_S2: i64 = 4_950;
+/// Facing turn of a scripted (non-free-movement) body per tick, from standing (pivot) down to a
+/// full sprint, in BAM (was 5400 / 2850 in 5v5, 3900 / 2100 in 11v11).
+pub const SCRIPTED_TURN_PIVOT_BAM: i64 = 3_900;
+pub const SCRIPTED_TURN_SPRINT_BAM: i64 = 2_100;
+
 /// Shared 60 Hz free-ball 3D kinematics stepper (quadratic air drag, speed-proportional horizontal &
 /// vertical Magnus forces, single-decay turf rolling resistance, and rigid-body oblique spin bounce),
 /// guaranteeing 100% trajectory parity between `MatchSimulation::step_ball` and `ai::predict_ball_3d_at_ticks`.
@@ -9125,7 +9137,6 @@ pub(crate) fn step_free_ball_kinematics(
     vel: &mut Vec3,
     spin_side: &mut Fp,
     spin_top: &mut Fp,
-    is_5v5: bool,
 ) {
     let dt = Fp::from_ratio(1, TICKS_PER_SECOND as i64);
     let speed_xy = vel.xy().len();
@@ -9165,7 +9176,7 @@ pub(crate) fn step_free_ball_kinematics(
         }
         vel.z -= Fp::from_milli(9_810).mul(dt);
     } else {
-        let decel = Fp::from_milli(if is_5v5 { 1_750 } else { 1_880 }).mul(dt);
+        let decel = Fp::from_milli(BALL_ROLL_DECEL_MM_S2).mul(dt);
         let v_xy = vel.xy();
         let len = v_xy.len();
         if len <= decel {
@@ -9191,11 +9202,7 @@ pub(crate) fn step_free_ball_kinematics(
     if pos.z < Fp::ZERO {
         pos.z = Fp::ZERO;
         if vel.z < Fp::from_milli(-720) {
-            let base_rest = if is_5v5 {
-                Fp::from_milli(610)
-            } else {
-                Fp::from_milli(585)
-            };
+            let base_rest = Fp::from_milli(BALL_TURF_RESTITUTION_PM);
             let spin_clamped = (*spin_top).clamp(Fp::from_milli(-2_600), Fp::from_milli(2_800));
             let rest_mod = Fp::ONE - spin_clamped.mul(Fp::from_milli(42));
             let restitution = base_rest.mul(rest_mod).clamp(Fp::from_milli(480), Fp::from_milli(690));
@@ -9323,9 +9330,9 @@ const fn is_pace_control_pressed(inp: InputFrame, dual_map: bool) -> bool {
 /// the forward step is `v' = (v - c*dt) * 0.997` (Coulomb turf resistance `c = 1.75 / 1.88 m/s^2`
 /// plus viscous grass damping `~0.18 s^-1`), then `x += v' * dt`. The inverse is exact for the
 /// discrete stepper (no `ln`/`sqrt` approximation), fully fixed-point and bounded to 10 s of roll.
-fn solve_ground_pass_speed(dist: Fp, target_arrival_spd: Fp, is_5v5: bool) -> Fp {
+fn solve_ground_pass_speed(dist: Fp, target_arrival_spd: Fp) -> Fp {
     let dt = Fp::from_ratio(1, TICKS_PER_SECOND as i64);
-    let decel = Fp::from_milli(if is_5v5 { 1_750 } else { 1_880 }).mul(dt);
+    let decel = Fp::from_milli(BALL_ROLL_DECEL_MM_S2).mul(dt);
     let keep = Fp::from_milli(997);
     let dist = dist.max(Fp::ZERO);
     let mut v = target_arrival_spd.max(decel + Fp::from_milli(1));
@@ -9359,7 +9366,6 @@ fn solve_ballistic_lob_launch(
     target_z: Fp,
     flight_t: Fp,
     spin_top: Fp,
-    is_5v5: bool,
 ) -> (Fp, Fp) {
     let t = flight_t.max(Fp::from_milli(350));
     // Initial guess: first-order analytic inversion of drag + effective gravity incl. vertical Magnus.
@@ -9378,7 +9384,7 @@ fn solve_ballistic_lob_launch(
         let mut spin_side = Fp::ZERO;
         let mut spin_t = spin_top;
         for _ in 0..n_ticks {
-            step_free_ball_kinematics(&mut pos, &mut vel, &mut spin_side, &mut spin_t, is_5v5);
+            step_free_ball_kinematics(&mut pos, &mut vel, &mut spin_side, &mut spin_t);
         }
         if pos.x > Fp::from_milli(500) {
             v_xy = v_xy
@@ -9653,7 +9659,6 @@ struct GkBranchCtx {
     side: TeamSide,
     open_play: bool,
     tick: u32,
-    is_5v5: bool,
     /// `+1` / `-1`: direction from the keeper's own goal into the pitch along `x`.
     into: i64,
     own_goal_x: Fp,
@@ -9686,7 +9691,7 @@ fn gk_redive_arrival(p: &PlayerState, ball: &BallState, ctx: &GkBranchCtx) -> Op
     let mut spin_top = ball.spin_top;
     let mut t = 0_u32;
     while t < 60 && (pos.x - hands_x).mul(into) > Fp::ZERO {
-        step_free_ball_kinematics(&mut pos, &mut vel, &mut spin_side, &mut spin_top, ctx.is_5v5);
+        step_free_ball_kinematics(&mut pos, &mut vel, &mut spin_side, &mut spin_top);
         t += 1;
     }
     if t >= 60 || pos.y.abs() > ctx.goal_hw + Fp::from_milli(500) {
@@ -9785,7 +9790,7 @@ fn gk_live_ball_branch(p: &mut PlayerState, ball: &mut BallState, ctx: &GkBranch
         let mut spin_side = ball.spin_side;
         let mut spin_top = ball.spin_top;
         for _ in 0..n {
-            step_free_ball_kinematics(&mut pos, &mut vel, &mut spin_side, &mut spin_top, ctx.is_5v5);
+            step_free_ball_kinematics(&mut pos, &mut vel, &mut spin_side, &mut spin_top);
         }
         if p.pos.dist(pos.xy()).to_milli() <= reach && pos.z <= Fp::from_milli(GATHER_MAX_Z_MM) {
             if let PlayerActionState::Diving { dir, kind, .. } = p.action {
@@ -12490,7 +12495,7 @@ mod tests {
             "Two-Button preset south press (BTN_SWITCH | BTN_CONTAIN | BTN_PASS) must switch to nearest defender"
         );
         assert!(
-            two_sim.state().players[0][3].vel.x > Fp::from_milli(500),
+            two_sim.state().players[0][3].vel.x > Fp::from_milli(400), // one tick from rest at the one-body acceleration (14.4 + 0.095 x acc m/s^2, x 1.25 explosive start; the former 5v5 retune gave 0.52 m/s)
             "Two-Button preset south press must also engage Contain closing movement on the newly switched defender"
         );
 
@@ -12642,7 +12647,7 @@ mod tests {
             ]);
         }
         assert!(
-            sim.state().players[0][1].vel.x > Fp::from_milli(2_500),
+            sim.state().players[0][1].vel.x > Fp::from_milli(2_000), // five ticks from rest at the one-body acceleration (the former 5v5 retune reached 2.6 m/s)
             "receiver buffering teammate pass with BTN_PASS|BTN_CONTAIN must run forward +X, NOT be pulled back by defensive contain (vel={:?})",
             sim.state().players[0][1].vel
         );
@@ -13682,13 +13687,12 @@ mod tests {
 
     /// Flies the current ball with the shared stepper until it crosses `x_line`; returns `(y, z)` there.
     fn fly_ball_to_x(s: &MatchSimulation, x_line: Fp) -> (Fp, Fp) {
-        let is_5v5 = s.state.format.players_per_side <= 6;
         let mut pos = s.state.ball.pos;
         let mut vel = s.state.ball.vel;
         let mut ss = s.state.ball.spin_side;
         let mut st = s.state.ball.spin_top;
         for _ in 0..240 {
-            step_free_ball_kinematics(&mut pos, &mut vel, &mut ss, &mut st, is_5v5);
+            step_free_ball_kinematics(&mut pos, &mut vel, &mut ss, &mut st);
             if pos.x >= x_line {
                 break;
             }
@@ -13927,22 +13931,20 @@ mod tests {
     #[test]
     fn kick_solvers_match_the_ball_stepper() {
         // Ground pass: launch speed arrives at the requested speed after exactly `d` metres.
-        for is_5v5 in [true, false] {
-            for d_mm in [3_000_i64, 8_000, 15_000, 25_000, 35_000] {
-                for va_mm in [5_200_i64, 10_000, 15_200] {
-                    let v0 = solve_ground_pass_speed(Fp::from_milli(d_mm), Fp::from_milli(va_mm), is_5v5);
-                    let mut pos = Vec3::ZERO;
-                    let mut vel = Vec3::new(v0, Fp::ZERO, Fp::ZERO);
-                    let (mut ss, mut st) = (Fp::ZERO, Fp::ZERO);
-                    while pos.x < Fp::from_milli(d_mm) && vel.x > Fp::ZERO {
-                        step_free_ball_kinematics(&mut pos, &mut vel, &mut ss, &mut st, is_5v5);
-                    }
-                    assert!(
-                        (vel.x - Fp::from_milli(va_mm)).abs() < Fp::from_milli(120),
-                        "ground pass d={d_mm} va={va_mm}: arrived at {:?}",
-                        vel.x
-                    );
+        for d_mm in [3_000_i64, 8_000, 15_000, 25_000, 35_000] {
+            for va_mm in [5_200_i64, 10_000, 15_200] {
+                let v0 = solve_ground_pass_speed(Fp::from_milli(d_mm), Fp::from_milli(va_mm));
+                let mut pos = Vec3::ZERO;
+                let mut vel = Vec3::new(v0, Fp::ZERO, Fp::ZERO);
+                let (mut ss, mut st) = (Fp::ZERO, Fp::ZERO);
+                while pos.x < Fp::from_milli(d_mm) && vel.x > Fp::ZERO {
+                    step_free_ball_kinematics(&mut pos, &mut vel, &mut ss, &mut st);
                 }
+                assert!(
+                    (vel.x - Fp::from_milli(va_mm)).abs() < Fp::from_milli(120),
+                    "ground pass d={d_mm} va={va_mm}: arrived at {:?}",
+                    vel.x
+                );
             }
         }
         // Lob / cross: downrange distance and height after the requested flight time.
@@ -13953,13 +13955,12 @@ mod tests {
                 Fp::from_milli(280),
                 Fp::from_milli(t_ms),
                 Fp::from_milli(spin),
-                false,
             );
             let mut pos = Vec3::ZERO;
             let mut vel = Vec3::new(vxy, Fp::ZERO, vz);
             let (mut ss, mut st) = (Fp::ZERO, Fp::from_milli(spin));
             for _ in 0..((t_ms * 60 + 500) / 1_000) {
-                step_free_ball_kinematics(&mut pos, &mut vel, &mut ss, &mut st, false);
+                step_free_ball_kinematics(&mut pos, &mut vel, &mut ss, &mut st);
             }
             assert!(
                 (pos.x - Fp::from_milli(d_mm)).abs() < Fp::from_milli(400)
