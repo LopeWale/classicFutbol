@@ -75,9 +75,9 @@ chances (FIFA's Long Shot Taker trait).
 | `driven_and_skills` | false | false | false | true | true |
 | `finesse_shot` | false | true | true | true | true |
 | `chip_shot` | false | false | false | true | true |
-| `shot_min_quality_pm` | 60 | 75 | 90 | 90 | 100 |
+| `shot_min_quality_pm` | 60 | 75 | 90 | 90 | 90 |
 | `shot_take_at_gate_pm` | 250 | 200 | 200 | 200 | 200 |
-| `shot_sure_quality_pm` | 300 | 300 | 320 | 280 | 280 |
+| `shot_sure_quality_pm` | 300 | 300 | 200 | 190 | 180 |
 | `shot_reads_alternatives` | false | true | true | true | true |
 | `shot_reads_blockers` | false | true | true | true | true |
 | `shot_aim_pm` | 680 | 720 | 800 | 870 | 900 |
@@ -102,7 +102,7 @@ chances (FIFA's Long Shot Taker trait).
 | `mark_pull_pm` | -150 | -50 | 0 | 100 | 150 |
 | `teammate_contain_zone_pm` (of the half-length, any pitch) | 0 | 0 | 0 | 667 | 1000 |
 | `shot_sky_pm` | 360 | 330 | 300 | 260 | 250 |
-| `shot_err_pm` | 1600 | 1450 | 1000 | 800 | 600 |
+| `shot_err_pm` | 1600 | 1450 | 1000 | 800 | 400 |
 | `pass_err_pm` | 2500 | 2200 | 1000 | 750 | 500 |
 | `pass_pace_err_pm` | 250 | 210 | 120 | 90 | 60 |
 | `charge_err_units` | 4 | 3 | 2 | 1 | 0 |
@@ -138,6 +138,15 @@ with the same take rate and a 2-tick decision interval it had been re-taking mar
 2.5 times as often as World Class. Semi-Pro's pass error went to 2200 (was 1900), its pace error
 to 210 (was 180) and its first touch to -5500 mm/s (was -4000), toward Amateur: FIFA 12 players
 call Semi-Pro to Professional "the biggest jump". Professional and World Class are unchanged.
+
+Passing and shooting fix (`docs/passing-and-shooting.md`). The good chance, always taken, is an
+open chance from about 12-13 m: 200 / 190 / 180 from Professional to Legendary (was 320 / 280 /
+280, a near-certain chance inside about 8.5 m, so the top levels carried the ball on until they
+lost it). Legendary's gate is World Class's 90 again (was 100, from the ladder fix) and its shot
+error 400 (was 600): once both levels received passes cleanly, finishing was what put Legendary
+ahead of World Class. A pressed carrier with no pass shoots instead of dribbling into the tackle, a
+level that reads blockers still shoots a good chance through traffic, and a shooter tries a long
+shot from 16-22 m with a chance set by his Shooting.
 
 What the knobs do:
 
@@ -339,8 +348,9 @@ sim now does this:
    body shape and a full sprint.
 2. The level's gate `shot_min_quality_pm` rises with level: Amateur shoots from anywhere, Professional
    and above only at a real chance. Never beyond 30 m, in every format.
-3. Patience: at the gate a chance is taken with the level's `shot_take_at_gate_pm`, rising to
-   certain at `shot_sure_quality_pm`. A declined chance is recycled by the safest square or backward
+3. Patience: between the gate and a good chance (`shot_sure_quality_pm`, always taken) a chance is
+   taken with the level's `shot_take_at_gate_pm` (flat since the passing and shooting fix; it rose
+   linearly before). A declined chance is recycled by the safest square or backward
    pass, never dribbled closer (FIFA's high-level CPU "spam of passes"). Measured: patience without
    the backward recycle did not cut the shot count at all; the CPU just shot later and closer.
    Since the shot-volume fix the decision holds for the chance (FIFA's Chance Creation: Shooting

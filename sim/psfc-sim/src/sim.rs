@@ -3947,7 +3947,7 @@ impl MatchSimulation {
                                                 ) - p.pos.x)
                                                     .abs()
                                                     .to_milli();
-                                                if (single_btn & BTN_LOB) != 0 {
+                                                let by_dist = if (single_btn & BTN_LOB) != 0 {
                                                     10
                                                 } else if init_finesse {
                                                     11
@@ -3957,6 +3957,20 @@ impl MatchSimulation {
                                                     11
                                                 } else {
                                                     14
+                                                };
+                                                // With an opponent on him the shot is struck quickly,
+                                                // a shorter wind-up for less power, as players do;
+                                                // a full 11-unit wind-up (0.45 s) under pressure was
+                                                // tackled before the ball left his foot
+                                                // (`docs/passing-and-shooting.md`).
+                                                let pressed = crate::avoidance::nearest_opponent_dist(
+                                                    avoid_frame,
+                                                    avoid_frame.id(s_idx, idx),
+                                                ) < Fp::from_milli(PRESSED_SHOT_RELEASE_MM);
+                                                if pressed {
+                                                    by_dist.min(PRESSED_SHOT_CHARGE_UNITS)
+                                                } else {
+                                                    by_dist
                                                 }
                                             } else {
                                                 crate::ai::desired_pass_charge_ticks(
@@ -9138,6 +9152,11 @@ pub const BALL_ROLL_DECEL_MM_S2: i64 = 1_880;
 /// Base vertical restitution of a bounce on turf (permille), before the topspin modifier. Same in
 /// every format (was 610 in 5v5, 585 in 11v11).
 pub const BALL_TURF_RESTITUTION_PM: i64 = 585;
+
+/// A CPU or auto-pilot shot with an opponent within this distance is struck with at most
+/// `PRESSED_SHOT_CHARGE_UNITS` of charge (a quick release).
+const PRESSED_SHOT_RELEASE_MM: i64 = 2_500;
+const PRESSED_SHOT_CHARGE_UNITS: u8 = 4;
 
 /// Corner taker's default aim: this deep in the penalty area on the reference 16.5 m area
 /// (`MatchFormat::box_deep`).
