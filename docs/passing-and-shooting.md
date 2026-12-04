@@ -327,38 +327,58 @@ The CPU aims its through balls 5-8 m ahead of the runner, at points a defender r
 the runner comes back for the ball. A runner who keeps running on, as in FIFA, loses the ball. The
 fix belongs in the through-ball target choice, not in the receive rule.
 
-PASS_RESULTS
+**Before and after.** CPU v CPU, both sides at the same level, seeds 1-6, 6-minute matches
+(`psfc-replay/examples/passdiag.rs`; "main" is the branch point, "new" this change). Receiver
+columns are for completed passes, measured the tick before the touch. "Moving with the ball" and
+"moving back at the ball" are the taker's velocity along the ball's direction of travel.
+
+| format | level | build | passes/match | completed | intercepted | bounced off receiver | kept 2 s | receiver speed at touch (median) | ball-receiver closing speed (median) | receiver moving with the ball >2 m/s | receiver moving back at the ball >4 m/s | ran back >3 m |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 5v5 | amateur | main | 156 | 76% | 11% | 11.8% | 60% | 4.2 | 9.6 | 24% | 28% | 15% |
+| 5v5 | amateur | new | 169 | 88% | 11% | 0.1% | 70% | 1.5 | 10.1 | 2% | 28% | 27% |
+| 5v5 | professional | main | 166 | 84% | 15% | 0.4% | 59% | 4.8 | 10.8 | 22% | 37% | 20% |
+| 5v5 | professional | new | 185 | 86% | 13% | 0.3% | 61% | 3.0 | 10.4 | 4% | 31% | 18% |
+| 5v5 | world_class | main | 189 | 84% | 14% | 0.6% | 58% | 4.8 | 10.7 | 23% | 33% | 14% |
+| 5v5 | world_class | new | 192 | 86% | 13% | 0.1% | 58% | 2.4 | 10.1 | 4% | 30% | 16% |
+| 5v5 | legendary | main | 191 | 85% | 13% | 0.7% | 56% | 4.8 | 10.7 | 24% | 34% | 14% |
+| 5v5 | legendary | new | 194 | 87% | 12% | 0.1% | 60% | 1.9 | 9.8 | 5% | 27% | 14% |
+| 11v11 | amateur | main | 149 | 76% | 14% | 9.3% | 63% | 4.3 | 9.0 | 29% | 24% | 12% |
+| 11v11 | amateur | new | 152 | 84% | 15% | 0.2% | 68% | 1.4 | 10.3 | 3% | 25% | 24% |
+| 11v11 | professional | main | 162 | 85% | 14% | 0.2% | 66% | 4.7 | 9.4 | 29% | 31% | 16% |
+| 11v11 | professional | new | 174 | 85% | 14% | 0.2% | 68% | 1.5 | 9.6 | 4% | 24% | 18% |
+| 11v11 | world_class | main | 172 | 87% | 12% | 1.0% | 71% | 4.5 | 10.0 | 25% | 29% | 15% |
+| 11v11 | world_class | new | 182 | 87% | 12% | 0.4% | 69% | 1.4 | 9.3 | 4% | 23% | 18% |
+| 11v11 | legendary | main | 185 | 88% | 11% | 0.6% | 71% | 4.5 | 9.8 | 25% | 27% | 13% |
+| 11v11 | legendary | new | 196 | 89% | 11% | 0.3% | 69% | 1.4 | 9.0 | 4% | 23% | 16% |
+
+- **Completion is up at every level, most at Amateur** (76% → 88% in 5v5, 76% → 85% in 11v11),
+  because Amateur's passes no longer bounce off the receiver (11.8% and 9.3% of passes → 0.1-0.2%):
+  that was the level's trap penalty, which FIFA 10-12 did not have.
+- **Receivers meet the ball slower**: 1.4-2.5 m/s at the touch against 4.2-4.8 m/s, and fewer run
+  back at it faster than 4 m/s (23-31% against 24-37%). More of them come back toward the passer
+  by 3 m or more before the touch (15-25% against 12-20%), most at Amateur: the "earliest point"
+  rule when a defender threatens the pass, as in FIFA 10.
+- **Fewer passes are taken on the run** (2-5% of completed passes moving with the ball at more than
+  2 m/s, against 22-29%). Most of main's were the drift artifact of change 3, receivers sliding
+  down the line ahead of the ball; but through balls are not yet taken in stride as in FIFA (see
+  the reverted experiment above).
 
 ## Still open
 
-- **Keepers stop almost every shot from 12-16.5 m, and 11v11 goals fell.** Walking the ball in was
-  ugly, but it scored: from inside 9 m, 84-89% of shots on target went in. The shots that replace
-  it come from 9-16.5 m, where the keeper saves most of them. Share of on-target shots scored,
-  Professional to Legendary pooled, seeds 1-6 (`shotdiag`):
-
-  | format | build | 0-9 m | 9-12 m | 12-16.5 m | beyond 16.5 m |
-  |---|---|---:|---:|---:|---:|
-  | 5v5 | main | 89% | 51% | 24% | 0% |
-  | 5v5 | now | 77% | 38% | 6% | 0% |
-  | 11v11 | main | 84% | 35% | 0% | 0% |
-  | 11v11 | now | 68% | 42% | 9% | 0% |
-
-  Real football scores about 28-35% of shots on target overall, and the target this project set is
-  a 65-72% save rate (`research_notes/FIFA keeper recovery contact and flow/match_flow_and_shot_selection.md`).
-  Same-level 11v11 goals per team, seeds 1-12: Professional 1.88 → 1.08, World Class 1.17 → 0.50,
-  Legendary 0.83 → 0.75. The quick release is not the cause: at 7 units instead of 4 they are 1.12,
-  0.71 and 0.96. The keeper's dive model (`ai::gk_shot_save`: reach 1.85 m + 12 mm per Goalkeeping
-  point, reflex floor 10 ticks) is the next thing to calibrate against real save rates by distance.
-- **11v11 World Class over Professional is the thinnest step:** +0.12 and +0.17 a match on the two
-  seed sets (main +0.71 and +0.54). Professional gained most from the shooting fix: its sure chance
-  had been the strictest (320). World Class shot error 600 (was 800) lifts the step to +0.46 on
-  seeds 1-12 but cuts Legendary over World Class to +0.25, so World Class keeps 800: Legendary
-  clearly ahead came first.
-- **5v5 Professional takes 19.9 shots a team** (band 8-12; main 13.6). Most of the added shots are
+- **Keepers stopped almost every shot from 12-16.5 m** once walking the ball in was gone (main
+  saved 93-94% of them in both formats). The keeper's reach, reaction and close-range spread are
+  now modelled on real keepers and coaching sources, and the save share by distance is in
+  `docs/goalkeeper-reach.md`: 71-73% from 12-16.5 m, 47% from 6-12 m.
+- **The thinnest ladder steps are now at the bottom.** With the keeper change (seeds 1-12, both
+  orientations, goal difference a match, main → now): 11v11 Semi-Pro over Amateur +1.29 → +0.83,
+  World Class over Professional +0.12 → +0.42, Legendary over World Class +0.62 → +1.62; 5v5
+  Semi-Pro over Amateur +1.04 → +0.67, the other steps +1.25 to +2.83. Every higher level still
+  wins more than it loses.
+- **5v5 Professional takes 16.8 shots a team** (band 8-12; main 19.9). Most of the added shots are
   chances of 60-90 permille, which score about 6-12% of the time, close to a real shot from the edge
   of the area.
-- **On target at the top** is above the bands now that Legendary finishes cleanly: 5v5 70% and
-  11v11 61% (bands 40-50% and 45-55%).
+- **On target at the top** is above the bands now that Legendary finishes cleanly: 5v5 66% and
+  11v11 62% (bands 40-50% and 45-55%).
 
 ## Tests
 

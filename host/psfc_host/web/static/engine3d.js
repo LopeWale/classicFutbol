@@ -1141,6 +1141,8 @@ const SIM_DIVE_PHASE_EDGE_TICKS = [
 ];
 const SIM_ACTION_DIVING = 4;
 const SIM_ACTION_GETTING_UP = 8;
+// Keeper in a spread (sim `ai::gk_in_spread`: set, or down after it; packed by the WASM module).
+const SIM_ACTION_GK_SPREAD = 9;
 const SIM_LEGACY_DIVE_TICKS = 22; // pre-round-5 WASM (dive_kind 0): progress = 1 - actionTicks / 22
 const SIM_GETUP_FALLBACK_TICKS = 60; // GettingUp reported with dive_kind 0 (e.g. after a fall)
 // Cue word bits 29..31 = dive_kind. Contact word (trailing array after the elev words):
@@ -5028,14 +5030,9 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
   const gkAlert = actor.isGk ? 1.0 - smoothstep(9.0, 26.0, ballDistHoriz) : 0;
   const gkHoldingBall =
     actor.isGk && (gkHoldTicks > 0 || (isBallCarrier && ballZ > 0.42 && action === 0));
-  const gkSpreadSave =
-    actor.isGk &&
-    !gkHoldingBall &&
-    action !== 4 &&
-    oppDist < 3.15 &&
-    ballDistHoriz < 3.8 &&
-    speed > 0.55 &&
-    ballZ < 0.75;
+  // The spread is the sim's state, not a guess from distances: the keeper is drawn spread
+  // exactly while the sim blocks with the spread's reach (`GK_SPREAD_REACH_MM`, 0.95 m).
+  const gkSpreadSave = actor.isGk && !gkHoldingBall && action === SIM_ACTION_GK_SPREAD;
 
   const stationaryFactor = 1.0 - smoothstep(0.25, 2.4, speed);
   const chargeCockBlend =
@@ -5790,21 +5787,14 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
       pitchL = 0.02;
       pitchR = 0.02;
     } else if (gkSpreadSave) {
-      // 1v1 Goalkeeper K-Block Spread (`IMG_0366` Čech: wide low split leg barrier!)
-      const blockSign = ballLocalX >= 0 ? 1 : -1;
-      if (blockSign > 0) {
-        _tmpFootL.set(0.52, minBodyYForWorldFloor(0.52, ankleWorldFloorY, actor) + 0.02, 0.22);
-        yawL = -0.35;
-        pitchL = -0.18;
-        _tmpFootR.set(-0.18, minBodyYForWorldFloor(-0.18, ankleWorldFloorY, actor) + 0.02, -0.22);
-        pitchR = 0.48;
-      } else {
-        _tmpFootR.set(-0.52, minBodyYForWorldFloor(-0.52, ankleWorldFloorY, actor) + 0.02, 0.22);
-        yawR = 0.35;
-        pitchR = -0.18;
-        _tmpFootL.set(0.18, minBodyYForWorldFloor(0.18, ankleWorldFloorY, actor) + 0.02, -0.22);
-        pitchL = 0.48;
-      }
+      // Spread (England Football: "a split stance with their legs ... as low to the floor as
+      // possible", arms "as wide as they can"), facing the ball.
+      _tmpFootL.set(0.46, minBodyYForWorldFloor(0.46, ankleWorldFloorY, actor) + 0.02, 0.10);
+      yawL = -0.30;
+      pitchL = -0.10;
+      _tmpFootR.set(-0.46, minBodyYForWorldFloor(-0.46, ankleWorldFloorY, actor) + 0.02, 0.10);
+      yawR = 0.30;
+      pitchR = -0.10;
     } else if (action === 2) {
       // Deep split-leg standing tackle lunge (`IMG_0363.jpeg` Valencia defender!)
       const lungeLeft = ballLocalX > 0.08;
@@ -6198,15 +6188,16 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
     _elPoleR.set(-0.65, -0.25, -0.72).normalize();
   } else if (actor.isGk) {
     if (gkSpreadSave) {
-      // 1v1 Schmeichel / Čech Star-Spread Block (`IMG_0366.webp`)!
-      _tmpHandL.set(0.44, 0.96, 0.28);
-      _tmpHandR.set(-0.44, 0.96, 0.28);
-      _elPoleL.set(0.55, -0.35, -0.75).normalize();
-      _elPoleR.set(-0.55, -0.35, -0.75).normalize();
+      // Spread: arms out wide and angled down, hands about 0.8 m from the body's centre line
+      // (the sim's spread reach is 0.95 m to the ball's centre).
+      _tmpHandL.set(0.80, 0.62, 0.30);
+      _tmpHandR.set(-0.80, 0.62, 0.30);
+      _elPoleL.set(0.30, 0.40, -0.85).normalize();
+      _elPoleR.set(-0.30, 0.40, -0.85).normalize();
       _palmNormL.copy(_toBallBS);
       _palmNormR.copy(_toBallBS);
-      _fingerDirL.set(0.35, 0.85, 0.35).normalize();
-      _fingerDirR.set(-0.35, 0.85, 0.35).normalize();
+      _fingerDirL.set(0.85, -0.30, 0.30).normalize();
+      _fingerDirR.set(-0.85, -0.30, 0.30).normalize();
       usePalmL = true;
       usePalmR = true;
       useFingerL = true;

@@ -323,7 +323,7 @@ pub extern "C" fn sim_auto_step(steps: u32) -> u32 {
 /// Followed by `2 * players_per_side` blocks of 10 `i32`s:
 /// `[side, idx, shirt_no, role_code, x_mm, y_mm, vx_mm, vy_mm, facing_bam, flags_stamina_charge]`
 /// where `flags_stamina_charge`:
-/// - bits `0..=3`: `action_code` (`0..7`)
+/// - bits `0..=3`: `action_code` (`0..9`; 9 = keeper in a spread, `ai::gk_in_spread`)
 /// - bits `4..=14`: `stamina_permille` (`0..=1000`)
 /// - bits `15..=25`: `charge_permille` (`0..=1000`)
 /// - bit `26`: `sent_off` (`0..1`)
@@ -400,8 +400,13 @@ pub extern "C" fn sim_pack_render_state() -> usize {
             };
 
             for (s, side_players) in st.players.iter().enumerate() {
+                let side = if s == 0 { TeamSide::Home } else { TeamSide::Away };
+                // The keeper's spread (`ai::gk_in_spread`: set, or down after it) is drawn from
+                // the sim's state, so the pose is the block that counts.
+                let keeper_spread = psfc_sim::ai::gk_in_spread(st, side);
                 for p in side_players {
                     let action_code: i32 = match p.action {
+                        PlayerActionState::Normal if p.index == 0 && keeper_spread => 9,
                         PlayerActionState::Normal => 0,
                         PlayerActionState::Charging { .. } => 1,
                         PlayerActionState::Tackling { .. } => 2,

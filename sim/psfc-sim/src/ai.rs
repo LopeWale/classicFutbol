@@ -1244,6 +1244,102 @@ pub const DIVE_REACTION_FLOOR_TICKS: i64 = 11;
 pub fn gk_reaction_ticks(goalkeeping: i64) -> i64 {
     (13 - (goalkeeping - 70) / 15).clamp(DIVE_REACTION_FLOOR_TICKS, 15)
 }
+
+/// Typical close-range shot speed (mm/s): the median speed of shots struck within 9 m of the
+/// keeper in CPU-vs-CPU matches at Legendary (21.4-21.6 m/s, both formats).
+pub const GK_SPREAD_SHOT_SPEED_MM_S: i64 = 21_500;
+
+/// Shooter distance (mm) inside which the keeper answers a shot with a spread instead of staying
+/// set to dive: the distance a typical close-range shot ([`GK_SPREAD_SHOT_SPEED_MM_S`]) travels
+/// in his reaction time ([`gk_reaction_ticks`]), so a shot from closer reaches him before he could
+/// move. FIFA Training Centre: against a strike from within 1-6 m "the goalkeeper must initiate an
+/// X-block technique before the attacking player strikes the ball at goal to have any chance of
+/// making contact with the ball"; England Football uses the spread "three to eight yards away from
+/// the ball". About 4.7 m at Goalkeeping 70-84 (13 ticks), 3.9 m at 100. Beyond it the dive
+/// covers more: in this model a keeper rated 82 who dives reaches a 21.5 m/s low shot 1.3 m to his
+/// side when it is struck 5 m away, 1.6 m at 7 m, against the spread's 0.9 m
+/// (`docs/goalkeeper-reach.md`).
+#[inline]
+pub fn gk_spread_range_mm(goalkeeping: i64) -> i64 {
+    GK_SPREAD_SHOT_SPEED_MM_S * gk_reaction_ticks(goalkeeping) / 60
+}
+/// Ball-centre reach (mm) of a set spread to each side of the keeper: legs split, "as low to the
+/// floor as possible", arms spread "as wide as they can" (England Football). Arm span is about
+/// standing height (elite keepers about 1.9 m), so the hands sit about 0.85 m out with the arms
+/// angled down, plus the ball's 0.11 m radius (estimate from body size).
+pub const GK_SPREAD_REACH_MM: i64 = 950;
+/// Highest ball (mm) the spread blocks: the keeper is low, hands at most about shoulder height
+/// while crouched, so a lifted shot or a chip goes over it (estimate from body size; the keeper
+/// still blocks with the ordinary standing reach above it once he has reacted).
+pub const GK_SPREAD_MAX_Z_MM: i64 = 1_500;
+
+/// This tick's strike cue for `side`'s keeper: the tick an opponent carrier within
+/// [`gk_spread_range_mm`] of him, with the keeper goal-side and on his feet, started winding up a
+/// shot (his power-bar charge), held while the shot that follows is live; 0 otherwise. The keeper
+/// reads the shooter's "trigger movement" (Premier League / Goalkeeper.com on Raya's spread: once
+/// the striker "put his head down to strike the ball", the keeper "stepped forward" into the
+/// spread). FIFA 11's keeper controls showed a human keeper "a red dot under players to signify
+/// when they were about to shoot" (EA, GDC Europe 2011): the game gives the keeper this cue.
+pub fn gk_strike_cue_tick(state: &MatchState, side: TeamSide, prev_cue: u32) -> u32 {
+    let keeper = &state.players[side.index()][0];
+    let Some((o_side, o_idx)) = state.ball.owner else {
+        // Struck: the cue holds while the shot is still coming at him, in front of him and
+        // travelling towards his goal. Blocked (a touch clears `shot_launched_tick`), past him or
+        // going away, the save is over.
+        let live_shot = state.ball.shot_launched_tick > 0
+            && state.ball.last_touch_team == Some(side.opponent());
+        let geo = GkGeo::new(state, side);
+        let ball_xy = Vec2::new(state.ball.pos.x, state.ball.pos.y);
+        let coming = geo.depth(ball_xy) > geo.depth(keeper.pos)
+            && state.ball.vel.x.mul(geo.into) < Fp::ZERO;
+        return if live_shot && coming { prev_cue } else { 0 };
+    };
+    if o_side == side {
+        return 0;
+    }
+    let shooter = &state.players[o_side.index()][o_idx];
+    let winding_up = matches!(
+        shooter.action,
+        PlayerActionState::Charging { button, .. } if (button & BTN_SHOOT) != 0
+    );
+    let on_feet = matches!(keeper.action, PlayerActionState::Normal);
+    let geo = GkGeo::new(state, side);
+    let goal = geo.goal_center();
+    let goal_side = keeper.pos.dist(goal) < shooter.pos.dist(goal);
+    let range = gk_spread_range_mm(keeper.attributes.goalkeeping as i64);
+    let in_range = keeper.pos.dist(shooter.pos) <= Fp::from_milli(range);
+    if winding_up && on_feet && goal_side && in_range {
+        if prev_cue != 0 {
+            prev_cue
+        } else {
+            state.tick.max(1)
+        }
+    } else {
+        0
+    }
+}
+
+/// `side`'s keeper is in a set spread: a strike cue was read and his reaction to it
+/// ([`gk_reaction_ticks`], the same delay as for a struck ball) has passed, and he is on his feet.
+pub fn gk_spread_set(state: &MatchState, side: TeamSide) -> bool {
+    let b = &state.gk_brain[side.index()];
+    let k = &state.players[side.index()][0];
+    b.strike_cue_tick != 0
+        && matches!(k.action, PlayerActionState::Normal)
+        && state.tick >= b.strike_cue_tick + gk_reaction_ticks(k.attributes.goalkeeping as i64) as u32
+}
+
+/// `side`'s keeper is in the spread shape: set ([`gk_spread_set`]) or still down after it
+/// (`GoalkeeperBrain::spread_down_until`). Down he is the same low, wide shape, so he blocks with
+/// the same reach ([`GK_SPREAD_REACH_MM`]) and the renderer draws the same pose. Only in open play
+/// and through a goal celebration (where he stays down, `Sim::step_celebration_drift`): a restart
+/// ends it, and the set-piece arrangement moves him on his feet.
+pub fn gk_in_spread(state: &MatchState, side: TeamSide) -> bool {
+    let k = &state.players[side.index()][0];
+    matches!(state.phase, MatchPhase::OpenPlay | MatchPhase::GoalScored { .. })
+        && matches!(k.action, PlayerActionState::Normal)
+        && (gk_spread_set(state, side) || state.gk_brain[side.index()].spread_down_until > state.tick)
+}
 /// Height band edges (mm) for [`select_dive_kind`].
 pub const DIVE_MID_MIN_Z_MM: i64 = 600;
 pub const DIVE_HIGH_MIN_Z_MM: i64 = 1_500;
@@ -1790,6 +1886,23 @@ pub fn decide_goalkeeper(
     } else {
         prev.reentry_block_ticks.saturating_sub(1)
     };
+    // Spread (see `gk_strike_cue_tick`). Set, the keeper holds the shape until the shot is over:
+    // he has committed, so he neither moves nor dives ("if the attacker takes an additional touch
+    // away to either side, the goalkeeper is very limited in what they can do", FIFA Training
+    // Centre). When it is over (blocked, past him, or no shot came), he is down for the shortest
+    // get-up of a save (0.6 s) before he moves again.
+    let reaction = gk_reaction_ticks(state.players[side.index()][0].attributes.goalkeeping as i64) as u32;
+    let was_set = prev.strike_cue_tick != 0 && state.tick >= prev.strike_cue_tick + reaction;
+    brain.strike_cue_tick = gk_strike_cue_tick(state, side, prev.strike_cue_tick);
+    if was_set && brain.strike_cue_tick == 0 {
+        brain.spread_down_until = state.tick + crate::state::GETUP_TOTAL_TICKS[crate::state::DIVE_KIND_REFLEX as usize] as u32;
+    } else if state.tick >= prev.spread_down_until {
+        brain.spread_down_until = 0;
+    }
+    let set_now = brain.strike_cue_tick != 0 && state.tick >= brain.strike_cue_tick + reaction;
+    if brain.spread_down_until > state.tick || set_now {
+        return (gk_intent(Vec2::ZERO, false, true), brain);
+    }
     (choice.intent, brain)
 }
 

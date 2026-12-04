@@ -637,6 +637,15 @@ pub struct GoalkeeperBrain {
     pub reentry_block_ticks: u16,
     /// Diagnostic: total scenario switches this match.
     pub switches: u32,
+    /// Tick an opponent carrier within spread range of this keeper started winding up a shot
+    /// (the power-bar charge), held through the strike while the shot is still coming at him;
+    /// 0 = none. The keeper's spread is set a reaction time after it (`ai::gk_spread_set`).
+    #[serde(default)]
+    pub strike_cue_tick: u32,
+    /// When a set spread is over (the shot was blocked or went past him, or the shooter faked,
+    /// passed or took another touch), the keeper is down and cannot move until this tick; 0 = none.
+    #[serde(default)]
+    pub spread_down_until: u32,
 }
 
 /// Context-sensitive gameplay state for a team's input state machine.
@@ -1452,6 +1461,8 @@ impl MatchState {
             h.i64(b.target.y.raw());
             h.u16(b.reentry_block_ticks);
             h.u32(b.switches);
+            h.u32(b.strike_cue_tick);
+            h.u32(b.spread_down_until);
         }
         h.u32(self.possession_ticks[0]);
         h.u32(self.possession_ticks[1]);

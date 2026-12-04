@@ -64,24 +64,141 @@ All in `sim/psfc-sim/src/ai.rs` and `sim.rs`; nothing branches on format or cont
    point plus a 0.6 m arm sweep (`gk_gather_reach_mm`, about 1.2 m at 82). It no longer shares the
    dive's glove constant, so the smaller fingertip capsule does not shrink it.
 
+## Close range: the spread
+
+**What was wrong.** With the reach and reaction above, a shot struck within 7.3 m of the keeper
+reaches him in a median 12-13 ticks (p10 3, p90 19-23; 43 such shots at Legendary, seeds 1-12,
+`closediag` in the session scratchpad), so about half arrive inside his 12-13-tick reaction and he
+blocks them only if they hit his torso (390 mm). From 6-12 m the keeper saved 27-32% of shots on target, where the target is 45-60%. The
+sim's keeper waited for the strike; a real one does not.
+
+**What the coaching sources and FIFA say.**
+
+- England Football: the spread "is used when a keeper is positioned three to eight yards away from
+  the ball"; the keeper splits his legs "as low to the floor as possible" and spreads his arms "as
+  wide as they can" ([Different saving actions for goalkeepers](http://learn.englandfootball.com/articles-and-resources/coaching/resources/2023/Different-saving-actions-for-goalkeepers)).
+- FIFA Training Centre (Olympic tournament 2024 analysis): against a strike from within 1-6 m "the
+  goalkeeper must initiate an X-block technique before the attacking player strikes the ball at
+  goal to have any chance of making contact with the ball"; and once set, "if the attacker takes an
+  additional touch away to either side, the goalkeeper is very limited in what they can do"
+  ([Shot-stopping from close range](https://www.fifatrainingcentre.com/en/game/tournaments/olympic-football-tournament/2024/men/goalkeepers-shot-stopping-from-close-range.php),
+  [Defending the goal or the space](https://www.fifatrainingcentre.com/en/practice/elite-sessions/goalkeeper/defending_the_goal_or_the_space.php)).
+- Premier League on Raya's spread saves: the keeper reads the striker's trigger, and once the
+  striker "put his head down to strike the ball" he "stepped forward" into the spread
+  ([The goalkeeper technique that keeps deciding major trophies](https://www.premierleague.com/en/news/4656688/title-race-the-goalkeeper-technique-that-keeps-deciding-major-trophies)).
+- FIFA 11 gave the keeper this cue in the game itself: Be a Goalkeeper showed "a red dot under
+  players to signify when they were about to shoot" (EA at GDC Europe 2011,
+  [GameSpot](https://www.gamespot.com/articles/ea-sports-on-goalkeeping-in-fifa/1100-6329140)).
+  EA did not publish how its keeper AI uses the wind-up, so the sim's numbers below come from the
+  coaching sources and body size.
+
+**The change** (`ai::gk_strike_cue_tick`, `ai::gk_spread_set`, `ai::gk_in_spread`, the end of
+`ai::decide_goalkeeper`, and the standing block in `sim::resolve_ball_contacts`; the same rule for
+both formats and both controllers):
+
+1. **Cue.** When an opponent carrier within the keeper's spread range, with the keeper on his feet
+   and goal-side of him, starts winding up a shot (the shot power bar), the keeper's brain records
+   the tick (`GoalkeeperBrain::strike_cue_tick`). The range (`gk_spread_range_mm`) is the distance
+   a typical close-range shot travels in the keeper's reaction time: 21.5 m/s (the measured median
+   of shots struck within 9 m of the keeper, `GK_SPREAD_SHOT_SPEED_MM_S`) times 11-15 ticks, so
+   about 4.7 m at Goalkeeping 70-84 and 3.9 m at 100. A shot from closer reaches him before he
+   could move, which is the FIFA Training Centre's reason for the X-block; from further out he
+   stays set and dives. It sits inside both coaching ranges (1-6 m and 3-8 yards).
+2. **Set.** A reaction later (`gk_reaction_ticks`, the same 211 ms mean as for a struck ball) the
+   spread is set. From then on the keeper neither moves nor dives: he has committed.
+3. **Reach.** In the spread he blocks a ball up to 1.5 m high within 0.95 m of his centre
+   (`GK_SPREAD_REACH_MM`: arm span about standing height, hands about 0.85 m out with the arms
+   angled down, plus the ball's radius; estimated from body size). Above 1.5 m his ordinary
+   standing reach applies.
+4. **Over.** The spread lasts while the shot is still coming at him: in front of him and travelling
+   towards his goal. Once the shot is blocked, has gone past him, or never came (the shooter faked,
+   passed or took another touch), he is down for the shortest get-up of a save (0.6 s,
+   `GoalkeeperBrain::spread_down_until`). Down, he keeps the same shape and the same reach. A goal
+   ends it the same way, and through the celebration he lies still until the get-up is over, then
+   joins the drift, as after a dive; a restart ends it outright.
+5. **Drawn from the sim.** The WASM packs action code 9 for a keeper in the spread, and the renderer
+   draws the split stance (`SIM_ACTION_GK_SPREAD` in `engine3d.js`) only from that code. It
+   replaces a distance heuristic that drew a spread whenever an opponent and the ball were close,
+   whether or not the sim's keeper was blocking.
+
+**What the browser check found, and what it changed.** The first version held the keeper only
+until the strike and used England Football's outer limit, 8 yards, as the range. Frame by frame
+(5v5 and 11v11 at Legendary, a Playwright capture that steps the sim tick by tick from the
+shooter's wind-up), the keeper then slid 1.5 m sideways while drawn in the split stance, and kept
+the stance while a shot cleared the bar and came back off the 5v5 wall. In the sim he still had the
+spread's reach while running. Steps 2 and 4 above (committed until the shot is over, then down)
+fix both: the stance on screen is a keeper who cannot move, as in the sim.
+
+Committed, though, a keeper who spread from 5-7 m lost shots he could have dived for: saves from
+9-12 m fell (5v5 53% → 42%, 11v11 62% → 49%). A sweep in the sim's own model shows why. A low
+21.5 m/s shot passes a keeper rated 82 at a lateral offset of 0-2.0 m; the table shows how far to
+his side he still touches it:
+
+| struck from | keeper who dives | keeper in a spread |
+|---|---:|---:|
+| 2.5-3 m | 0.3 m | 0.9 m |
+| 4 m | 0.7 m | 0.9 m |
+| 5 m | 1.3 m | 0.9 m |
+| 6 m | 1.4 m | 0.9 m |
+| 7 m | 1.6 m | 0.9 m |
+| 8-10 m | 1.8-2.0 m | 0.9 m |
+
+The spread pays off only until about 4.3 m, where the shot arrives inside the keeper's reaction.
+Hence the range in step 1: the shot's travel in his reaction time.
+
+**The second browser check** (same capture, the final rule, a fixed seed so the match can be rerun
+natively tick for tick): 5v5 Legendary, a shot from 2.4 m. The keeper sets his spread 12 ticks
+after the wind-up, stops within 4 ticks (19 mm) and does not move again; the shot passes 1.3 m from
+his centre, outside the 0.95 m reach, and goes in. The celebration then walked him 0.2 m while he
+was still drawn down; he now lies still for the 0.6 s get-up (test
+`a_keeper_beaten_in_a_spread_stays_down_through_the_celebration`).
+
 ## Before and after
 
-Share of on-target shots saved, by distance from goal, Professional to Legendary pooled, seeds 1-12
-(`psfc-replay/examples/shotdiag.rs`; "main" is the branch point, "now" this change):
+Share of on-target shots saved, by distance from goal, CPU v CPU at the same level, Professional to
+Legendary pooled, seeds 1-12, 10-minute matches (`psfc-replay/examples/shotdiag.rs`; shots in
+brackets). "main" is the branch point, "reach only" is the reach and reaction above without the
+spread, "now" is this change. The targets are the FIFA-feel bands this project set from the real
+save rates below.
 
-MEASURED_SAVE_TABLE
+| format | build | 0-6 m | 6-12 m | 12-16.5 m | 16.5-20 m | inside the box | outside the box |
+|---|---|---:|---:|---:|---:|---:|---:|
+| | target | 20-35% | 45-60% | 60-72% | 75-85% | 60-62% | 85-87% |
+| 5v5 | main | 17% (24) | 51% (202) | 94% (386) | 100% (56) | 53% | 94% |
+| 5v5 | reach only | 25% (16) | 27% (174) | 75% (415) | 96% (68) | 30% | 78% |
+| 5v5 | now | 20% (25) | 47% (165) | 71% (404) | 94% (70) | 49% | 74% |
+| 11v11 | main | 33% (6) | 60% (88) | 93% (102) | 100% (8) | 77% | 100% |
+| 11v11 | reach only | 12% (8) | 32% (111) | 72% (113) | 96% (23) | 51% | 95% |
+| 11v11 | now | 75% (4) | 47% (116) | 73% (124) | 95% (19) | 61% | 94% |
+
+- **Main's keepers stopped everything from range**: 93-100% from 12 m out, so the only way to score
+  was to walk the ball in. Now 12-16.5 m is 71-73% in both formats, in the band.
+- **The reach alone made 6-12 m far too easy** (27% and 32% saved): the keeper waited for the strike
+  and most close shots arrive inside his reaction. With the spread, 6-12 m is 47% in both formats
+  and 0-6 m 20% in 5v5, both in their bands. The 11v11 0-6 m cell has 4 shots and says nothing.
+- **Beyond 16.5 m is still saved 94-95%** (band 75-85%), though on few shots.
+
+Same-level goals per team per 10-minute match, seeds 1-12 (`psfc-replay analyze --preset levels`,
+main → now): 5v5 Professional 2.79 → 4.50, World Class 1.88 → 3.58, Legendary 2.12 → 4.00;
+11v11 Professional 1.08 → 2.17, World Class 0.50 → 1.17, Legendary 0.75 → 1.79. Shots and passing
+are close to main; the goals come from the keeper no longer stopping every shot from range. Full
+reports: `docs/match-analytics-keeper-spread-levels-seeds1-12.md` and
+`docs/match-analytics-keeper-spread-ladder-seeds1-12.md` (JSON beside them).
 
 Real football: about 60-62% saved inside the box and 85-87% outside it, about 25% from the central
 six-yard box, and about 70-75% from 12-16.5 m (estimate from the same sources).
 
 ## Still open
 
-- **Close range is now too easy.** CLOSE_RANGE_NOTE The keeper's position before the shot (coming
-  off his line to narrow the angle, `docs/goalkeeper-ai.md`) is the next thing to check: a real
-  keeper narrows the angle so that a close shot needs to be placed, and the sim's keeper loses
-  more of these than a real one.
-- **Outside the box is still saved too often** when the numbers above say so: long shots in the sim
-  are struck from 16-22 m at chance qualities of 60-100 permille and mostly at the keeper.
+- **5v5 scores a lot**: 3.6-4.5 goals per team per 10 minutes at the top three levels. Most 5v5
+  shots on target come from 12-16.5 m (404 of 669), and those are now saved at the real rate, so
+  the volume of shots from there is what to check next: real small-sided football and FIFA's own
+  futsal mode have no published shot-distance numbers this project has found yet.
+- **Outside the box is still saved too often** (94-95% against 85-87%): long shots in the sim are
+  struck from 16-22 m at chance qualities of 60-100 permille and mostly at the keeper.
+- **The keeper's position before the shot** (coming off his line to narrow the angle,
+  `docs/goalkeeper-ai.md`) has not been checked against coaching sources: a real keeper narrows
+  the angle so that a close shot needs to be placed.
 
 ## Tests
 

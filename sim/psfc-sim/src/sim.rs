@@ -665,8 +665,22 @@ impl MatchSimulation {
                     .iter()
                     .flatten()
                     .any(|p| !p.sent_off && p.action.is_dive_lifecycle());
+                // A goal ends a spread like any other end of the shot (`ai::decide_goalkeeper`,
+                // which does not run in this phase): a set keeper is down for the get-up.
+                for s in [TeamSide::Home, TeamSide::Away] {
+                    let set = crate::ai::gk_spread_set(&self.state, s);
+                    let tick = self.state.tick;
+                    let b = &mut self.state.gk_brain[s.index()];
+                    if b.strike_cue_tick != 0 {
+                        if set {
+                            b.spread_down_until =
+                                tick + crate::state::GETUP_TOTAL_TICKS[crate::state::DIVE_KIND_REFLEX as usize] as u32;
+                        }
+                        b.strike_cue_tick = 0;
+                    }
+                }
                 // Actions, gravity and the dive lifecycle keep running through the celebration:
-                // a keeper beaten mid-dive lands, gets up, then joins the drift.
+                // a keeper beaten mid-dive (or in a spread) lands, gets up, then joins the drift.
                 self.step_dead_ball_bodies();
                 if celebration_ticks <= 1 && !anyone_grounded {
                     let restart_team = scoring_team.opponent();
@@ -3054,9 +3068,15 @@ impl MatchSimulation {
         for side in [TeamSide::Home, TeamSide::Away] {
             let s_idx = side.index();
             let own_half_x = Fp::from_milli(-side.attack_sign(swapped) * half_len.to_milli() / 4);
+            let keeper_down = self.state.gk_brain[s_idx].spread_down_until > self.state.tick;
             for (idx, p) in self.state.players[s_idx].iter_mut().enumerate() {
                 if p.action.is_dive_lifecycle() {
                     // Moved by its own dive profile in `step_dead_ball_bodies`, never by the drift.
+                    continue;
+                }
+                if idx == 0 && keeper_down {
+                    // Beaten in the spread: down until the get-up is over, as after a dive.
+                    p.vel = Vec2::ZERO;
                     continue;
                 }
                 if p.sent_off {
@@ -7373,11 +7393,22 @@ impl MatchSimulation {
                         _ => {
                             let (d_seg, _) =
                                 point_to_segment_dist_and_t(p.pos, prev_ball_xy, ball_xy);
-                            // Before human reflex latency elapses, GK only blocks shots struck directly at his torso (`390mm`)!
+                            // Before his reaction to the strike the keeper blocks only with his torso
+                            // (390 mm); after it, with his hands (`530 + 2 * Goalkeeping` mm). A
+                            // keeper in a spread (`ai::gk_in_spread`: set on the shooter's wind-up, or
+                            // down after it) covers a low ball out to `ai::GK_SPREAD_REACH_MM` whatever
+                            // the reaction to the strike.
                             let stand_r = if pre_reaction {
                                 390
                             } else {
                                 530 + gk_attr * 2
+                            };
+                            let spread = ball_z <= Fp::from_milli(crate::ai::GK_SPREAD_MAX_Z_MM)
+                                && crate::ai::gk_in_spread(&self.state, side);
+                            let stand_r = if spread {
+                                stand_r.max(crate::ai::GK_SPREAD_REACH_MM)
+                            } else {
+                                stand_r
                             };
                             (stand_r, d_seg)
                         }

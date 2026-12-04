@@ -1,6 +1,6 @@
 //! CPU-vs-CPU team-shape and movement-smoothness metrics.
 //!
-//! Runs 3 seeds x 10 match-minutes for 5v5 (Hard vs Hard) and 11v11 (Normal vs Normal) through the
+//! Runs 8 seeds (5v5, Hard vs Hard) or 3 seeds (11v11, Normal vs Normal) x 10 match-minutes through the
 //! public API only, and reports:
 //! - mean distance of each role from its assigned defensive anchor while defending (all defending
 //!   ticks, and "settled" ticks where the opponent has kept the ball for >= 3 s),
@@ -399,19 +399,22 @@ fn summarize(label: &str, m: &Metrics) -> Summary {
     s
 }
 
-fn seeds() -> Vec<u64> {
+/// 5v5 runs all eight seeds by default: its "goal-side of ball" share sits near its 60% bound and
+/// moves +-0.6 points between 3-seed samples (59.4-60.0% on two builds whose 8-seed values are
+/// 60.3% and 60.4%), so a 3-seed run fails or passes on noise. 11v11 keeps three for run time.
+fn seeds(default_n: usize) -> Vec<u64> {
     const ALL: [u64; 8] = [11, 2026, 90_210, 7, 31_337, 424_242, 5, 123_456];
     let n = std::env::var("TEAM_SHAPE_SEEDS")
         .ok()
         .and_then(|v| v.parse::<usize>().ok())
-        .unwrap_or(3)
+        .unwrap_or(default_n)
         .clamp(1, ALL.len());
     ALL[..n].to_vec()
 }
 
 fn run_suite(eleven: bool) -> Summary {
     let mut m = Metrics::default();
-    for seed in seeds() {
+    for seed in seeds(if eleven { 3 } else { 8 }) {
         let mut snap = if eleven {
             FixtureSnapshot::sample_eleven_a_side(seed)
         } else {
