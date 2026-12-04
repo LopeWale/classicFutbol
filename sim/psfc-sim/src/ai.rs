@@ -53,7 +53,8 @@ pub struct LevelProfile {
     /// Base perception (permille, Vision 70) of the inventive options: through balls, switches,
     /// crosses and cutbacks. Vision moves it by `VISION_SEE_PM_PER_POINT` per point.
     pub see_options_pm: i64,
-    /// Driven passes, driven cutbacks and taught skill moves.
+    /// Taught skill moves. (The name is kept for saved profiles; the CPU no longer plays driven
+    /// ground passes, which FIFA 10-12 did not have.)
     pub driven_and_skills: bool,
     /// Finesse shots / chips are in the shot repertoire.
     pub finesse_shot: bool,
@@ -126,6 +127,11 @@ pub struct LevelProfile {
     /// button and you'll over hit. Too little button and the pass will fall short").
     pub pass_pace_err_pm: i64,
     pub charge_err_units: i64,
+    /// First-touch tolerance change (mm/s). 0 at every level: FIFA 10-12 receivers controlled a
+    /// normal pass "with little difficulty ... Messi or Titus Bramble" (EA, describing the games
+    /// before FIFA 13's first-touch error), and no source ties trapping to difficulty. A low level
+    /// shows in its defenders' interception effort (`intercept_contest_ticks`), not in mis-traps
+    /// (`docs/cpu-difficulty-levels.md`).
     pub touch_adj_mm_s: i64,
 }
 
@@ -195,7 +201,7 @@ pub const LEVEL_PROFILES: [LevelProfile; 5] = [
         pass_err_pm: 2500,
         pass_pace_err_pm: 250,
         charge_err_units: 4,
-        touch_adj_mm_s: -7000,
+        touch_adj_mm_s: 0,
     },
     LevelProfile {
         level: CpuDifficulty::SemiPro,
@@ -242,7 +248,7 @@ pub const LEVEL_PROFILES: [LevelProfile; 5] = [
         pass_err_pm: 2200,
         pass_pace_err_pm: 210,
         charge_err_units: 3,
-        touch_adj_mm_s: -5500,
+        touch_adj_mm_s: 0,
     },
     LevelProfile {
         level: CpuDifficulty::Professional,
@@ -1066,12 +1072,9 @@ fn gk_shot_save(
     }
 
     let gk_skill = p.attributes.goalkeeping as i64;
-    // Human GK reflex latency (attribute part, then the level adds 0-2 ticks: `LevelProfile`) + FIFA 23
-    // Line-of-Sight screen penalty (+50ms).
-    // Reaction floor 10 ticks (Ibrahim 2019: 211 +- 25 ms, no attribute or posture effect).
-    // The level adds latency on top; no level beats the human floor.
-    let base_react = ((13 - gk_skill / 20).clamp(7, 12).max(DIVE_REACTION_FLOOR_TICKS)
-        + profile.react_adjust_ticks.max(0)) as u32;
+    // Human GK reflex latency ([`gk_reaction_ticks`], then the level adds 0-2 ticks: `LevelProfile`)
+    // + FIFA 23 Line-of-Sight screen penalty (+50ms). No level beats the human floor.
+    let base_react = (gk_reaction_ticks(gk_skill) + profile.react_adjust_ticks.max(0)) as u32;
     let mut screened = false;
     if live_shot {
         let ray = p.pos - state.ball.shot_origin;
@@ -1227,8 +1230,116 @@ pub fn select_dive_kind(lateral_gap_mm: i64, ball_z_mm: i64) -> u8 {
 
 /// Distance (mm) in front of the keeper's centre at which the hands meet a shot.
 pub const DIVE_HAND_LEAD_MM: i64 = 700;
-/// Minimum shot reaction hold (ticks) before any save movement on a late reaction.
-pub const DIVE_REACTION_FLOOR_TICKS: i64 = 10;
+/// Minimum shot reaction hold (ticks) before any save movement: 0.18 s, one standard deviation
+/// below the measured mean (Ibrahim et al. 2019, elite keepers: 211 +- 25 ms from stimulus to
+/// dive onset, with no effect of posture or height).
+pub const DIVE_REACTION_FLOOR_TICKS: i64 = 11;
+
+/// A keeper's shot reaction (ticks) for his `goalkeeping`: the measured mean of 211 ms (13 ticks)
+/// at 70, a tick faster per 15 points above it down to the floor ([`DIVE_REACTION_FLOOR_TICKS`],
+/// reached at 100) and a tick slower per 15 below it, at most 15 (0.25 s). FIFA 11: "reflex
+/// attributes decides the keeper's reaction times". It was 10 ticks (0.17 s) for every keeper
+/// rated 60 or more, faster than any measured keeper's mean (`docs/goalkeeper-reach.md`).
+#[inline]
+pub fn gk_reaction_ticks(goalkeeping: i64) -> i64 {
+    (13 - (goalkeeping - 70) / 15).clamp(DIVE_REACTION_FLOOR_TICKS, 15)
+}
+
+/// Typical close-range shot speed (mm/s): the median speed of shots struck within 9 m of the
+/// keeper in CPU-vs-CPU matches at Legendary (21.4-21.6 m/s, both formats).
+pub const GK_SPREAD_SHOT_SPEED_MM_S: i64 = 21_500;
+
+/// Shooter distance (mm) inside which the keeper answers a shot with a spread instead of staying
+/// set to dive: the distance a typical close-range shot ([`GK_SPREAD_SHOT_SPEED_MM_S`]) travels
+/// in his reaction time ([`gk_reaction_ticks`]), so a shot from closer reaches him before he could
+/// move. FIFA Training Centre: against a strike from within 1-6 m "the goalkeeper must initiate an
+/// X-block technique before the attacking player strikes the ball at goal to have any chance of
+/// making contact with the ball"; England Football uses the spread "three to eight yards away from
+/// the ball". About 4.7 m at Goalkeeping 70-84 (13 ticks), 3.9 m at 100. Beyond it the dive
+/// covers more: in this model a keeper rated 82 who dives reaches a 21.5 m/s low shot 1.3 m to his
+/// side when it is struck 5 m away, 1.6 m at 7 m, against the spread's 0.9 m
+/// (`docs/goalkeeper-reach.md`).
+#[inline]
+pub fn gk_spread_range_mm(goalkeeping: i64) -> i64 {
+    GK_SPREAD_SHOT_SPEED_MM_S * gk_reaction_ticks(goalkeeping) / 60
+}
+/// Ball-centre reach (mm) of a set spread to each side of the keeper: legs split, "as low to the
+/// floor as possible", arms spread "as wide as they can" (England Football). Arm span is about
+/// standing height (elite keepers about 1.9 m), so the hands sit about 0.85 m out with the arms
+/// angled down, plus the ball's 0.11 m radius (estimate from body size).
+pub const GK_SPREAD_REACH_MM: i64 = 950;
+/// Highest ball (mm) the spread blocks: the keeper is low, hands at most about shoulder height
+/// while crouched, so a lifted shot or a chip goes over it (estimate from body size; the keeper
+/// still blocks with the ordinary standing reach above it once he has reacted).
+pub const GK_SPREAD_MAX_Z_MM: i64 = 1_500;
+
+/// This tick's strike cue for `side`'s keeper: the tick an opponent carrier within
+/// [`gk_spread_range_mm`] of him, with the keeper goal-side and on his feet, started winding up a
+/// shot (his power-bar charge), held while the shot that follows is live; 0 otherwise. The keeper
+/// reads the shooter's "trigger movement" (Premier League / Goalkeeper.com on Raya's spread: once
+/// the striker "put his head down to strike the ball", the keeper "stepped forward" into the
+/// spread). FIFA 11's keeper controls showed a human keeper "a red dot under players to signify
+/// when they were about to shoot" (EA, GDC Europe 2011): the game gives the keeper this cue.
+pub fn gk_strike_cue_tick(state: &MatchState, side: TeamSide, prev_cue: u32) -> u32 {
+    let keeper = &state.players[side.index()][0];
+    let Some((o_side, o_idx)) = state.ball.owner else {
+        // Struck: the cue holds while the shot is still coming at him, in front of him and
+        // travelling towards his goal. Blocked (a touch clears `shot_launched_tick`), past him or
+        // going away, the save is over.
+        let live_shot = state.ball.shot_launched_tick > 0
+            && state.ball.last_touch_team == Some(side.opponent());
+        let geo = GkGeo::new(state, side);
+        let ball_xy = Vec2::new(state.ball.pos.x, state.ball.pos.y);
+        let coming = geo.depth(ball_xy) > geo.depth(keeper.pos)
+            && state.ball.vel.x.mul(geo.into) < Fp::ZERO;
+        return if live_shot && coming { prev_cue } else { 0 };
+    };
+    if o_side == side {
+        return 0;
+    }
+    let shooter = &state.players[o_side.index()][o_idx];
+    let winding_up = matches!(
+        shooter.action,
+        PlayerActionState::Charging { button, .. } if (button & BTN_SHOOT) != 0
+    );
+    let on_feet = matches!(keeper.action, PlayerActionState::Normal);
+    let geo = GkGeo::new(state, side);
+    let goal = geo.goal_center();
+    let goal_side = keeper.pos.dist(goal) < shooter.pos.dist(goal);
+    let range = gk_spread_range_mm(keeper.attributes.goalkeeping as i64);
+    let in_range = keeper.pos.dist(shooter.pos) <= Fp::from_milli(range);
+    if winding_up && on_feet && goal_side && in_range {
+        if prev_cue != 0 {
+            prev_cue
+        } else {
+            state.tick.max(1)
+        }
+    } else {
+        0
+    }
+}
+
+/// `side`'s keeper is in a set spread: a strike cue was read and his reaction to it
+/// ([`gk_reaction_ticks`], the same delay as for a struck ball) has passed, and he is on his feet.
+pub fn gk_spread_set(state: &MatchState, side: TeamSide) -> bool {
+    let b = &state.gk_brain[side.index()];
+    let k = &state.players[side.index()][0];
+    b.strike_cue_tick != 0
+        && matches!(k.action, PlayerActionState::Normal)
+        && state.tick >= b.strike_cue_tick + gk_reaction_ticks(k.attributes.goalkeeping as i64) as u32
+}
+
+/// `side`'s keeper is in the spread shape: set ([`gk_spread_set`]) or still down after it
+/// (`GoalkeeperBrain::spread_down_until`). Down he is the same low, wide shape, so he blocks with
+/// the same reach ([`GK_SPREAD_REACH_MM`]) and the renderer draws the same pose. Only in open play
+/// and through a goal celebration (where he stays down, `Sim::step_celebration_drift`): a restart
+/// ends it, and the set-piece arrangement moves him on his feet.
+pub fn gk_in_spread(state: &MatchState, side: TeamSide) -> bool {
+    let k = &state.players[side.index()][0];
+    matches!(state.phase, MatchPhase::OpenPlay | MatchPhase::GoalScored { .. })
+        && matches!(k.action, PlayerActionState::Normal)
+        && (gk_spread_set(state, side) || state.gk_brain[side.index()].spread_down_until > state.tick)
+}
 /// Height band edges (mm) for [`select_dive_kind`].
 pub const DIVE_MID_MIN_Z_MM: i64 = 600;
 pub const DIVE_HIGH_MIN_Z_MM: i64 = 1_500;
@@ -1245,8 +1356,51 @@ pub const DIVE_GLOVE_LATERAL_MM: i64 = 1_000;
 /// a hands-only parry (keepers start moving 50-350 ms before contact; PES 2017 "instant reaction
 /// to shot to the side they are not expecting"). Other kinds keep the ~15 % bound.
 pub const DIVE_REFLEX_LATE_COMPRESS_MAX_TICKS: u8 = 12;
-/// Glove capsule radius (mm) at zero goalkeeping, as in `resolve_ball_contacts` (+2 mm per point).
-pub const DIVE_GLOVE_RADIUS_BASE_MM: i64 = 440;
+/// Glove capsule radius (mm) at zero goalkeeping, as in `resolve_ball_contacts` (+1 mm per point,
+/// [`dive_glove_radius_mm`]): the hand and the ball's own radius (0.11 m) around the arm line, so a
+/// keeper fully stretched touches a ball about 1.3-1.4 m from his centre of mass (glove point
+/// [`DIVE_GLOVE_LATERAL_MM`] plus this radius), a keeper's fingertip reach. It was 440 + 2 mm per
+/// point (0.6 m at 82), which let a fully stretched keeper touch a ball 1.65 m from his centre
+/// (`docs/goalkeeper-reach.md`).
+pub const DIVE_GLOVE_RADIUS_BASE_MM: i64 = 250;
+
+/// Glove capsule radius (mm) for a keeper's `goalkeeping`.
+#[inline]
+pub const fn dive_glove_radius_mm(goalkeeping: i64) -> i64 {
+    DIVE_GLOVE_RADIUS_BASE_MM + goalkeeping
+}
+
+/// Push-off ticks (0.4 s): the keeper's centre of mass reaches its peak lateral speed at take-off,
+/// after the contralateral and ipsilateral pushes (Ibrahim et al. 2019: contact times 480 and
+/// 400 ms, overlapping).
+pub const DIVE_PUSH_OFF_TICKS: i64 = 24;
+
+/// Peak lateral speed (mm/s) of the keeper's centre of mass at take-off for his `goalkeeping`:
+/// 3.2 m/s at 50 rising to 4.0 m/s at 100 (Ibrahim et al. 2019, elite Ajax keepers: the
+/// contralateral leg gives 2.7 m/s horizontal, the ipsilateral 1.2 m/s). FIFA 11: "Keepers with
+/// better diving attributes will be able to reach farther for shots."
+#[inline]
+pub fn dive_peak_speed_mm_s(goalkeeping: i64) -> i64 {
+    (3_200 + (goalkeeping - 50) * 16).clamp(2_600, 4_000)
+}
+
+/// Farthest the keeper's centre of mass can move sideways (mm) in `ticks` from the start of a
+/// dive: speed rises linearly over the push-off ([`DIVE_PUSH_OFF_TICKS`]) to the peak, then holds
+/// through the flight. So 0.25 s gives about 0.3 m, 0.5 s about 1.1 m and 0.75 s about 2.0 m at
+/// goalkeeping 80: a keeper on the bisector cannot reach a fast shot placed near the post, as in
+/// FIFA ("hit the far corners out of the keepers reach") and real football (Kerwin and Bray: 28 %
+/// of the goal cannot be protected against a 21 m/s shot from 11 m). See
+/// `docs/goalkeeper-reach.md`.
+#[inline]
+pub fn dive_max_travel_mm(goalkeeping: i64, ticks: i64) -> i64 {
+    let v = dive_peak_speed_mm_s(goalkeeping);
+    let t = ticks.max(0);
+    if t <= DIVE_PUSH_OFF_TICKS {
+        v * t * t / (2 * DIVE_PUSH_OFF_TICKS * 60)
+    } else {
+        v * (t - DIVE_PUSH_OFF_TICKS / 2) / 60
+    }
+}
 /// Minimum warped lateral speed (mm/s): even a collapse onto the ball moves the body into the fall.
 pub const DIVE_MIN_BURST_MM_S: i64 = 600;
 
@@ -1261,7 +1415,8 @@ pub fn dive_height_vz_mm_s(ball_z_mm: i64) -> u16 {
     }
 }
 
-/// Legacy peak take-off burst (mm/s) for a keeper's `goalkeeping`, the warp's upper bound.
+/// Legacy peak take-off burst (mm/s) for a keeper's `goalkeeping` (snapshots saved before
+/// `burst_mm_s` existed); the scheduler bounds the warp with [`dive_max_travel_mm`].
 pub fn dive_max_burst_mm_s(goalkeeping: i64) -> i64 {
     3_550 + goalkeeping * 8 + 600
 }
@@ -1290,7 +1445,6 @@ pub fn schedule_dive(lateral_gap_mm: i64, ball_z_mm: i64, arrival_ticks: u32, go
         }
     };
     let travel_mm = (lateral_gap_mm.abs() - DIVE_GLOVE_LATERAL_MM).max(0);
-    let max_burst = dive_max_burst_mm_s(goalkeeping);
     for &kind in candidates {
         let contact = i64::from(DIVE_CONTACT_TICKS[kind as usize]);
         let compress = if kind == DIVE_KIND_REFLEX {
@@ -1310,16 +1464,20 @@ pub fn schedule_dive(lateral_gap_mm: i64, ball_z_mm: i64, arrival_ticks: u32, go
         // The body already moves on the launch tick: contact - offset + 1 ticks of travel.
         let to_contact = (contact - start_offset + 1).max(1);
         let need = (travel_mm * 60) / to_contact;
-        // Out of reach only if even the edge of the glove capsule (radius 440 + 2 mm per
-        // goalkeeping point, as in the contact check) cannot get there at full burst.
-        let edge_travel = (travel_mm - (DIVE_GLOVE_RADIUS_BASE_MM + 2 * goalkeeping)).max(0);
-        if (edge_travel * 60) / to_contact > max_burst {
+        // Out of reach if even the edge of the glove capsule (as in the contact check) cannot get
+        // there in the time left: the body accelerates through the push-off
+        // ([`dive_max_travel_mm`]), it does not leave at full speed.
+        let max_travel = dive_max_travel_mm(goalkeeping, to_contact);
+        let edge_travel = (travel_mm - dive_glove_radius_mm(goalkeeping)).max(0);
+        if edge_travel > max_travel {
             return DivePlan::NoDive;
         }
+        // The warp's average speed, at most what the push-off allows over this dive.
+        let max_avg = ((max_travel * 60) / to_contact).max(DIVE_MIN_BURST_MM_S);
         return DivePlan::Commit {
             kind,
             start_offset: start_offset as u8,
-            burst_mm_s: need.clamp(DIVE_MIN_BURST_MM_S, max_burst) as u16,
+            burst_mm_s: need.clamp(DIVE_MIN_BURST_MM_S, max_avg) as u16,
         };
     }
     // Between the slowest fast kind's window and the reflex band: the reflex window opens soon.
@@ -1728,6 +1886,23 @@ pub fn decide_goalkeeper(
     } else {
         prev.reentry_block_ticks.saturating_sub(1)
     };
+    // Spread (see `gk_strike_cue_tick`). Set, the keeper holds the shape until the shot is over:
+    // he has committed, so he neither moves nor dives ("if the attacker takes an additional touch
+    // away to either side, the goalkeeper is very limited in what they can do", FIFA Training
+    // Centre). When it is over (blocked, past him, or no shot came), he is down for the shortest
+    // get-up of a save (0.6 s) before he moves again.
+    let reaction = gk_reaction_ticks(state.players[side.index()][0].attributes.goalkeeping as i64) as u32;
+    let was_set = prev.strike_cue_tick != 0 && state.tick >= prev.strike_cue_tick + reaction;
+    brain.strike_cue_tick = gk_strike_cue_tick(state, side, prev.strike_cue_tick);
+    if was_set && brain.strike_cue_tick == 0 {
+        brain.spread_down_until = state.tick + crate::state::GETUP_TOTAL_TICKS[crate::state::DIVE_KIND_REFLEX as usize] as u32;
+    } else if state.tick >= prev.spread_down_until {
+        brain.spread_down_until = 0;
+    }
+    let set_now = brain.strike_cue_tick != 0 && state.tick >= brain.strike_cue_tick + reaction;
+    if brain.spread_down_until > state.tick || set_now {
+        return (gk_intent(Vec2::ZERO, false, true), brain);
+    }
     (choice.intent, brain)
 }
 
@@ -2047,11 +2222,13 @@ const LONG_SHOT_BASE_SHOOTING: i64 = 55;
 const LONG_SHOT_PM_PER_POINT: i64 = 2;
 const LONG_SHOT_MAX_PM: i64 = 100;
 
-/// Shortest driven (low, fast) pass the CPU plays.
-const DRIVEN_PASS_MIN_MM: i64 = 18_000;
-/// Average ball speed of a normal ground pass and of a driven one, for the interception race.
+/// Ball speed the interception race assumes for a ground pass (17.8 m/s along the lane). The kick
+/// plays an ordinary pass slower than this (8-14 m/s averaged over its length; real build-up passes
+/// ~10 m/s), but the level margins (`pass_safety_ticks`) were calibrated by measurement with this
+/// speed. Racing the kick's real ball with the same margins halved 5v5 World Class passing (381 ->
+/// 184 a match), lowered completion (85% -> 79%) and nearly doubled the shots, so the real speed
+/// needs the margins recalibrated with it (`docs/passing-and-shooting.md`).
 const PASS_AVG_MM_S: i64 = 15_400;
-const DRIVEN_PASS_AVG_MM_S: i64 = 18_400;
 /// Horizontal speed of a lofted pass for its flight time (mm/s, estimate from the lob's launch).
 const LOB_FLIGHT_MM_S: i64 = 13_000;
 /// A lofted switch's landing point must be this many ticks beyond every opponent's reach.
@@ -2066,6 +2243,33 @@ const RECEIVE_CONTEST_TICKS: u32 = 8;
 const RECEIVE_SLOW_MM: i64 = 2_500;
 /// Beyond this distance he may sprint to get there.
 const RECEIVE_SPRINT_MM: i64 = 6_000;
+/// A receiver this close to the ball's line is on it and waits for the ball there.
+const RECEIVE_ON_LINE_MM: i64 = 500;
+/// A receiver running at least this fast (a jog) ...
+const STRIDE_MIN_SPEED_MM_S: i64 = 3_000;
+/// ... within 60 degrees of the ball's line of travel takes the pass in his stride.
+const STRIDE_ALIGN_MILLI: i64 = 500;
+/// Lowest stick (permille) of a receiver timing his run onto the ball: he slows to meet a ball
+/// that is still behind him, but keeps moving.
+const STRIDE_MIN_THROTTLE_PM: i64 = 350;
+/// A ball played into space: the earliest point of its path the receiver reaches is more than this
+/// far ahead of him (mm), the way the ball travels (`Receive::RunOn`).
+const RUN_ON_MIN_MM: i64 = 1_500;
+
+/// How the intended receiver takes a pass ([`receive_point`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Receive {
+    /// Uncontested, standing or checking back: step onto the ball's line and settle there.
+    Settle,
+    /// Uncontested and already running with the ball's line: meet it in his stride, at the
+    /// receive point when the ball gets there, `ticks` from now.
+    Stride { ticks: u32 },
+    /// Uncontested, running with the ball's line, the ball ahead of him (a through ball into
+    /// space): run on to it and take it moving at the earliest point he reaches, `ticks` from now.
+    RunOn { ticks: u32 },
+    /// An opponent can reach the ball: attack it at the earliest reachable point.
+    Contested,
+}
 
 /// Where the intended receiver of our pass in flight takes it, and whether it is contested.
 /// A receiver meets the ball and then settles to take it (FIFA 10's "Improved Trapping
@@ -2077,54 +2281,147 @@ const RECEIVE_SPRINT_MM: i64 = 6_000;
 /// every receiver sprinted onto the ball (6-9 m/s at the touch), so the ball met him at 15-26 m/s
 /// and often popped off him (`docs/passing-and-shooting.md`). The same rule for every receiver,
 /// CPU, auto-pilot or AI teammate.
-pub fn receive_point(state: &MatchState, side: TeamSide, idx: usize) -> (Vec2, bool) {
+///
+/// A receiver already running with the ball's line (a through ball into his run, a pass into
+/// space ahead of him) takes it in his stride instead: FIFA 11 receivers "take the ball into their
+/// stride" by skill and the angle and speed of the pass, and EA's tip is "Never Sprint 'Into' The
+/// Ball ... Sprinting onto the ball is fine" (`research_notes/.../passing_receiving_first_touch.md`).
+/// He runs on to the first point of the ball's path ahead of him where the ball catches him at his
+/// current pace, timing his run to get there as it does ([`receive_move`]); the ball then meets him
+/// at the difference of their speeds. A ball whose earliest reachable point is well ahead of him
+/// (played into space) he runs on to and takes moving, at that point (`Receive::RunOn`; beyond the
+/// forecast, the end of it), standing start or not.
+pub fn receive_point(state: &MatchState, side: TeamSide, idx: usize) -> (Vec2, Receive) {
     let p = &state.players[side.index()][idx];
     let waypoints = sample_ball_3d_waypoints(state);
     let low = Fp::from_milli(2_250);
-    // The receive point: of the points of the ball's path he reaches `RECEIVE_SETTLE_TICKS` early,
-    // the one closest to him, so he steps onto the line and waits there. (The earliest such point
-    // slid toward him as he moved, so he never stopped.)
-    let mut best: Option<(usize, Fp)> = None;
-    for (i, pt3) in waypoints.iter().enumerate() {
-        if pt3.z > low {
-            continue;
-        }
-        let t = (i as u32 + 1) * 4;
-        let pt = pt3.xy();
-        if estimate_ticks_to_point(p, pt) + RECEIVE_SETTLE_TICKS <= t {
-            let d = p.pos.dist(pt);
-            if best.is_none_or(|(_, bd)| d < bd) {
-                best = Some((i, d));
+    let ball_dir = state.ball.vel.xy().normalize_or_zero();
+    let run_dir = p.vel.normalize_or_zero();
+    let striding = p.vel.len() >= Fp::from_milli(STRIDE_MIN_SPEED_MM_S)
+        && run_dir.dot(ball_dir) >= Fp::from_milli(STRIDE_ALIGN_MILLI);
+    if striding {
+        // The meeting point: the first point of the ball's path, ahead of him, that the ball
+        // reaches no later than he would running on at his current pace.
+        let speed = p.vel.len();
+        let meet = waypoints.iter().enumerate().find_map(|(i, pt3)| {
+            let pt = pt3.xy();
+            let t = (i as u32 + 1) * 4;
+            let ahead = (pt - p.pos).dot(run_dir);
+            (pt3.z <= low && ahead >= speed.mul(Fp::from_ratio(i64::from(t), 60)) && estimate_ticks_to_point(p, pt) <= t)
+                .then_some((i, pt))
+        });
+        if let Some((j, pt)) = meet {
+            if !path_contested(state, side, &waypoints, j) {
+                return (pt, Receive::Stride { ticks: (j as u32 + 1) * 4 });
             }
+            return (best_intercept_from_waypoints(p, &waypoints, idx == 0).0, Receive::Contested);
         }
     }
-    let Some((j, _)) = best else {
-        return (best_intercept_from_waypoints(p, &waypoints, idx == 0).0, true);
-    };
-    // Contested: an opponent reaches the ball's path before the ball does, up to the receive point,
-    // or reaches the receive point within `RECEIVE_CONTEST_TICKS` of it.
-    for (i, pt3) in waypoints.iter().enumerate().take(j + 1) {
-        if pt3.z > low {
+    // A ball played into space for him (a through ball, a pass into his path): the earliest point of
+    // its path he reaches is ahead of him the way the ball travels. He runs on to it
+    // ("Sprinting onto the ball is fine") and takes it moving at that point, or, if it outruns the
+    // forecast, keeps running on to the end of it. A runner already running with the ball does the
+    // same.
+    let earliest = waypoints
+        .iter()
+        .enumerate()
+        .find(|(i, pt3)| pt3.z <= low && estimate_ticks_to_point(p, pt3.xy()) <= (*i as u32 + 1) * 4);
+    let into_space = earliest.is_some_and(|(_, pt3)| {
+        let to = pt3.xy() - p.pos;
+        to.len() > Fp::from_milli(RUN_ON_MIN_MM) && to.dot(ball_dir) >= to.len().mul(Fp::from_milli(STRIDE_ALIGN_MILLI))
+    });
+    if striding || into_space {
+        let run_on = earliest.or_else(|| waypoints.iter().enumerate().rev().find(|(_, pt3)| pt3.z <= low));
+        if let Some((j, pt3)) = run_on {
+            if !path_contested(state, side, &waypoints, j) {
+                return (pt3.xy(), Receive::RunOn { ticks: (j as u32 + 1) * 4 });
+            }
+            return (best_intercept_from_waypoints(p, &waypoints, idx == 0).0, Receive::Contested);
+        }
+    }
+    // The receive point: of the points of the ball's line he reaches `RECEIVE_SETTLE_TICKS` early,
+    // the one closest to him, so he steps onto the line and waits there. The line is the ball's
+    // path between its 4-tick samples, not the samples themselves: the samples shift up to 0.3 m
+    // every tick, and a receiver chasing the nearest one drifted down the line away from the ball
+    // and then ran back head-on into it. A receiver already on the line (within
+    // `RECEIVE_ON_LINE_MM`) stays there: the ball is coming to him.
+    let mut best: Option<(usize, Vec2, Fp)> = None;
+    let mut prev = (state.ball.pos, 0_u32);
+    for (i, pt3) in waypoints.iter().enumerate() {
+        let t = (i as u32 + 1) * 4;
+        let (a3, ta) = prev;
+        prev = (*pt3, t);
+        if pt3.z > low || a3.z > low {
             continue;
+        }
+        let (a, b) = (a3.xy(), pt3.xy());
+        let q = closest_on_segment(a, b, p.pos);
+        let seg = a.dist(b);
+        let tq = if seg > Fp::from_milli(5) {
+            ta + ((i64::from(t - ta) * a.dist(q).to_milli()) / seg.to_milli().max(1)).clamp(0, i64::from(t - ta)) as u32
+        } else {
+            t
+        };
+        let d = p.pos.dist(q);
+        if (d <= Fp::from_milli(RECEIVE_ON_LINE_MM) || estimate_ticks_to_point(p, q) + RECEIVE_SETTLE_TICKS <= tq)
+            && best.is_none_or(|(_, _, bd)| d < bd)
+        {
+            best = Some((i, q, d));
+        }
+    }
+    let Some((j, settle_pt, _)) = best else {
+        return (best_intercept_from_waypoints(p, &waypoints, idx == 0).0, Receive::Contested);
+    };
+    if path_contested(state, side, &waypoints, j) {
+        return (best_intercept_from_waypoints(p, &waypoints, idx == 0).0, Receive::Contested);
+    }
+    (settle_pt, Receive::Settle)
+}
+
+/// Contested: an opponent reaches the ball's path before the ball does, up to waypoint `j`, or
+/// reaches waypoint `j` within `RECEIVE_CONTEST_TICKS` of the ball.
+fn path_contested(state: &MatchState, side: TeamSide, waypoints: &[Vec3; 21], j: usize) -> bool {
+    let low = Fp::from_milli(2_250);
+    waypoints.iter().enumerate().take(j + 1).any(|(i, pt3)| {
+        if pt3.z > low {
+            return false;
         }
         let t = (i as u32 + 1) * 4;
         let margin = if i == j { RECEIVE_CONTEST_TICKS } else { 0 };
         let pt = pt3.xy();
-        if state.players[side.opponent().index()]
+        state.players[side.opponent().index()]
             .iter()
             .any(|o| !o.sent_off && estimate_ticks_to_point(o, pt) <= t + margin)
-        {
-            return (best_intercept_from_waypoints(p, &waypoints, idx == 0).0, true);
-        }
-    }
-    (waypoints[j].xy(), false)
+    })
 }
 
 /// Stick and sprint for an uncontested receiver going to `pt`: proportional speed inside
-/// `RECEIVE_SLOW_MM`, standing within 0.25 m, sprint only beyond `RECEIVE_SPRINT_MM`.
-fn receive_move(p: &PlayerState, pt: Vec2) -> (Vec2, bool) {
+/// `RECEIVE_SLOW_MM`, standing within 0.25 m, sprint only beyond `RECEIVE_SPRINT_MM`. A receiver
+/// taking the ball in stride runs at the pace that gets him to the receive point as the ball
+/// arrives, never faster than he is running now (a sprinter keeps sprinting), never below
+/// `STRIDE_MIN_THROTTLE_PM` of his running pace (`estimate_ticks_to_point`'s 5.45 m/s + 26 mm/s
+/// per Pace point). A receiver running on to a ball ahead of him (`Receive::RunOn`) never slows
+/// below his current pace and sprints when the earliest point needs it.
+pub fn receive_move(p: &PlayerState, pt: Vec2, how: Receive) -> (Vec2, bool) {
     let delta = pt - p.pos;
     let d = delta.len();
+    if let Receive::Stride { ticks } = how {
+        // Never faster than he is running now: speeding up only moves the point where the ball
+        // catches him further away.
+        let run_pace_mm_s = 5_450 + i64::from(p.attributes.pace) * 26;
+        let cur_mm_s = p.vel.len().to_milli();
+        let need_mm_s = (d.to_milli() * 60 / i64::from(ticks.max(1))).min(cur_mm_s);
+        let throttle_pm = (need_mm_s * 1_000 / run_pace_mm_s).clamp(STRIDE_MIN_THROTTLE_PM, 1_000);
+        return (delta.normalize_or_zero().scale(Fp::from_milli(throttle_pm)), need_mm_s > run_pace_mm_s);
+    }
+    if let Receive::RunOn { ticks } = how {
+        // Chasing a ball that runs away from him: at least his current pace, faster (sprinting if
+        // he must) when the earliest point needs it.
+        let run_pace_mm_s = 5_450 + i64::from(p.attributes.pace) * 26;
+        let need_mm_s = (d.to_milli() * 60 / i64::from(ticks.max(1))).max(p.vel.len().to_milli());
+        let throttle_pm = (need_mm_s * 1_000 / run_pace_mm_s).clamp(STRIDE_MIN_THROTTLE_PM, 1_000);
+        return (delta.normalize_or_zero().scale(Fp::from_milli(throttle_pm)), need_mm_s > run_pace_mm_s);
+    }
     if d <= Fp::from_milli(250) {
         return (Vec2::ZERO, false);
     }
@@ -2268,10 +2565,10 @@ pub fn compute_outfield_ai_intent(
     // 1. Active Pass Receiver Meeting: attack the incoming pass trajectory decisively!
     if let Some(ref pass) = state.ball.pass_in_flight {
         if pass.team == side && pass.intended_receiver_idx == idx {
-            let (recv_pt, contested) = receive_point(state, side, idx);
-            if !contested {
+            let (recv_pt, how) = receive_point(state, side, idx);
+            if how != Receive::Contested {
                 note_intent_target(state, side, idx, recv_pt, false); // target memory (no snap on return)
-                let (move_dir, sprint) = receive_move(p, recv_pt);
+                let (move_dir, sprint) = receive_move(p, recv_pt, how);
                 return AiMoveIntent {
                     move_dir,
                     sprint,
@@ -3298,12 +3595,7 @@ fn virtual_user_frame(
                 }
             }
             if let Some((cb_dir, _)) = best_cutback {
-                let cb_btn = if lp.driven_and_skills {
-                    BTN_PASS | BTN_FINESSE
-                } else {
-                    BTN_PASS
-                };
-                return vec_and_buttons_to_input(cb_dir, cb_dir, cb_btn);
+                return vec_and_buttons_to_input(cb_dir, cb_dir, BTN_PASS);
             }
         }
 
@@ -3441,9 +3733,9 @@ fn virtual_user_frame(
                     // The race against the interceptors at an average ball speed: the worst margin
                     // (opponent ticks minus ball ticks, along the lane and at the end point), the
                     // receiver's space, and an opponent standing in the lane at point-blank range.
-                    let race = |avg_ball_spd_mm_s: i64| -> (i32, Fp, bool) {
+                    let total_ball_ticks = ((d_cand.to_milli() * 60) / PASS_AVG_MM_S).max(4) as i32;
+                    let race = || -> (i32, Fp, bool) {
                         let mate_arrive_ticks = estimate_ticks_to_point(mate, cand_pt) as i32;
-                        let total_ball_ticks = ((d_cand.to_milli() * 60) / avg_ball_spd_mm_s).max(4) as i32;
                         let recv_ready_ticks = mate_arrive_ticks.max(total_ball_ticks);
                         let mut worst_margin_ticks: i32 = 99;
                         let mut receiver_space = Fp::from_milli(15_000);
@@ -3464,7 +3756,7 @@ fn virtual_user_frame(
                                         point_blank_blocked = true;
                                     }
                                     let closest_pt = me.pos + lane_dir.scale(proj);
-                                    let ball_t_at_proj = ((proj.to_milli() * 60) / (avg_ball_spd_mm_s + 2_400)).max(2) as i32;
+                                    let ball_t_at_proj = ((proj.to_milli() * 60) / (PASS_AVG_MM_S + 2_400)).max(2) as i32;
                                     let opp_t_to_lane = estimate_ticks_to_point(opp, closest_pt) as i32;
                                     worst_margin_ticks = worst_margin_ticks.min(opp_t_to_lane - ball_t_at_proj);
                                 }
@@ -3472,25 +3764,10 @@ fn virtual_user_frame(
                         }
                         (worst_margin_ticks, receiver_space, point_blank_blocked)
                     };
-                    let (mut worst_margin_ticks, receiver_space, point_blank_blocked) = race(PASS_AVG_MM_S);
-                    // A driven pass (low and fast) only when the pass needs its pace: a long pass
-                    // that a normal pace leaves short of the safety margin but a driven one clears.
-                    // A driven pass arrives at 17-19 m/s and is hard to control, so the CPU passed
-                    // at it by default from 11 m and a quarter of those passes bounced off the
-                    // receiver (`docs/passing-and-shooting.md`).
-                    let mut will_drive = false;
-                    if !is_through_cand
-                        && lp.driven_and_skills
-                        && d_cand >= Fp::from_milli(DRIVEN_PASS_MIN_MM)
-                        && m_idx != 0
-                        && worst_margin_ticks < tti_safety_ticks
-                    {
-                        let (m_drive, _, _) = race(DRIVEN_PASS_AVG_MM_S);
-                        if m_drive >= tti_safety_ticks {
-                            will_drive = true;
-                            worst_margin_ticks = m_drive;
-                        }
-                    }
+                    // FIFA 10-12 had one ground pass whose pace came from power and distance; the
+                    // driven ground pass first appears in FIFA 16's controls, so the CPU plays none
+                    // (`docs/passing-and-shooting.md`).
+                    let (worst_margin_ticks, receiver_space, point_blank_blocked) = race();
 
                     // A low level misreads the interceptors' race (sees passes safer than they are).
                     let misread = hash_noise(state.tick / 8, side_idx as u32 * 13 + m_idx as u32, u32::from(is_through_cand), lp.pass_read_err_ticks as i64) as i32;
@@ -3503,7 +3780,7 @@ fn virtual_user_frame(
                     let runner_safe = runner_cand && !point_blank_blocked && {
                         let dir = (cand_pt - mate.pos).normalize_or_zero();
                         let runner = crate::space::Mover::new(mate.pos, dir.scale(RUN_FORECAST_SPEED));
-                        let ball_t = Fp::from_milli(d_cand.to_milli() * 1_000 / if will_drive { DRIVEN_PASS_AVG_MM_S } else { PASS_AVG_MM_S });
+                        let ball_t = Fp::from_ratio(i64::from(total_ball_ticks), 60);
                         crate::space::control(cand_pt, ball_t, &[runner], &opp_defs) > RUNNER_PASS_CONTROL_MIN
                     };
                     let ground_safe = if runner_cand {
@@ -3578,8 +3855,6 @@ fn virtual_user_frame(
                         BTN_LOB
                     } else if is_through_cand {
                         BTN_THROUGH
-                    } else if will_drive {
-                        BTN_PASS | BTN_FINESSE
                     } else {
                         BTN_PASS
                     };
@@ -3783,9 +4058,9 @@ fn cpu_engage_move(
     let my_dist = me.pos.dist(ball_xy);
     // Our pass in flight to him: the receive rule (`receive_point`), as for every receiver.
     if state.ball.pass_in_flight.as_ref().is_some_and(|pf| pf.team == side && pf.intended_receiver_idx == ctrl_idx) {
-        let (recv_pt, contested) = receive_point(state, side, ctrl_idx);
-        if !contested {
-            let (mv, sprint) = receive_move(me, recv_pt);
+        let (recv_pt, how) = receive_point(state, side, ctrl_idx);
+        if how != Receive::Contested {
+            let (mv, sprint) = receive_move(me, recv_pt, how);
             return (mv, if sprint { BTN_SPRINT } else { 0 });
         }
     }
@@ -3799,8 +4074,18 @@ fn cpu_engage_move(
         };
     }
 
+    // A carrier standing on the ball (slower than `STILL_CARRIER_MM_S`, not a keeper holding it):
+    // contain is for a dribbler, so the defender steps in goal-side to the ball, without jockey or
+    // contain held, and the tackle timing below takes it off him. FIFA's CPU dispossesses a user who
+    // stands still on the ball; holding the contain distance against him (1.55 m off the ball, out
+    // of tackle reach) stood the two of them off for a whole match.
+    let still_carrier = state.ball.owner.is_some_and(|(o_side, o_idx)| {
+        o_side != side
+            && !(o_idx == 0 && state.ball.gk_hold_ticks > 0)
+            && state.players[o_side.index()][o_idx].vel.len() < Fp::from_milli(STILL_CARRIER_MM_S)
+    }) && my_dist <= Fp::from_milli(level_profile(difficulty).sprint_close_mm);
     let goal_side_pt = if state.ball.owner.is_some() {
-        let hold_dist = Fp::from_milli(level_profile(difficulty).contain_mm);
+        let hold_dist = Fp::from_milli(if still_carrier { STILL_CARRIER_STEP_MM } else { level_profile(difficulty).contain_mm });
         let to_own_goal = (Vec2::new(own_goal_x, Fp::ZERO) - my_intercept)
             .normalize_or_zero()
             .scale(hold_dist);
@@ -3838,11 +4123,17 @@ fn cpu_engage_move(
         || (at_sprint_speed && my_dist > sprint_close_dist.mul(Fp::from_milli(700)))
     {
         buttons |= BTN_SPRINT;
-    } else {
+    } else if !still_carrier {
         buttons |= BTN_JOCKEY | BTN_CONTAIN;
     }
     (move_dir, buttons)
 }
+
+/// A carrier slower than this (mm/s) is standing on the ball (`cpu_engage_move`).
+const STILL_CARRIER_MM_S: i64 = 800;
+/// The CPU's presser steps in to this far goal-side of a standing carrier's ball (mm): his boot
+/// (0.55 m ahead of him) is then at the ball, inside every level's tackle window and reach.
+const STILL_CARRIER_STEP_MM: i64 = 550;
 
 /// An AI teammate's challenge on the carrier in his own third (defending intelligence). FIFA 12's
 /// Teammate Contain mate "will only launch a tackle when the opportunity is right" (FIFA 12 PC
@@ -7612,7 +7903,7 @@ fn outfield_shape_intent(state: &MatchState, side: TeamSide, idx: usize) -> AiMo
             let released = matches!(run_role, RUN_PENETRATE | RUN_CALLED) && run_released(state, side, idx, run_release);
             let pass_to_me = state.ball.pass_in_flight.as_ref().is_some_and(|pf| pf.team == side && pf.intended_receiver_idx == idx);
             let recv = pass_to_me.then(|| receive_point(state, side, idx));
-            let recv_settle = recv.is_some_and(|(_, contested)| !contested);
+            let recv_settle = recv.is_some_and(|(_, how)| how == Receive::Settle);
             att_target = if let Some((pt, _)) = recv {
                 // The CPU-controlled receiver reaches this path (not the receive intent): meet the
                 // ball by the receive rule, do not keep running to the end-point.

@@ -106,7 +106,7 @@ chances (FIFA's Long Shot Taker trait).
 | `pass_err_pm` | 2500 | 2200 | 1000 | 750 | 500 |
 | `pass_pace_err_pm` | 250 | 210 | 120 | 90 | 60 |
 | `charge_err_units` | 4 | 3 | 2 | 1 | 0 |
-| `touch_adj_mm_s` | -7000 | -5500 | 0 | 0 | 0 |
+| `touch_adj_mm_s` | 0 | 0 | 0 | 0 | 0 |
 
 One-model retune (`docs/one-player-model.md`). Once the cover and second man stopped running
 through the 2.5 m engager radius on their way goal-side (the recovery line), World Class and
@@ -148,25 +148,38 @@ ahead of World Class. A pressed carrier with no pass shoots instead of dribbling
 level that reads blockers still shoots a good chance through traffic, and a shooter tries a long
 shot from 16-22 m with a chance set by his Shooting.
 
+FIFA 10-12 passing (`docs/passing-and-shooting.md`, "FIFA 10-12 passing"). Amateur's and
+Semi-Pro's first-touch penalty (`touch_adj_mm_s` -7000 and -5500 mm/s) is gone: no FIFA 10-12
+source gives a level-dependent trap error. The CPU plays no driven ground pass at any level (it was
+World Class and Legendary's, `driven_and_skills`): the driven ground pass first appears in FIFA 16.
+
 What the knobs do:
 
 - **Reaction speed.** `decision_cadence`: ticks between the on-ball CPU's pass, shot and cross
   decisions. `urgent_press`: from Professional the CPU decides at once when tightly pressed.
   `cp_react_ticks`: ticks before the press-or-fall-back decision after a turnover.
   `shape_react_pm`: how fast the team shape follows the ball. `gk_react_extra_ticks`: keeper shot
-  latency added on top of the human 10-tick floor (no level beats the floor).
+  latency added on top of the keeper's own reaction, 11-15 ticks from his Goalkeeping
+  (`ai::gk_reaction_ticks`, `docs/goalkeeper-reach.md`; no level makes a keeper faster than that).
 - **Attacking intelligence.** `pass_safety_ticks` and `pass_read_err_ticks`: the interceptor margin
   a pass must clear, and how far a low level misreads it. `see_options_pm`: how often the carrier
   sees a through ball, switch, cross or cutback (FIFA 12: "Players with high vision will see
   opportunities for through balls that others won't"); Amateur no longer has these switched off,
-  it just sees them rarely. `driven_and_skills`, `finesse_shot`, `chip_shot`: repertoire.
+  it just sees them rarely. `driven_and_skills` (taught skill moves; the CPU plays no driven ground
+  pass at any level, FIFA 10-12 had none), `finesse_shot`, `chip_shot`: repertoire.
   `run_cadence_mult`: Amateur's runners make one run in three of their chances (FIFA 12 Run
   Frequency slider). The shot gate is below.
 - **Defending intelligence.** Contain distance, sprint-to-jockey switch, presser gap, line-stepping
   error, tackle cadence and reach. `tackle_window_mm`: from Semi-Pro the CPU defender commits to a
   tackle when the ball, four ticks ahead, will sit at his boot and he faces it ("at the first sign
   of a bad touch ... move in for the ball", FIFA 11 manual; teammate contain tackles "only ... when
-  the opportunity is right", FIFA 12 manual); Amateur only lunges at the man on a timer.
+  the opportunity is right", FIFA 12 manual); Amateur only lunges at the man on a timer. Contain
+  is for a dribbler: against a carrier standing on the ball (slower than 0.8 m/s, not a keeper
+  holding it) the presser lets go of jockey and contain and steps in to 0.55 m goal-side of the
+  ball, where his boot is at the ball and the tackle timing fires (`cpu_engage_move`,
+  `STILL_CARRIER_MM_S`). Before this he held the contain distance, 1.55 m off the ball and out of
+  tackle reach, and a human who stood still on the ball kept it for the rest of the match
+  (`tests/avoidance.rs`, seed 7, from 0:17 to full time).
   `intercept_contest_ticks`: how readily a defender steps in to cut out an opponent's pass in
   flight ("the computer actually starts to move players to intercept for Pro, whereas leaves them
   walking about for Semi"). `lane_block_leash_mm`: how far a zonal holder steps into a passing
@@ -187,7 +200,11 @@ What the knobs do:
   `pass_pace_err_pm`: lateral and pace error on CPU passes ("too much button and you'll over hit.
   Too little button and the pass will fall short", Rutter, FIFA 11). `charge_err_units`: power-bar
   timing error on the CPU's charge (EA FC 26: "the CPU now powers up shots and passes the same way
-  human players do"). `touch_adj_mm_s`: Amateur and Semi-Pro receivers take heavier first touches.
+  human players do"). `touch_adj_mm_s`: a first-touch adjustment, 0 at every level. FIFA 10-12
+  had no trap error that depended on difficulty ("There was no downside last year to controlling
+  the ball. There were no errors", EA's McHardy on FIFA 12); the First Touch Control Error slider
+  first appears in FIFA 13. A low level shows in its decisions and its reading of the pass race
+  (`intercept_contest_ticks`, `pass_read_err_ticks`), not in a ball that bounces off its players.
 
 ## The human side's AI teammates and keeper
 

@@ -10,7 +10,10 @@
 //! from 1 m after the passer to 1 m before the target), outcome (completed / intercepted /
 //! miscontrol / out / other), flight_s, land_err_m (ball to target point at the outcome), by_intended
 //! (the intended receiver took it), kept_2s (the receiving side still had the ball 2 s later),
-//! recv_speed_ms (receiver speed at the outcome).
+//! recv_speed_ms (receiver speed at the outcome), recv_along_ms (the taker's velocity along the
+//! ball's direction of travel the tick before the touch: positive = moving with the ball, taking it
+//! in stride; negative = running back toward the passer), recv_back_m (how far the taker moved back
+//! toward the passer, against the pass direction, between the launch and the touch).
 #![allow(clippy::float_arithmetic)]
 
 use psfc_sim::{CpuDifficulty, FixtureSnapshot, InputFrame, MatchEventType, MatchPhase, MatchSimulation, SideController};
@@ -36,6 +39,8 @@ struct Open {
     recv: usize,
     tick: u32,
     target: (f64, f64),
+    dir: (f64, f64),
+    launch_pos: Vec<(f64, f64)>,
     row: Vec<String>,
 }
 
@@ -53,7 +58,7 @@ fn main() {
     let s1: u64 = a[4].parse().unwrap();
     let minutes: u32 = a.get(5).map_or(10, |m| m.parse().unwrap());
     let d_away = a.get(6).map_or(d, |s| lvl(s));
-    println!("seed,side,tick,kind,len_m,speed_ms,fwd_m,passer_press_m,recv_press_m,recv_to_target_m,lane_opp_m,outcome,flight_s,land_err_m,by_intended,kept_2s,recv_speed_ms,arr_ball_ms,arr_rel_ms,arr_z_m,passer_idx,passer_depth_m,launch_z_m");
+    println!("seed,side,tick,kind,len_m,speed_ms,fwd_m,passer_press_m,recv_press_m,recv_to_target_m,lane_opp_m,outcome,flight_s,land_err_m,by_intended,kept_2s,recv_speed_ms,arr_ball_ms,arr_rel_ms,arr_z_m,passer_idx,passer_depth_m,launch_z_m,recv_along_ms,recv_back_m");
     for seed in s0..=s1 {
         let mut snap = if five {
             FixtureSnapshot::sample_five_a_side(seed)
@@ -142,6 +147,15 @@ fn main() {
                             row[17] = format!("{:.1}", m(bv.x).hypot(m(bv.y)));
                             row[18] = format!("{:.1}", (m(bv.x) - m(pv.x)).hypot(m(bv.y) - m(pv.y)));
                             row[19] = format!("{:.2}", m(ps.ball.pos.z));
+                            let bl = m(bv.x).hypot(m(bv.y));
+                            if bl > 0.5 {
+                                row[23] = format!("{:.2}", (m(pv.x) * m(bv.x) + m(pv.y) * m(bv.y)) / bl);
+                            }
+                        }
+                        if s == o.side {
+                            let (lx, ly) = o.launch_pos[i];
+                            let back = -((m(p.pos.x) - lx) * o.dir.0 + (m(p.pos.y) - ly) * o.dir.1);
+                            row[24] = format!("{back:.2}");
                         }
                     }
                     if kind == "completed" {
@@ -198,8 +212,11 @@ fn main() {
                             pf.passer_idx.to_string(),
                             format!("{:.1}", pp.0 * sign + m(st.format.half_length())),
                             format!("{:.2}", m(st.ball.pos.z)),
+                            String::new(),
+                            String::new(),
                         ];
-                        open = Some(Open { side: s, passer: pf.passer_idx, recv: pf.intended_receiver_idx, tick: st.tick, target: tgt, row });
+                        let launch_pos = st.players[s].iter().map(|p| (m(p.pos.x), m(p.pos.y))).collect();
+                        open = Some(Open { side: s, passer: pf.passer_idx, recv: pf.intended_receiver_idx, tick: st.tick, target: tgt, dir: (dx, dy), launch_pos, row });
                     }
                 }
             }

@@ -620,3 +620,249 @@ fn cpu_vs_cpu_keeper_metrics_within_bounds() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Spread: the keeper reads the shooter's wind-up at close range and blocks with a spread
+// (`ai::gk_strike_cue_tick`, `ai::gk_spread_set`, `docs/goalkeeper-reach.md`).
+// ---------------------------------------------------------------------------------------------
+
+/// HOME keeper 2 m off his line, AWAY carrier (controlled) `gap_mm` in front of him with the ball.
+fn spread_lab(gap_mm: i64) -> MatchSimulation {
+    let mut sim = lab(false);
+    let hl = half_len_mm(&sim);
+    edit(&mut sim, |st| {
+        st.controlled_idx = [1, 2];
+        st.players[HOME][0].pos = Vec2::from_milli(-hl + 2_000, 0);
+        st.players[HOME][0].vel = Vec2::ZERO;
+        st.players[AWAY][2].pos = Vec2::from_milli(-hl + 2_000 + gap_mm, 0);
+        st.players[AWAY][2].vel = Vec2::ZERO;
+        st.players[AWAY][2].facing_bam = Vec2::new(Fp::from_int(-1), Fp::ZERO).to_bam();
+        st.ball.pos = Vec3::from_milli(-hl + 2_000 + gap_mm - 350, 0, 0);
+        st.ball.owner = Some((TeamSide::Away, 2));
+    });
+    sim
+}
+
+fn hold(sim: &mut MatchSimulation, away: InputFrame, ticks: u32) {
+    for _ in 0..ticks {
+        sim.tick(&[InputFrame::IDLE, away]);
+    }
+}
+
+#[test]
+fn keeper_sets_a_spread_a_reaction_after_the_wind_up_at_close_range() {
+    let shoot = InputFrame {
+        buttons: psfc_sim::input::BTN_SHOOT,
+        ..InputFrame::IDLE
+    };
+    let mut sim = spread_lab(4_000);
+    let reaction = psfc_sim::ai::gk_reaction_ticks(
+        i64::from(sim.state().players[HOME][0].attributes.goalkeeping),
+    ) as u32;
+    hold(&mut sim, shoot, 2);
+    assert!(
+        matches!(sim.state().players[AWAY][2].action, PlayerActionState::Charging { .. }),
+        "the carrier must be winding up"
+    );
+    let cue = sim.state().gk_brain[HOME].strike_cue_tick;
+    assert_ne!(cue, 0, "the keeper must read the wind-up");
+    let now = sim.state().tick;
+    hold(&mut sim, shoot, cue + reaction - 1 - now);
+    assert!(
+        !psfc_sim::ai::gk_spread_set(sim.state(), TeamSide::Home),
+        "no spread before the keeper's reaction"
+    );
+    hold(&mut sim, shoot, 1);
+    assert!(
+        psfc_sim::ai::gk_spread_set(sim.state(), TeamSide::Home),
+        "spread set a reaction after the wind-up"
+    );
+    // The step into the spread carries him a little, then he holds his ground.
+    hold(&mut sim, shoot, 14);
+    assert!(sim.state().players[HOME][0].vel.len() < Fp::from_milli(200));
+    let at = sim.state().players[HOME][0].pos;
+    hold(&mut sim, shoot, 6);
+    assert!(
+        sim.state().players[HOME][0].pos.dist(at) < Fp::from_milli(50),
+        "a set spread holds its ground"
+    );
+
+    // Beyond his spread range (a close-range shot's travel in his reaction time) he stays set to
+    // dive: 6 m is inside the coaching sources' 8 yards but a dive covers more from there.
+    let range = psfc_sim::ai::gk_spread_range_mm(i64::from(sim.state().players[HOME][0].attributes.goalkeeping));
+    assert!((3_900..=5_400).contains(&range), "spread range {range} mm");
+    let mut far = spread_lab(6_000);
+    hold(&mut far, shoot, reaction + 4);
+    assert_eq!(far.state().gk_brain[HOME].strike_cue_tick, 0);
+    assert!(!psfc_sim::ai::gk_spread_set(far.state(), TeamSide::Home));
+}
+
+/// A low 20 m/s shot passing `lateral_mm` beside the HOME keeper, struck 2 ticks ago; `cue`
+/// sets the keeper's strike cue 40 ticks back (a set spread) or clears it. Returns whether the
+/// keeper touched the ball.
+fn low_shot_past_keeper(lateral_mm: i64, cue: bool) -> bool {
+    let mut sim = lab(false);
+    let hl = half_len_mm(&sim);
+    edit(&mut sim, |st| {
+        let t = st.tick.max(60);
+        st.tick = t;
+        st.players[HOME][0].pos = Vec2::from_milli(-hl + 3_000, 0);
+        st.players[HOME][0].vel = Vec2::ZERO;
+        st.ball.pos = Vec3::from_milli(-hl + 4_800, lateral_mm, 200);
+        st.ball.prev_pos = st.ball.pos;
+        st.ball.vel = Vec3::from_milli(-20_000, 0, 0);
+        st.ball.owner = None;
+        st.ball.shot_launched_tick = t - 2;
+        st.ball.last_touch_team = Some(TeamSide::Away);
+        st.ball.last_touch_player = Some((TeamSide::Away, 2));
+        st.gk_brain[HOME].strike_cue_tick = if cue { t - 40 } else { 0 };
+    });
+    for _ in 0..8 {
+        idle(&mut sim, 1);
+        if sim.state().ball.last_touch_team == Some(TeamSide::Home) {
+            return true;
+        }
+    }
+    false
+}
+
+#[test]
+fn a_set_spread_blocks_a_low_shot_within_its_reach_and_no_further() {
+    assert!(low_shot_past_keeper(800, true), "spread must block a low shot 0.8 m beside the keeper");
+    assert!(!low_shot_past_keeper(1_250, true), "spread must not reach a low shot 1.25 m beside him");
+    assert!(
+        !low_shot_past_keeper(800, false),
+        "without the wind-up cue, a shot 0.8 m beside the keeper inside his reaction beats him"
+    );
+}
+
+#[test]
+fn keeper_who_spread_for_a_faked_shot_stays_down() {
+    let shoot = InputFrame {
+        buttons: psfc_sim::input::BTN_SHOOT,
+        ..InputFrame::IDLE
+    };
+    let fake = InputFrame {
+        buttons: psfc_sim::input::BTN_SHOOT | psfc_sim::input::BTN_PASS,
+        ..InputFrame::IDLE
+    };
+    let mut sim = spread_lab(4_000);
+    let reaction = psfc_sim::ai::gk_reaction_ticks(
+        i64::from(sim.state().players[HOME][0].attributes.goalkeeping),
+    ) as u32;
+    hold(&mut sim, shoot, reaction + 3);
+    assert!(psfc_sim::ai::gk_spread_set(sim.state(), TeamSide::Home));
+    hold(&mut sim, fake, 1);
+    hold(&mut sim, InputFrame::IDLE, 1);
+    let st = sim.state();
+    assert_eq!(st.ball.owner, Some((TeamSide::Away, 2)), "the fake keeps the ball");
+    assert!(
+        st.gk_brain[HOME].spread_down_until > st.tick + 20,
+        "a keeper who spread for a fake stays down (until {}, now {})",
+        st.gk_brain[HOME].spread_down_until,
+        st.tick
+    );
+    idle(&mut sim, 14);
+    assert!(sim.state().players[HOME][0].vel.len() < Fp::from_milli(200));
+    let at = sim.state().players[HOME][0].pos;
+    idle(&mut sim, 12);
+    assert!(sim.state().players[HOME][0].pos.dist(at) < Fp::from_milli(50), "down keeper cannot move");
+}
+
+/// A low 12 m/s shot 1.6 m beside the HOME keeper, struck 2 ticks ago 6 m in front of him: a
+/// keeper who is not committed has time to dive for it. `cue` gives him a set spread.
+fn slow_wide_shot(cue: bool) -> MatchSimulation {
+    let mut sim = lab(false);
+    let hl = half_len_mm(&sim);
+    edit(&mut sim, |st| {
+        let t = st.tick.max(60);
+        st.tick = t;
+        st.players[HOME][0].pos = Vec2::from_milli(-hl + 3_000, 0);
+        st.players[HOME][0].vel = Vec2::ZERO;
+        st.ball.pos = Vec3::from_milli(-hl + 9_000, 1_600, 200);
+        st.ball.prev_pos = st.ball.pos;
+        st.ball.vel = Vec3::from_milli(-12_000, 0, 0);
+        st.ball.owner = None;
+        st.ball.shot_launched_tick = t - 2;
+        st.ball.last_touch_team = Some(TeamSide::Away);
+        st.ball.last_touch_player = Some((TeamSide::Away, 2));
+        st.gk_brain[HOME].strike_cue_tick = if cue { t - 40 } else { 0 };
+    });
+    sim
+}
+
+#[test]
+fn a_set_spread_holds_until_the_shot_is_past_then_the_keeper_gets_up() {
+    // Not committed: the keeper dives for it.
+    let mut free = slow_wide_shot(false);
+    let mut dived = false;
+    for _ in 0..40 {
+        idle(&mut free, 1);
+        dived |= matches!(free.state().players[HOME][0].action, PlayerActionState::Diving { .. });
+    }
+    assert!(dived, "a keeper who is not in a spread dives for a shot 1.6 m beside him");
+
+    // In a set spread: he neither moves nor dives while the shot is coming at him.
+    let mut sim = slow_wide_shot(true);
+    let at = sim.state().players[HOME][0].pos;
+    let mut passed_at = None;
+    for _ in 0..40 {
+        idle(&mut sim, 1);
+        let st = sim.state();
+        let k = &st.players[HOME][0];
+        if st.ball.pos.x < k.pos.x {
+            passed_at = Some(st.tick);
+            break;
+        }
+        assert!(matches!(k.action, PlayerActionState::Normal), "a set spread does not dive");
+        assert!(k.pos.dist(at) < Fp::from_milli(50), "a set spread holds its ground");
+        assert!(psfc_sim::ai::gk_spread_set(st, TeamSide::Home));
+    }
+    let passed_at = passed_at.expect("the shot must pass the keeper");
+    // Past him: the save is over and he is down in the same shape for the 0.6 s get-up.
+    idle(&mut sim, 2);
+    let st = sim.state();
+    assert_eq!(st.gk_brain[HOME].strike_cue_tick, 0, "the cue ends once the shot is past him");
+    assert!(st.gk_brain[HOME].spread_down_until > passed_at + 30);
+    assert!(psfc_sim::ai::gk_in_spread(st, TeamSide::Home), "down, he keeps the spread shape");
+    assert!(!psfc_sim::ai::gk_spread_set(st, TeamSide::Home));
+    let until = st.gk_brain[HOME].spread_down_until;
+    let left = until.saturating_sub(sim.state().tick) + 1;
+    idle(&mut sim, left);
+    assert!(!psfc_sim::ai::gk_in_spread(sim.state(), TeamSide::Home), "after the get-up he is up");
+}
+
+#[test]
+fn a_keeper_beaten_in_a_spread_stays_down_through_the_celebration() {
+    // Found frame by frame in the browser: beaten in the spread, the keeper was walked by the
+    // celebration while still drawn in the split stance. Down he must lie still, as after a dive.
+    for off_line in [1_000, 3_000] {
+        let mut sim = slow_wide_shot(true);
+        let hl = half_len_mm(&sim);
+        edit(&mut sim, |st| st.players[HOME][0].pos = Vec2::from_milli(-hl + off_line, 0));
+        let mut goal_at = None;
+        for _ in 0..120 {
+            idle(&mut sim, 1);
+            if matches!(sim.state().phase, MatchPhase::GoalScored { .. }) {
+                goal_at = Some(sim.state().tick);
+                break;
+            }
+        }
+        let goal_at = goal_at.expect("the shot 1.6 m wide of the spread goes in");
+        let at = sim.state().players[HOME][0].pos;
+        let mut up_at = None;
+        for _ in 0..60 {
+            idle(&mut sim, 1);
+            let st = sim.state();
+            if !psfc_sim::ai::gk_in_spread(st, TeamSide::Home) {
+                up_at = Some(st.tick);
+                break;
+            }
+            assert_eq!(st.players[HOME][0].pos, at, "down in the spread, he does not drift ({off_line} mm)");
+        }
+        let up_at = up_at.expect("he gets up during the celebration");
+        assert!(up_at <= goal_at + 40, "the get-up is the 0.6 s one ({off_line} mm): {}", up_at - goal_at);
+        idle(&mut sim, 30);
+        assert!(sim.state().players[HOME][0].pos != at, "then he joins the celebration drift");
+    }
+}

@@ -2,7 +2,10 @@
 //!
 //! - An uncontested receiver settles to take the ball: before the receive rule every receiver
 //!   sprinted onto the pass (6-9 m/s at the touch) and the ball popped off him in up to 38% of
-//!   passes.
+//!   passes. Once on the ball's line he stays there (the controlled receiver's move assist used to
+//!   pull him off it and back head-on into the ball).
+//! - A receiver already running with the pass takes it in his stride (FIFA 11) instead of braking
+//!   to a stop on the line.
 //! - A pressed carrier in range with no pass shoots instead of carrying the ball at goal ("use it
 //!   or lose it"): before it, the top levels kept the ball below the chance gate until it was lost.
 
@@ -87,6 +90,98 @@ fn uncontested_pass_is_received_cleanly() {
     }
     let speed = received.expect("the receiver controls the pass");
     assert!(speed < 3.0, "receiver at {speed:.1} m/s at the touch (should have settled)");
+}
+
+/// The settled receiver does not leave the ball's line while the ball rolls to him: once within
+/// 0.5 m of where he settles, he never moves more than 0.3 m from it before the touch.
+#[test]
+fn settled_receiver_stays_on_the_line() {
+    let mut sim = cleared_pitch(CpuDifficulty::Professional);
+    edit(&mut sim, |st| {
+        st.players[0][4].pos = Vec2::from_milli(0, -6_000);
+        st.players[0][6].pos = Vec2::from_milli(0, 9_000);
+        st.ball.owner = None;
+        st.ball.pos = Vec3::from_milli(0, -5_400, 0);
+        st.ball.vel = Vec3::from_milli(0, 11_000, 0);
+        st.ball.pass_in_flight = Some(PassInFlight {
+            team: TeamSide::Home,
+            passer_idx: 4,
+            passer_id: st.players[0][4].footballer_id.clone(),
+            passer_name: String::new(),
+            intended_receiver_idx: 6,
+            target_pos: Vec2::from_milli(0, 9_000),
+            launched_tick: st.tick,
+            receiver_was_offside: false,
+        });
+        st.ball.last_touch_team = Some(TeamSide::Home);
+        st.ball.last_touch_player = Some((TeamSide::Home, 4));
+    });
+    let mut settled_at: Option<Vec2> = None;
+    let mut worst = 0.0_f64;
+    for _ in 0..180 {
+        sim.tick(&[InputFrame::IDLE, InputFrame::IDLE]);
+        let st = sim.state();
+        if st.ball.owner == Some((TeamSide::Home, 6)) {
+            break;
+        }
+        let p = &st.players[0][6];
+        match settled_at {
+            None if f(p.vel.len()) < 0.1 && st.tick > 10 => settled_at = Some(p.pos),
+            Some(at) => worst = worst.max(f(p.pos.dist(at))),
+            None => {}
+        }
+    }
+    assert!(settled_at.is_some(), "the receiver never settled");
+    assert!(worst < 0.3, "the settled receiver moved {worst:.2} m off his spot before the touch");
+    assert_eq!(sim.state().ball.owner, Some((TeamSide::Home, 6)), "the receiver controls the pass");
+}
+
+/// A runner going forward at 6 m/s, a 14 m/s through ball played into his path from 5 m behind
+/// (it catches him in about 0.7 s): he takes it in his stride (still running forward at the touch,
+/// never turning back toward it) and keeps it.
+#[test]
+fn running_receiver_takes_the_ball_in_stride() {
+    let mut sim = cleared_pitch(CpuDifficulty::Professional);
+    edit(&mut sim, |st| {
+        st.players[0][4].pos = Vec2::from_milli(-12_000, 2_000);
+        st.players[0][9].pos = Vec2::from_milli(-4_000, 0);
+        st.players[0][9].vel = Vec2::from_milli(6_000, 0);
+        st.players[0][9].facing_bam = 0;
+        st.ball.owner = None;
+        st.ball.pos = Vec3::from_milli(-9_000, 1_000, 0);
+        st.ball.vel = Vec3::from_milli(14_000, -1_000, 0);
+        st.ball.pass_in_flight = Some(PassInFlight {
+            team: TeamSide::Home,
+            passer_idx: 4,
+            passer_id: st.players[0][4].footballer_id.clone(),
+            passer_name: String::new(),
+            intended_receiver_idx: 9,
+            target_pos: Vec2::from_milli(8_000, 0),
+            launched_tick: st.tick,
+            receiver_was_offside: false,
+        });
+        st.ball.last_touch_team = Some(TeamSide::Home);
+        st.ball.last_touch_player = Some((TeamSide::Home, 4));
+    });
+    let mut touch_vel = None;
+    let mut min_forward = f64::MAX;
+    for _ in 0..240 {
+        let before = sim.state().players[0][9].vel;
+        sim.tick(&[InputFrame::IDLE, InputFrame::IDLE]);
+        if sim.state().ball.owner == Some((TeamSide::Home, 9)) {
+            touch_vel = Some(before);
+            break;
+        }
+        assert!(sim.state().ball.owner.is_none(), "someone else took the pass: {:?}", sim.state().ball.owner);
+        min_forward = min_forward.min(f(sim.state().players[0][9].vel.x));
+    }
+    let v = touch_vel.expect("the runner controls the through ball");
+    assert!(f(v.x) > 2.5, "runner at {:.1} m/s forward at the touch (should take it in stride)", f(v.x));
+    assert!(min_forward > 0.0, "the runner turned back toward the ball ({min_forward:.1} m/s forward)");
+    for _ in 0..30 {
+        sim.tick(&[InputFrame::IDLE, InputFrame::IDLE]);
+    }
+    assert_eq!(sim.state().ball.owner.map(|(s, _)| s), Some(TeamSide::Home), "the touch kept the ball");
 }
 
 /// A World Class carrier 14 m out, central, a defender 1.5 m goal-side, nobody to pass to: he

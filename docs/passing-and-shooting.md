@@ -58,7 +58,8 @@ list "Less Linear attack - ex. lobbed through ball over the top" among their goa
    receiver.
 2. **Driven only when the pass needs it.** The interception race runs at normal pace first. A pass
    is driven only if it is 18 m or longer (`DRIVEN_PASS_MIN_MM`), normal pace leaves it short of
-   the safety margin, and driven pace clears it.
+   the safety margin, and driven pace clears it. (Superseded: the CPU now plays no driven ground
+   pass at all, see "FIFA 10-12 passing" below.)
 3. **A lofted switch only to a free receiver.** The receiver must reach the landing point within
    the ball's flight time (at 13 m/s, `LOB_FLIGHT_MM_S`), and every opponent's time to it must be
    more than the flight time plus `LOB_FREE_TICKS` (12).
@@ -248,36 +249,136 @@ on seeds 13-24 it is 1.09 and 0.99 (main 1.04 and 1.10), so seeds 1-12 are a dra
 a split between the two paths, which share every rule changed here
 (`-parity-11v11-professional-seeds13-24-human-{home,away}.json`).
 
+## FIFA 10-12 passing
+
+A second pass over the same code, this time against what FIFA 10-12 actually did
+(`research_notes/FIFA 10-12 passing shooting and difficulty/passing_receiving_first_touch.md`).
+Three things in the sim were not in those games.
+
+**What FIFA 10-12 do.**
+
+- **No driven ground pass.** The ground pass, the through ball and the lob take their pace from the
+  power bar and the passer's Short and Long Passing. The Driven Ground Pass input first appears in
+  FIFA 16's control list; FIFA 11 added driven *lobs*, not driven ground passes.
+- **The receiver takes it in his stride.** FIFA 10 rewrote trapping from "earliest" to "easiest":
+  when no defender threatens the ball the receiver goes where it is easiest to control, and may
+  "back off" along its line; when one does, he goes to the earliest point. FIFA 11 reviewers
+  describe receivers who "take the ball into their stride", and EA's later tip is "Never Sprint
+  'Into' The Ball ... Sprinting onto the ball is fine though" (FIFA 13).
+- **No level-dependent trap error.** "There was no downside last year to controlling the ball. There
+  were no errors" (EA's McHardy, selling FIFA 13's first touch against FIFA 12). A ball got away
+  only when it was over-hit, in the air to a poor controller, met by a receiver sprinting into it,
+  contested at the moment of arrival, or played first time. The First Touch Control Error slider
+  first appears in FIFA 13.
+
+**The changes.**
+
+1. **The CPU plays no driven ground pass** at any level (it was World Class and Legendary's for
+   passes of 18 m or more). The pass buttons are ground pass, through ball and lob; the cutback is a
+   ground pass. The kick itself is unchanged: an ordinary ground pass arrives at 5.2-10 m/s, so it
+   travels at about 8-14 m/s averaged over its length (`ground_pass_launch_speed` in `sim.rs`).
+2. **A running receiver takes the ball in his stride** (`ai::receive_point`, `Receive::Stride`). If
+   he is already moving at 3 m/s or more within 60 degrees of the ball's direction (a ball played
+   into his run), he keeps running and meets the ball where it catches him up: the first point of
+   its path (below the low-ball height) that is at least as far ahead of him as he would run at his
+   current speed by the time the ball gets there, and that he can reach in that time.
+   `ai::receive_move` keeps him on that line at a throttle that brings him there with the ball,
+   never faster than he is already running and never below 35% of his pace. A ball whose earliest
+   reachable point is more than 1.5 m ahead of him the way it travels (`RUN_ON_MIN_MM`, a ball into
+   space) he runs on to and takes moving at that point, standing start or not (`Receive::RunOn`).
+   Contested, he attacks the ball as before.
+3. **A standing receiver settles on the ball's line, not on a sample of it.** The settle point was
+   the nearest of the ball's path samples taken every 4 ticks. As the ball rolled, the samples
+   shifted every tick and the point jumped up and down the line, so the receiver drifted away from
+   the ball and then ran back at it. It is now the closest point on the continuous path, and a
+   receiver already within 0.5 m of the line (`RECEIVE_ON_LINE_MM`) holds where he is.
+4. **The human side's controlled receiver uses the same rule.** The move assist on a controlled
+   player with our pass in flight to him steered him to the pass's target point and, inside 4.2 m of
+   the ball, to a point between the ball and that target (off the line he had settled on, then
+   head-on into the ball); once there it turned him to face the ball every tick. It now uses `receive_point` and `receive_move`, as AI teammates
+   and the CPU do. The facing snap is gone: it made a settled receiver twitch 21 degrees a tick
+   (idle twitch in `tests/team_shape.rs` 1.01% → 0.04%, bound 1%).
+5. **No level-dependent first touch.** `touch_adj_mm_s` is 0 at every level (Amateur -7000 and
+   Semi-Pro -5500 mm/s before).
+
+**Tried and reverted: racing the real ball.** The CPU's interception race assumes a ground pass
+travels at 15.4 m/s (17.8 m/s along the lane, `PASS_AVG_MM_S`), faster than the 8-14 m/s the kick
+actually gives an ordinary pass. Racing the real speed with the same level margins halved 5v5
+World Class passing (381 → 184 passes a match), cut completion from 85% to 79% and nearly doubled
+the shots, because almost no pass then cleared the margins. The margins
+(`pass_safety_ticks`) were calibrated by measurement with the faster speed, so the two have to be
+recalibrated together; until then the race keeps 15.4 m/s.
+
+**Tried and reverted: running on to every through ball.** After the receive rule, a through ball's
+taker is still moving with the ball at more than 2 m/s on 7-9% of completed through balls (main:
+42-48%, mostly receivers drifting down the ball's line). The trace of every through ball (seeds 1-2,
+5v5, Professional) shows why: the threat test (`path_contested`) calls about three in four of them
+contested at the kick, and a contested receiver attacks the earliest point of the path he can
+reach, which for a runner the ball is coming up behind is back toward the passer, at about 8 m/s.
+Two changes were measured and reverted (seeds 1-3, Professional):
+
+| change | through balls completed, 5v5 / 11v11 | all passes completed | intercepted |
+|---|---:|---:|---:|
+| this branch | 80% / 83% | 86% / 85% | 13% / 14% |
+| run on to every ball whose target is ahead of the receiver, sprint if raced | 55% / 56% | 75% / 73% | 24% / 27% |
+| the same, and the threat test only from the first point the receiver can reach | 57% / 65% | 76% / 76% | 24% / 24% |
+
+The CPU aims its through balls 5-8 m ahead of the runner, at points a defender reaches first unless
+the runner comes back for the ball. A runner who keeps running on, as in FIFA, loses the ball. The
+fix belongs in the through-ball target choice, not in the receive rule.
+
+**Before and after.** CPU v CPU, both sides at the same level, seeds 1-6, 6-minute matches
+(`psfc-replay/examples/passdiag.rs`; "main" is the branch point, "new" this change). Receiver
+columns are for completed passes, measured the tick before the touch. "Moving with the ball" and
+"moving back at the ball" are the taker's velocity along the ball's direction of travel.
+
+| format | level | build | passes/match | completed | intercepted | bounced off receiver | kept 2 s | receiver speed at touch (median) | ball-receiver closing speed (median) | receiver moving with the ball >2 m/s | receiver moving back at the ball >4 m/s | ran back >3 m |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 5v5 | amateur | main | 156 | 76% | 11% | 11.8% | 60% | 4.2 | 9.6 | 24% | 28% | 15% |
+| 5v5 | amateur | new | 169 | 88% | 11% | 0.1% | 70% | 1.5 | 10.1 | 2% | 28% | 27% |
+| 5v5 | professional | main | 166 | 84% | 15% | 0.4% | 59% | 4.8 | 10.8 | 22% | 37% | 20% |
+| 5v5 | professional | new | 185 | 86% | 13% | 0.3% | 61% | 3.0 | 10.4 | 4% | 31% | 18% |
+| 5v5 | world_class | main | 189 | 84% | 14% | 0.6% | 58% | 4.8 | 10.7 | 23% | 33% | 14% |
+| 5v5 | world_class | new | 192 | 86% | 13% | 0.1% | 58% | 2.4 | 10.1 | 4% | 30% | 16% |
+| 5v5 | legendary | main | 191 | 85% | 13% | 0.7% | 56% | 4.8 | 10.7 | 24% | 34% | 14% |
+| 5v5 | legendary | new | 194 | 87% | 12% | 0.1% | 60% | 1.9 | 9.8 | 5% | 27% | 14% |
+| 11v11 | amateur | main | 149 | 76% | 14% | 9.3% | 63% | 4.3 | 9.0 | 29% | 24% | 12% |
+| 11v11 | amateur | new | 152 | 84% | 15% | 0.2% | 68% | 1.4 | 10.3 | 3% | 25% | 24% |
+| 11v11 | professional | main | 162 | 85% | 14% | 0.2% | 66% | 4.7 | 9.4 | 29% | 31% | 16% |
+| 11v11 | professional | new | 174 | 85% | 14% | 0.2% | 68% | 1.5 | 9.6 | 4% | 24% | 18% |
+| 11v11 | world_class | main | 172 | 87% | 12% | 1.0% | 71% | 4.5 | 10.0 | 25% | 29% | 15% |
+| 11v11 | world_class | new | 182 | 87% | 12% | 0.4% | 69% | 1.4 | 9.3 | 4% | 23% | 18% |
+| 11v11 | legendary | main | 185 | 88% | 11% | 0.6% | 71% | 4.5 | 9.8 | 25% | 27% | 13% |
+| 11v11 | legendary | new | 196 | 89% | 11% | 0.3% | 69% | 1.4 | 9.0 | 4% | 23% | 16% |
+
+- **Completion is up at every level, most at Amateur** (76% → 88% in 5v5, 76% → 85% in 11v11),
+  because Amateur's passes no longer bounce off the receiver (11.8% and 9.3% of passes → 0.1-0.2%):
+  that was the level's trap penalty, which FIFA 10-12 did not have.
+- **Receivers meet the ball slower**: 1.4-2.5 m/s at the touch against 4.2-4.8 m/s, and fewer run
+  back at it faster than 4 m/s (23-31% against 24-37%). More of them come back toward the passer
+  by 3 m or more before the touch (15-25% against 12-20%), most at Amateur: the "earliest point"
+  rule when a defender threatens the pass, as in FIFA 10.
+- **Fewer passes are taken on the run** (2-5% of completed passes moving with the ball at more than
+  2 m/s, against 22-29%). Most of main's were the drift artifact of change 3, receivers sliding
+  down the line ahead of the ball; but through balls are not yet taken in stride as in FIFA (see
+  the reverted experiment above).
+
 ## Still open
 
-- **Keepers stop almost every shot from 12-16.5 m, and 11v11 goals fell.** Walking the ball in was
-  ugly, but it scored: from inside 9 m, 84-89% of shots on target went in. The shots that replace
-  it come from 9-16.5 m, where the keeper saves most of them. Share of on-target shots scored,
-  Professional to Legendary pooled, seeds 1-6 (`shotdiag`):
-
-  | format | build | 0-9 m | 9-12 m | 12-16.5 m | beyond 16.5 m |
-  |---|---|---:|---:|---:|---:|
-  | 5v5 | main | 89% | 51% | 24% | 0% |
-  | 5v5 | now | 77% | 38% | 6% | 0% |
-  | 11v11 | main | 84% | 35% | 0% | 0% |
-  | 11v11 | now | 68% | 42% | 9% | 0% |
-
-  Real football scores about 28-35% of shots on target overall, and the target this project set is
-  a 65-72% save rate (`research_notes/FIFA keeper recovery contact and flow/match_flow_and_shot_selection.md`).
-  Same-level 11v11 goals per team, seeds 1-12: Professional 1.88 → 1.08, World Class 1.17 → 0.50,
-  Legendary 0.83 → 0.75. The quick release is not the cause: at 7 units instead of 4 they are 1.12,
-  0.71 and 0.96. The keeper's dive model (`ai::gk_shot_save`: reach 1.85 m + 12 mm per Goalkeeping
-  point, reflex floor 10 ticks) is the next thing to calibrate against real save rates by distance.
-- **11v11 World Class over Professional is the thinnest step:** +0.12 and +0.17 a match on the two
-  seed sets (main +0.71 and +0.54). Professional gained most from the shooting fix: its sure chance
-  had been the strictest (320). World Class shot error 600 (was 800) lifts the step to +0.46 on
-  seeds 1-12 but cuts Legendary over World Class to +0.25, so World Class keeps 800: Legendary
-  clearly ahead came first.
-- **5v5 Professional takes 19.9 shots a team** (band 8-12; main 13.6). Most of the added shots are
+- **Keepers stopped almost every shot from 12-16.5 m** once walking the ball in was gone (main
+  saved 93-94% of them in both formats). The keeper's reach, reaction and close-range spread are
+  now modelled on real keepers and coaching sources, and the save share by distance is in
+  `docs/goalkeeper-reach.md`: 71-73% from 12-16.5 m, 47% from 6-12 m.
+- **The thinnest ladder steps are now at the bottom.** With the keeper change (seeds 1-12, both
+  orientations, goal difference a match, main → now): 11v11 Semi-Pro over Amateur +1.29 → +0.83,
+  World Class over Professional +0.12 → +0.42, Legendary over World Class +0.62 → +1.62; 5v5
+  Semi-Pro over Amateur +1.04 → +0.67, the other steps +1.25 to +2.83. Every higher level still
+  wins more than it loses.
+- **5v5 Professional takes 16.8 shots a team** (band 8-12; main 19.9). Most of the added shots are
   chances of 60-90 permille, which score about 6-12% of the time, close to a real shot from the edge
   of the area.
-- **On target at the top** is above the bands now that Legendary finishes cleanly: 5v5 70% and
-  11v11 61% (bands 40-50% and 45-55%).
+- **On target at the top** is above the bands now that Legendary finishes cleanly: 5v5 66% and
+  11v11 62% (bands 40-50% and 45-55%).
 
 ## Tests
 
