@@ -3153,8 +3153,10 @@ function createPitchPbrMaps(pitchLen, pitchWid, fmt, maxAnisotropy) {
   const boxD = (fmt.penalty_box_depth_mm || 11500) / 1000;
   const boxHW = (fmt.penalty_box_width_mm || 26000) / 2000;
   const goalHW = (fmt.goal_width_mm || 7320) / 2000;
-  const sixD = Math.min(boxD * 0.42, 5.5);
-  const sixHW = goalHW + (pitchLen > 80 ? 5.5 : 2.2);
+  // The sim's goal area (`MatchFormat::goal_area_depth_mm`, `GkGeo::ga_hw`): a third of the
+  // penalty-area depth, reaching that far beyond each post (Law 1's 5.5 m on the 11v11 pitch).
+  const sixD = boxD / 3;
+  const sixHW = goalHW + sixD;
 
   for (const sign of [-1, 1]) {
     const goalLineX = sign * halfL;
@@ -7677,6 +7679,8 @@ function buildStadiumWorld(snapshot, maxAnisotropy, glowTex) {
     halfW,
     pitchLen,
     pitchWid,
+    // The sim's restart distance (`MatchFormat::restart_distance_mm`: the centre-circle radius).
+    restartDist: (fmt.center_circle_radius_mm || 9150) / 1000,
     pitchMat,
     grassField,
     jumbotron,
@@ -8132,7 +8136,8 @@ export class ClassicFifa3DEngine {
     this.keyLight.shadow.camera.updateProjectionMatrix();
 
     const pps = snapshot.format.players_per_side;
-    const playerScale = pps <= 6 ? 1.0 : 0.97;
+    // One footballer in every format: the same body size in 5v5 and 11v11.
+    const playerScale = 1.0;
     const kits = this.stadiumData.kits;
 
     for (let side = 0; side < 2; side++) {
@@ -8218,7 +8223,8 @@ export class ClassicFifa3DEngine {
       : side === 0
         ? kits.homeOutfield
         : kits.awayOutfield;
-    const playerScale = pps <= 6 ? 1.0 : 0.97;
+    // One footballer in every format: the same body size in 5v5 and 11v11.
+    const playerScale = 1.0;
 
     const nextActor = createFootballerActor({
       kit,
@@ -8500,7 +8506,8 @@ export class ClassicFifa3DEngine {
       }
 
       const showHudIndicators = this.viewMode === "match" && !(replayOpts && replayOpts.active);
-      const wallTargetDist = pitchLen > 80 ? 9.15 : 4.6;
+      // Same distance the sim enforces (`MatchFormat::restart_distance_mm`).
+      const wallTargetDist = this.stadiumData.restartDist;
       let spTakerCharge = 0;
 
       const actorCount = Math.min(pps * 2, this.actors.length);
@@ -8717,35 +8724,22 @@ export class ClassicFifa3DEngine {
           const spRad = (spAimBam * Math.PI * 2) / 65536;
           const dirX = Math.cos(spRad);
           const dirY = Math.sin(spRad);
-          const is11Sp = pitchLen > 80;
           const attSign = ownerSide === 0 ? Math.sign(gk1X || 1) : Math.sign(gk0X || -1);
 
           let landX = ballX + dirX * 9.0;
           let landY = ballY + dirY * 9.0;
           if (phase === 2) {
             // Throw-In landing zone (`5.5m..17.5m` infield along clamped aim, >= 1.85m inside touchline!)
-            const dThrow = (is11Sp ? 7.2 : 5.8) + spTakerCharge * (is11Sp ? 11.5 : 8.8);
+            // The sim's throw distance (`execute_throw_in`): 4.5 m + 18.5 m per full charge, the
+            // thrower's arm, the same in every format.
+            const dThrow = 4.5 + spTakerCharge * 18.5;
             landX = Math.max(-(halfL - 1.5), Math.min(halfL - 1.5, ballX + dirX * dThrow));
             landY = Math.max(-(halfW - 1.85), Math.min(halfW - 1.85, ballY + dirY * dThrow));
-          } else if (phase === 3) {
-            // Corner Kick box target zone (Near Post -> Penalty Corridor -> Far Post as charge rises!)
-            const ySign = ballY >= 0 ? 1 : -1;
-            const baseDepth = is11Sp ? 7.8 : 5.4;
-            const goalHW = leftGoal.goalHW || 2.0;
-            const ySpan = goalHW * (is11Sp ? 1.35 : 1.15);
-            const zoneY =
-              spTakerCharge < 0.04
-                ? ySign * ySpan * 0.25
-                : spTakerCharge < 0.36
-                  ? ySign * ySpan * 0.78
-                  : spTakerCharge <= 0.72
-                    ? -ySign * ySpan * 0.12
-                    : -ySign * ySpan * 0.88;
-            const depthNudge = Math.max(-1.6, Math.min(2.0, (-dirX * attSign - 0.35) * 3.6));
-            landX = attSign * halfL - attSign * (baseDepth + depthNudge);
-            landY = Math.max(-(halfW - 1.8), Math.min(halfW - 1.8, zoneY));
           } else {
-            const dKick = (is11Sp ? 12.0 : 8.5) + spTakerCharge * (is11Sp ? 14.0 : 9.5);
+            // Corner and free-kick passes land where the sim sends them: along the aim, at the
+            // power-bar distance (`PASS_POWER_BASE_MM` 4.5 m + charge x `PASS_POWER_SPAN_MM`
+            // 28.5 m in sim.rs `execute_kick`), the footballer's leg in every format.
+            const dKick = 4.5 + spTakerCharge * 28.5;
             landX = Math.max(-(halfL + 0.5), Math.min(halfL + 0.5, ballX + dirX * dKick));
             landY = Math.max(-(halfW - 1.2), Math.min(halfW - 1.2, ballY + dirY * dKick));
           }
@@ -8760,7 +8754,7 @@ export class ClassicFifa3DEngine {
           const dy = landY - ballY;
           const chordYaw = Math.atan2(dx, dy);
           // Lateral in-swinging arc bow on Corner Kicks (`phase === 3`)
-          const bowX = phase === 3 ? -attSign * (is11Sp ? 1.85 : 1.15) : 0;
+          const bowX = phase === 3 ? -attSign * Math.min(1.85, Math.hypot(dx, dy) * 0.07) : 0;
           for (let i = 0; i < this.spDashes.length; i++) {
             const u = (i + 1) / (this.spDashes.length + 1);
             const arcWeight = 4 * u * (1 - u);
@@ -8968,8 +8962,8 @@ export class ClassicFifa3DEngine {
           0.52,
           ballY - ySign * (is11 ? 5.2 : 4.0),
         ];
-      } else if (is11 && phase === 3 && Math.abs(ballX) > halfL * 0.72 && Math.abs(ballY) > halfW * 0.65) {
-        // Authentic Behind-the-Corner-Taker Set-Piece Camera (`IMG_0351.jpeg` — 11v11 corners; 5v5 Rush keeps live gameplay camera!)
+      } else if (phase === 3 && Math.abs(ballX) > halfL * 0.72 && Math.abs(ballY) > halfW * 0.65) {
+        // Behind-the-corner-taker set-piece camera (`IMG_0351.jpeg`), in every format.
         setPieceCamKey = 3;
         const penSpotX = Math.sign(ballX) * (halfL - 11.0);
         const dx = penSpotX - ballX;
@@ -8987,8 +8981,8 @@ export class ClassicFifa3DEngine {
           Math.max(-maxBowlZNorth, Math.min(maxBowlZSouth, ballY - uz * 5.2 * zScale + pz * 0.95)),
         ];
         targetLook = [ballX + ux * 7.6, 0.55, ballY + uz * 7.6];
-      } else if (phase === 6 || (is11 && phase === 5 && distToAttGoal < halfL * 0.92)) {
-        // Authentic Behind-the-Penalty / 11v11 Direct-FK Camera (in 5v5 Rush, Indirect FKs stay on live gameplay camera!)
+      } else if (phase === 6 || (phase === 5 && distToAttGoal < halfL * 0.92)) {
+        // Behind-the-penalty / free-kick camera, in every format.
         setPieceCamKey = phase;
         const dx = targetGoalX - ballX;
         const dz = -ballY;

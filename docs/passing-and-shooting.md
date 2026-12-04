@@ -58,7 +58,8 @@ list "Less Linear attack - ex. lobbed through ball over the top" among their goa
    receiver.
 2. **Driven only when the pass needs it.** The interception race runs at normal pace first. A pass
    is driven only if it is 18 m or longer (`DRIVEN_PASS_MIN_MM`), normal pace leaves it short of
-   the safety margin, and driven pace clears it.
+   the safety margin, and driven pace clears it. (Superseded: the CPU now plays no driven ground
+   pass at all, see "FIFA 10-12 passing" below.)
 3. **A lofted switch only to a free receiver.** The receiver must reach the landing point within
    the ball's flight time (at 13 m/s, `LOB_FLIGHT_MM_S`), and every opponent's time to it must be
    more than the flight time plus `LOB_FREE_TICKS` (12).
@@ -247,6 +248,86 @@ Class and 11v11 World Class. 11v11 Professional read 1.45 for shots and 1.54 for
 on seeds 13-24 it is 1.09 and 0.99 (main 1.04 and 1.10), so seeds 1-12 are a draw of the seeds, not
 a split between the two paths, which share every rule changed here
 (`-parity-11v11-professional-seeds13-24-human-{home,away}.json`).
+
+## FIFA 10-12 passing
+
+A second pass over the same code, this time against what FIFA 10-12 actually did
+(`research_notes/FIFA 10-12 passing shooting and difficulty/passing_receiving_first_touch.md`).
+Three things in the sim were not in those games.
+
+**What FIFA 10-12 do.**
+
+- **No driven ground pass.** The ground pass, the through ball and the lob take their pace from the
+  power bar and the passer's Short and Long Passing. The Driven Ground Pass input first appears in
+  FIFA 16's control list; FIFA 11 added driven *lobs*, not driven ground passes.
+- **The receiver takes it in his stride.** FIFA 10 rewrote trapping from "earliest" to "easiest":
+  when no defender threatens the ball the receiver goes where it is easiest to control, and may
+  "back off" along its line; when one does, he goes to the earliest point. FIFA 11 reviewers
+  describe receivers who "take the ball into their stride", and EA's later tip is "Never Sprint
+  'Into' The Ball ... Sprinting onto the ball is fine though" (FIFA 13).
+- **No level-dependent trap error.** "There was no downside last year to controlling the ball. There
+  were no errors" (EA's McHardy, selling FIFA 13's first touch against FIFA 12). A ball got away
+  only when it was over-hit, in the air to a poor controller, met by a receiver sprinting into it,
+  contested at the moment of arrival, or played first time. The First Touch Control Error slider
+  first appears in FIFA 13.
+
+**The changes.**
+
+1. **The CPU plays no driven ground pass** at any level (it was World Class and Legendary's for
+   passes of 18 m or more). The pass buttons are ground pass, through ball and lob; the cutback is a
+   ground pass. The kick itself is unchanged: an ordinary ground pass arrives at 5.2-10 m/s, so it
+   travels at about 8-14 m/s averaged over its length (`ground_pass_launch_speed` in `sim.rs`).
+2. **A running receiver takes the ball in his stride** (`ai::receive_point`, `Receive::Stride`). If
+   he is already moving at 3 m/s or more within 60 degrees of the ball's direction (a ball played
+   into his run), he keeps running and meets the ball where it catches him up: the first point of
+   its path (below the low-ball height) that is at least as far ahead of him as he would run at his
+   current speed by the time the ball gets there, and that he can reach in that time.
+   `ai::receive_move` keeps him on that line at a throttle that brings him there with the ball,
+   never faster than he is already running and never below 35% of his pace. A ball whose earliest
+   reachable point is more than 1.5 m ahead of him the way it travels (`RUN_ON_MIN_MM`, a ball into
+   space) he runs on to and takes moving at that point, standing start or not (`Receive::RunOn`).
+   Contested, he attacks the ball as before.
+3. **A standing receiver settles on the ball's line, not on a sample of it.** The settle point was
+   the nearest of the ball's path samples taken every 4 ticks. As the ball rolled, the samples
+   shifted every tick and the point jumped up and down the line, so the receiver drifted away from
+   the ball and then ran back at it. It is now the closest point on the continuous path, and a
+   receiver already within 0.5 m of the line (`RECEIVE_ON_LINE_MM`) holds where he is.
+4. **The human side's controlled receiver uses the same rule.** The move assist on a controlled
+   player with our pass in flight to him steered him to the pass's target point and, inside 4.2 m of
+   the ball, to a point between the ball and that target (off the line he had settled on, then
+   head-on into the ball); once there it turned him to face the ball every tick. It now uses `receive_point` and `receive_move`, as AI teammates
+   and the CPU do. The facing snap is gone: it made a settled receiver twitch 21 degrees a tick
+   (idle twitch in `tests/team_shape.rs` 1.01% → 0.04%, bound 1%).
+5. **No level-dependent first touch.** `touch_adj_mm_s` is 0 at every level (Amateur -7000 and
+   Semi-Pro -5500 mm/s before).
+
+**Tried and reverted: racing the real ball.** The CPU's interception race assumes a ground pass
+travels at 15.4 m/s (17.8 m/s along the lane, `PASS_AVG_MM_S`), faster than the 8-14 m/s the kick
+actually gives an ordinary pass. Racing the real speed with the same level margins halved 5v5
+World Class passing (381 → 184 passes a match), cut completion from 85% to 79% and nearly doubled
+the shots, because almost no pass then cleared the margins. The margins
+(`pass_safety_ticks`) were calibrated by measurement with the faster speed, so the two have to be
+recalibrated together; until then the race keeps 15.4 m/s.
+
+**Tried and reverted: running on to every through ball.** After the receive rule, a through ball's
+taker is still moving with the ball at more than 2 m/s on 7-9% of completed through balls (main:
+42-48%, mostly receivers drifting down the ball's line). The trace of every through ball (seeds 1-2,
+5v5, Professional) shows why: the threat test (`path_contested`) calls about three in four of them
+contested at the kick, and a contested receiver attacks the earliest point of the path he can
+reach, which for a runner the ball is coming up behind is back toward the passer, at about 8 m/s.
+Two changes were measured and reverted (seeds 1-3, Professional):
+
+| change | through balls completed, 5v5 / 11v11 | all passes completed | intercepted |
+|---|---:|---:|---:|
+| this branch | 80% / 83% | 86% / 85% | 13% / 14% |
+| run on to every ball whose target is ahead of the receiver, sprint if raced | 55% / 56% | 75% / 73% | 24% / 27% |
+| the same, and the threat test only from the first point the receiver can reach | 57% / 65% | 76% / 76% | 24% / 24% |
+
+The CPU aims its through balls 5-8 m ahead of the runner, at points a defender reaches first unless
+the runner comes back for the ball. A runner who keeps running on, as in FIFA, loses the ball. The
+fix belongs in the through-ball target choice, not in the receive rule.
+
+PASS_RESULTS
 
 ## Still open
 

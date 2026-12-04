@@ -3581,6 +3581,8 @@ impl MatchSimulation {
                     .as_ref()
                     .filter(|pf| pf.team == side && pf.intended_receiver_idx == idx && ball_is_loose)
                     .map(|pf| pf.target_pos);
+                // Where and how he takes it: the receive rule every receiver uses (`ai::receive_point`).
+                let my_receive = my_pass_target.map(|_| crate::ai::receive_point(&self.state, side, idx));
                 let is_open_play = matches!(self.state.phase, MatchPhase::OpenPlay);
                 let pitch_half_len = self.state.format.half_length();
                 let own_box_depth = self.state.format.penalty_box_depth();
@@ -4320,32 +4322,29 @@ impl MatchSimulation {
                             }
                         }
                     } else if is_controlled && !has_ball && !is_gk && !super_cancel_now {
-                        if let Some(pf_target) = my_pass_target {
-                            let d_ball_now = p.pos.dist(ball_xy_now);
-                            let meet_pt = if d_ball_now < Fp::from_milli(4_200) {
-                                pred_ball_xy.lerp(pf_target, Fp::from_milli(380))
+                        if let Some((recv_pt, how)) = my_receive {
+                            // The controlled receiver with an idle stick is moved by the receive
+                            // rule (FIFA 10's trapping system "controls how the player moves and
+                            // controls the ball"), the same rule the CPU's receiver follows. It
+                            // used to steer him to the pass's target point and, inside 4.2 m of the
+                            // ball, to a point between the ball and that target: off the line he
+                            // had settled on, then back head-on into the ball.
+                            let (assist_dir, _) = if how == crate::ai::Receive::Contested {
+                                ((recv_pt - p.pos).normalize_or_zero(), true)
                             } else {
-                                pf_target
+                                crate::ai::receive_move(p, recv_pt, how)
                             };
-                            let to_meet = meet_pt - p.pos;
-                            let d_meet = to_meet.len();
-                            if d_meet > Fp::from_milli(180) {
-                                let meet_dir = to_meet.normalize_or_zero();
-                                if move_dir.len() <= Fp::from_milli(155) {
-                                    let scale = if d_meet > Fp::from_milli(900) {
-                                        Fp::from_milli(940)
-                                    } else {
-                                        Fp::from_milli(650)
-                                    };
-                                    move_dir = meet_dir.scale(scale);
-                                } else if move_dir.normalize_or_zero().dot(meet_dir) > Fp::from_milli(-250) {
-                                    move_dir = (move_dir.scale(Fp::from_milli(640))
-                                        + meet_dir.scale(Fp::from_milli(360)))
+                            if move_dir.len() <= Fp::from_milli(155) {
+                                move_dir = assist_dir;
+                            } else if assist_dir != Vec2::ZERO
+                                && move_dir.normalize_or_zero().dot(assist_dir.normalize_or_zero()) > Fp::from_milli(-250)
+                            {
+                                move_dir = (move_dir.scale(Fp::from_milli(640)) + assist_dir.scale(Fp::from_milli(360)))
                                     .clamp_len(Fp::ONE);
-                                }
-                            } else if move_dir.len() <= Fp::from_milli(155) {
-                                p.facing_bam = (ball_xy_now - p.pos).to_bam();
                             }
+                            // His facing is left to the turn logic: snapping it to the ball here
+                            // while the turn logic rotated it back made a settled receiver twitch
+                            // 21 degrees a tick.
                         }
                     }
 
@@ -5599,9 +5598,7 @@ impl MatchSimulation {
             )
         } else if is_through {
             let blocker_zip = if bypassing_blocker { Fp::from_milli(2_200) } else { Fp::ZERO };
-            let target_arr = Fp::from_milli(4_200) + charge_norm.mul(Fp::from_milli(3_800));
-            let spd = (solve_ground_pass_speed(solver_dist, target_arr) + blocker_zip)
-                .clamp(Fp::from_milli(8_600), Fp::from_milli(22_800));
+            let spd = ground_pass_launch_speed(solver_dist, charge_norm, true, false, blocker_zip);
             (spd, Fp::ZERO, Fp::from_milli(-1_150))
         } else if is_driven {
             let target_arr = Fp::from_milli(15_200) + charge_norm.mul(Fp::from_milli(4_400));
@@ -5610,19 +5607,15 @@ impl MatchSimulation {
             (spd, Fp::ZERO, Fp::from_milli(350))
         } else {
             let blocker_zip = if bypassing_blocker { Fp::from_milli(2_600) } else { Fp::ZERO };
-            let charged_arr = Fp::from_milli(5_200) + charge_norm.mul(Fp::from_milli(4_800));
             // Assisted: power is scaled automatically by the receiver distance. The bar only adds pace up to a
             // distance-based arrival cap (`4.2 m/s + 0.32 /s * d`), so a 3 m lay-off is never blasted.
-            let (target_arr, min_spd) = if assist_level == AssistLevel::Assisted {
-                (
-                    charged_arr.min(Fp::from_milli(4_200) + solver_dist.mul(Fp::from_milli(320))),
-                    Fp::from_milli(6_200),
-                )
-            } else {
-                (charged_arr, Fp::from_milli(8_200))
-            };
-            let spd = (solve_ground_pass_speed(solver_dist, target_arr) + blocker_zip)
-                .clamp(min_spd, Fp::from_milli(22_800));
+            let spd = ground_pass_launch_speed(
+                solver_dist,
+                charge_norm,
+                false,
+                assist_level == AssistLevel::Assisted,
+                blocker_zip,
+            );
             let skim_vz = if solver_dist > Fp::from_milli(12_000) && charge_norm > Fp::from_milli(620) {
                 Fp::from_milli(220)
             } else {
@@ -7361,10 +7354,12 @@ impl MatchSimulation {
                             .state
                             .tick
                             .saturating_sub(self.state.ball.shot_launched_tick)
-                            < (13 - gk_attr / 20).clamp(7, 12) as u32;
+                            < crate::ai::gk_reaction_ticks(gk_attr) as u32;
                     let (reach_r_mm, swept_d) = match p.action {
                         PlayerActionState::Diving { dir, .. } => {
-                            // EA SEED realistic human GK swept torso-to-glove capsule (`0..1.05m` extension + `~0.60m` arm/glove radius = `~1.65m` total span)
+                            // Swept torso-to-glove capsule: 0-1.05 m along the dive plus the hand-and-ball
+                            // radius (`ai::dive_glove_radius_mm`, about 0.33 m), a fingertip reach of
+                            // about 1.4 m from the centre of mass (`docs/goalkeeper-reach.md`).
                             let (d_body, _) =
                                 point_to_segment_dist_and_t(p.pos, prev_ball_xy, ball_xy);
                             let mid_pt = p.pos + dir.scale(Fp::from_milli(525));
@@ -7373,7 +7368,7 @@ impl MatchSimulation {
                             let glove_pt = p.pos + dir.scale(Fp::from_milli(1_050));
                             let (d_glove, _) =
                                 point_to_segment_dist_and_t(glove_pt, prev_ball_xy, ball_xy);
-                            (440 + gk_attr * 2, d_body.min(d_mid).min(d_glove))
+                            (crate::ai::dive_glove_radius_mm(gk_attr), d_body.min(d_mid).min(d_glove))
                         }
                         _ => {
                             let (d_seg, _) =
@@ -7605,7 +7600,7 @@ impl MatchSimulation {
                     let (seg_d, _) = point_to_segment_dist_and_t(gk_pos, prev_ball_xy, ball_xy);
                     let torso_gap_mm = seg_d.min(gk_pos.dist(ball_xy)).to_milli();
                     let full_reach_mm = match self.state.players[s_idx][0].action {
-                        PlayerActionState::Diving { .. } => 1_050 + 440 + 2 * gk_attr,
+                        PlayerActionState::Diving { .. } => 1_050 + crate::ai::dive_glove_radius_mm(gk_attr),
                         _ => 530 + 2 * gk_attr,
                     };
                     let lat_ext = ((torso_gap_mm - GK_TORSO_GAP_MM) * 1_000
@@ -8072,7 +8067,7 @@ impl MatchSimulation {
         } else {
             Fp::ZERO
         };
-        // CPU difficulty: a low-level CPU side's receivers take heavier first touches.
+        // `touch_adjust_mm_s` is 0 at every level: FIFA 10-12 had no level-dependent trap error.
         let soft_trap_limit = Fp::from_milli(11_200 + drib_attr * 52 + crate::ai::touch_adjust_mm_s(self.execution_profile(side)))
             + face_align.mul(Fp::from_milli(2_200))
             + team_pass_bonus
@@ -9380,6 +9375,28 @@ const fn is_pace_control_pressed(inp: InputFrame, dual_map: bool) -> bool {
 /// the forward step is `v' = (v - c*dt) * 0.997` (Coulomb turf resistance `c = 1.75 / 1.88 m/s^2`
 /// plus viscous grass damping `~0.18 s^-1`), then `x += v' * dt`. The inverse is exact for the
 /// discrete stepper (no `ln`/`sqrt` approximation), fully fixed-point and bounded to 10 s of roll.
+/// Launch speed of a ground pass (`execute_kick`), solved so the ball arrives `solver_dist` away at
+/// the power bar's arrival speed: 5.2-10 m/s for an ordinary pass (capped under Assisted passing at
+/// `4.2 m/s + 0.32 /s x d`, never under 6.2 m/s; 8.2 m/s without assistance), 4.2-8 m/s for a
+/// through ball (never under 8.6 m/s). `zip` is the extra pace of a pass threaded past a blocker.
+fn ground_pass_launch_speed(solver_dist: Fp, charge_norm: Fp, through: bool, assisted: bool, zip: Fp) -> Fp {
+    if through {
+        let target_arr = Fp::from_milli(4_200) + charge_norm.mul(Fp::from_milli(3_800));
+        (solve_ground_pass_speed(solver_dist, target_arr) + zip).clamp(Fp::from_milli(8_600), Fp::from_milli(22_800))
+    } else {
+        let charged_arr = Fp::from_milli(5_200) + charge_norm.mul(Fp::from_milli(4_800));
+        let (target_arr, min_spd) = if assisted {
+            (
+                charged_arr.min(Fp::from_milli(4_200) + solver_dist.mul(Fp::from_milli(320))),
+                Fp::from_milli(6_200),
+            )
+        } else {
+            (charged_arr, Fp::from_milli(8_200))
+        };
+        (solve_ground_pass_speed(solver_dist, target_arr) + zip).clamp(min_spd, Fp::from_milli(22_800))
+    }
+}
+
 fn solve_ground_pass_speed(dist: Fp, target_arrival_spd: Fp) -> Fp {
     let dt = Fp::from_ratio(1, TICKS_PER_SECOND as i64);
     let decel = Fp::from_milli(BALL_ROLL_DECEL_MM_S2).mul(dt);
@@ -9665,7 +9682,7 @@ pub const GK_CATCH_CONTEST_RANGE_MM: i64 = 1_200;
 const SCRAMBLE_SLIDE_TICKS: u8 = 2;
 /// Ball distance (mm) within which a live ball sends the grounded keeper into ScrambleUp.
 pub const SCRAMBLE_BALL_RANGE_MM: i64 = 4_000;
-/// Arm sweep (mm) added to the glove capsule (`440 + 2 * goalkeeping` mm) for the gather reach
+/// Arm sweep (mm) added to the glove capsule ([`crate::ai::dive_glove_radius_mm`]) for the gather reach
 /// (report: 0.5-0.7 m; 1.0-1.3 m from the torso in total). [Estimate]
 pub const GATHER_SWEEP_MM: i64 = 600;
 /// Hands reach the ball between these many ticks after the gather decision, scaled by distance
@@ -9681,10 +9698,13 @@ const GATHER_MAX_Z_MM: i64 = 900;
 pub const REDIVE_MAX_Z_MM: i64 = 1_000;
 pub const REDIVE_REACH_PERMILLE: i64 = 500;
 
-/// Gather reach (mm) of a lying keeper: glove capsule plus the arm sweep.
+/// Gather reach (mm) of a lying keeper: the report's 1.0-1.3 m from the torso (an arm sweep of
+/// `GATHER_SWEEP_MM` beyond a 0.44 m + 2 mm per point hand reach, 1.2 m at goalkeeping 82). It is
+/// a scoop of a ball at rest beside him, not a dive's fingertip reach, so it does not use the
+/// dive's glove capsule ([`crate::ai::dive_glove_radius_mm`]).
 #[inline]
 pub fn gk_gather_reach_mm(goalkeeping: i64) -> i64 {
-    crate::ai::DIVE_GLOVE_RADIUS_BASE_MM + 2 * goalkeeping + GATHER_SWEEP_MM
+    440 + 2 * goalkeeping + GATHER_SWEEP_MM
 }
 
 /// The keeper is on the turf after a dive: past the ground-contact edge with the body down, or
@@ -9873,9 +9893,11 @@ fn gk_live_ball_branch(p: &mut PlayerState, ball: &mut BallState, ctx: &GkBranch
                 let offset = (contact - ta).clamp(0, compress);
                 let to_contact = (contact - offset + 1).max(1);
                 let travel = (gap_mm - crate::ai::DIVE_GLOVE_LATERAL_MM).max(0);
-                let half_burst = crate::ai::dive_max_burst_mm_s(gk_attr) / 2;
-                let edge = (travel - (crate::ai::DIVE_GLOVE_RADIUS_BASE_MM + 2 * gk_attr)).max(0);
-                if (edge * 60) / to_contact <= half_burst {
+                // From the ground: half the push-off travel of a standing dive.
+                let half_travel = crate::ai::dive_max_travel_mm(gk_attr, to_contact) / 2;
+                let half_burst = ((half_travel * 60) / to_contact).max(1);
+                let edge = (travel - crate::ai::dive_glove_radius_mm(gk_attr)).max(0);
+                if edge <= half_travel {
                     let burst = ((travel * 60) / to_contact)
                         .clamp(crate::ai::DIVE_MIN_BURST_MM_S.min(half_burst), half_burst);
                     let lat_sign = if gap < Fp::ZERO { -1 } else { 1 };
@@ -10258,14 +10280,17 @@ mod tests {
         sim.state.players[1][0].vel = Vec2::ZERO;
         sim.state.players[1][0].action = PlayerActionState::Normal;
 
-        sim.state.players[0][4].pos = Vec2::from_milli(half_len - 10_500, 0);
+        // From 18 m: the ball takes about 0.8 s, time for a dive. From 10 m an assisted tap shot
+        // placed 2 m from the keeper arrives 0.2 s after his reaction, beyond any keeper's reach
+        // in that time (`docs/goalkeeper-reach.md`).
+        sim.state.players[0][4].pos = Vec2::from_milli(half_len - 18_500, 0);
         sim.state.players[0][4].action = PlayerActionState::Normal;
         sim.state.controlled_idx[0] = 4;
         sim.state.ball.owner = Some((TeamSide::Home, 4));
-        sim.state.ball.pos = Vec3::from_milli(half_len - 10_000, 0, 0);
+        sim.state.ball.pos = Vec3::from_milli(half_len - 18_000, 0, 0);
         sim.state.prev_buttons = [0, 0];
 
-        // Low tap shot directly toward goal mouth -> GK catches / parries and records Save!
+        // Low tap shot toward goal -> GK catches / parries and records Save!
         sim.tick(&[
             InputFrame {
                 move_x: 127,
