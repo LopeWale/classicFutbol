@@ -153,6 +153,12 @@ his centre, outside the 0.95 m reach, and goes in. The celebration then walked h
 was still drawn down; he now lies still for the 0.6 s get-up (test
 `a_keeper_beaten_in_a_spread_stays_down_through_the_celebration`).
 
+**Recaptured in the browser after that fix**, same seed, Legendary:
+
+- **5v5:** the keeper reads the same millimetre from +15 to +45 ticks after setting, through the goal at +27. He is up at +48 and walks off in his normal pose.
+- **11v11:** the keeper's own event, a shot from about 2.9 m that goes 1.5 m wide of him and in. He is still from +6 to +42 and up at +45.
+- **Bodies:** in 11v11 the scorer celebrates beside him. No player comes closer than 0.80 m; the scorer's nearest is 0.87 m. The overlap the crops seem to show is depth in the camera's perspective.
+
 ## Before and after
 
 Share of on-target shots saved, by distance from goal, CPU v CPU at the same level, Professional to
