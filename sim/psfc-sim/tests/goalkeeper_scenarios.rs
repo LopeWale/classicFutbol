@@ -995,3 +995,66 @@ fn a_keeper_beaten_in_a_spread_stays_down_through_the_celebration() {
         assert!(sim.state().players[HOME][0].pos != at, "then he joins the celebration drift");
     }
 }
+
+/// A 22 m/s shot struck from 16 m in front of the HOME goal along the line to `target_y_mm` on the
+/// goal line, with `vz_mm_s` of lift, at a keeper standing 2.5 m out at `keeper_y_mm`. Returns whether the keeper dived, whether he touched the
+/// ball, and where the ball's own flight crosses the goal line (mm).
+fn shot_from_16m(keeper_y_mm: i64, target_y_mm: i64, vz_mm_s: i64) -> (bool, bool, (i64, i64)) {
+    let mut sim = lab(true);
+    let hl = half_len_mm(&sim);
+    edit(&mut sim, |st| {
+        let t = st.tick.max(60);
+        st.tick = t;
+        st.players[HOME][0].pos = Vec2::from_milli(-hl + 2_500, keeper_y_mm);
+        st.players[HOME][0].vel = Vec2::ZERO;
+        let from = Vec2::from_milli(-hl + 16_000, 0);
+        let dir = (Vec2::from_milli(-hl, target_y_mm) - from).normalize_or_zero();
+        let v = dir.scale(Fp::from_milli(22_000));
+        st.ball.pos = Vec3::from_milli(-hl + 16_000, 0, 200);
+        st.ball.prev_pos = st.ball.pos;
+        st.ball.vel = Vec3::new(v.x, v.y, Fp::from_milli(vz_mm_s));
+        st.ball.spin_side = Fp::ZERO;
+        st.ball.spin_top = Fp::ZERO;
+        st.ball.owner = None;
+        st.ball.shot_launched_tick = t;
+        st.ball.shot_origin = from;
+        st.ball.last_touch_team = Some(TeamSide::Away);
+        st.ball.last_touch_player = Some((TeamSide::Away, 2));
+    });
+    let b = &sim.state().ball;
+    let (cy, cz) = psfc_sim::sim::predict_goal_line_crossing(b.pos, b.vel, b.spin_side, b.spin_top, Fp::from_milli(-hl))
+        .expect("the shot reaches the goal line");
+    let (mut dived, mut touched) = (false, false);
+    for _ in 0..80 {
+        idle(&mut sim, 1);
+        let st = sim.state();
+        // Out of play: the restart that follows moves the ball and its last touch.
+        if !matches!(st.phase, MatchPhase::OpenPlay) {
+            break;
+        }
+        dived |= matches!(st.players[HOME][0].action, PlayerActionState::Diving { .. });
+        touched |= st.ball.last_touch_team == Some(TeamSide::Home);
+    }
+    (dived, touched, (cy.to_milli(), cz.to_milli()))
+}
+
+/// The keeper goes for a shot inside the frame and leaves one that will miss: in open event data
+/// a keeper stops a shot that was going to miss on 0.6% of off-target shots.
+#[test]
+fn keeper_leaves_a_shot_that_will_miss_the_frame() {
+    let hw = FixtureSnapshot::sample_eleven_a_side(1).format.goal_half_width().to_milli();
+    let gh = FixtureSnapshot::sample_eleven_a_side(1).format.goal_height().to_milli();
+
+    let (dived, touched, (y, z)) = shot_from_16m(2_000, hw - 500, 1_500);
+    assert!(y.abs() < hw && z < gh, "set-up: inside the frame (crosses at y {y} z {z})");
+    assert!(dived && touched, "a shot inside the post is his to save (dived {dived}, touched {touched})");
+
+    // The same keeper, the same side, 1.4 m further along the goal line: within his dive, and wide.
+    let (dived, touched, (y, z)) = shot_from_16m(2_000, hw + 900, 1_500);
+    assert!(y.abs() > hw + 600 && z < gh, "set-up: wide of the post (crosses at y {y} z {z})");
+    assert!(!dived && !touched, "a shot going {} mm wide is left (dived {dived}, touched {touched})", y.abs() - hw);
+
+    let (dived, touched, (y, z)) = shot_from_16m(0, 600, 9_500);
+    assert!(y.abs() < hw && z > gh + 700, "set-up: over the bar (crosses at y {y} z {z})");
+    assert!(!dived && !touched, "a shot going {} mm over the bar is left (dived {dived}, touched {touched})", z - gh);
+}
