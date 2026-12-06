@@ -24,4 +24,13 @@ for path in sys.argv[1:]:
         r=[x for x in on if sel(x)]
         if r: print(f"  on target inside 16.5 m, keeper {lab}: n={len(r)}, not a goal {100*sum(1 for x in r if x['outcome']!='goal')/len(r):.0f}%")
     cue=[int(x['cue_lead_ticks']) for x in rows if int(x['cue_lead_ticks'])>=0]
-    print(f"  shots with a wind-up cue on the keeper: {len(cue)} of {len(rows)}; cue lead ticks median {st.median(cue) if cue else 'n/a'}")
+    print(f"  shots with a spread cue on the keeper: {len(cue)} of {len(rows)}; cue lead ticks median {st.median(cue) if cue else 'n/a'}")
+    if rows and 'windup_ticks' in rows[0]:
+        # Shots struck after a wind-up the keeper could read (the tick before the strike).
+        wu=[x for x in rows if int(x['windup_ticks'])>0 and float(x['shot_dist_m'])<31]
+        print(f"  shots inside 31 m with a wind-up: {len(wu)} of {sum(1 for x in rows if float(x['shot_dist_m'])<31)}; wind-up ticks median {st.median(int(x['windup_ticks']) for x in wu) if wu else 'n/a'}")
+        if wu:
+            print(f"    keeper under 1 m/s at the strike: {100*sum(1 for x in wu if float(x['speed_mps'])<=1)/len(wu):.0f}%; still for 6 ticks or more: {100*sum(1 for x in wu if int(x['still_ticks'])>=6)/len(wu):.0f}%; mean speed {st.mean(float(x['speed_mps']) for x in wu):.2f} m/s")
+        nw=[x for x in rows if int(x['windup_ticks'])==0 and float(x['shot_dist_m'])<31]
+        if nw:
+            print(f"  shots inside 31 m with no wind-up (first-time strikes, headers): {len(nw)}; keeper under 1 m/s: {100*sum(1 for x in nw if float(x['speed_mps'])<=1)/len(nw):.0f}%")
