@@ -74,6 +74,8 @@ pub struct LevelProfile {
     /// The carrier reads blockers in the shooting corridor (a low level shoots into them).
     pub shot_reads_blockers: bool,
     /// Aim point, permille of the goal half-width (closer to the post = harder to save, riskier).
+    /// With the shot error, an aim half way to the post reproduces where real shots cross the
+    /// line from 11-16.5 m (a quarter within 1.2 m of the centre, 7 in 10 inside the posts).
     pub shot_aim_pm: i64,
     /// Off-ball run frequency divisor (FIFA 12 "Run frequency" slider): a low level's runners
     /// make one run in this many of their chances.
@@ -118,7 +120,8 @@ pub struct LevelProfile {
     // --- Execution ---
     /// CPU shot and pass error multipliers (permille of the attribute-based error), power-bar
     /// timing error (charge units) and first-touch tolerance change (mm/s) for the CPU side.
-    /// `shot_sky_pm`: chance (permille) the CPU over-hits a shot into the red bar and skies it.
+    /// `shot_sky_pm`: chance (permille) the CPU over-hits a shot from 14 m into the red bar and
+    /// skies it (half that inside 7 m, twice that from 28 m).
     pub shot_sky_pm: i64,
     pub shot_err_pm: i64,
     pub pass_err_pm: i64,
@@ -175,7 +178,7 @@ pub const LEVEL_PROFILES: [LevelProfile; 5] = [
         shot_sure_quality_pm: 300,
         shot_reads_alternatives: false,
         shot_reads_blockers: false,
-        shot_aim_pm: 680,
+        shot_aim_pm: 440,
         run_cadence_mult: 3,
         sprint_carry_space_mm: 8_000,
         sprint_carry_clear_mm: 3_760,
@@ -196,8 +199,8 @@ pub const LEVEL_PROFILES: [LevelProfile; 5] = [
         mark_dist_mm: 1_725,
         mark_pull_pm: -150,
         teammate_contain_zone_pm: 0,
-        shot_sky_pm: 360,
-        shot_err_pm: 1600,
+        shot_sky_pm: 230,
+        shot_err_pm: 1300,
         pass_err_pm: 2500,
         pass_pace_err_pm: 250,
         charge_err_units: 4,
@@ -222,7 +225,7 @@ pub const LEVEL_PROFILES: [LevelProfile; 5] = [
         shot_sure_quality_pm: 300,
         shot_reads_alternatives: true,
         shot_reads_blockers: true,
-        shot_aim_pm: 720,
+        shot_aim_pm: 470,
         run_cadence_mult: 2,
         sprint_carry_space_mm: 6_400,
         sprint_carry_clear_mm: 3_120,
@@ -243,8 +246,8 @@ pub const LEVEL_PROFILES: [LevelProfile; 5] = [
         mark_dist_mm: 1_475,
         mark_pull_pm: -50,
         teammate_contain_zone_pm: 0,
-        shot_sky_pm: 330,
-        shot_err_pm: 1450,
+        shot_sky_pm: 210,
+        shot_err_pm: 1150,
         pass_err_pm: 2200,
         pass_pace_err_pm: 210,
         charge_err_units: 3,
@@ -269,7 +272,7 @@ pub const LEVEL_PROFILES: [LevelProfile; 5] = [
         shot_sure_quality_pm: 200,
         shot_reads_alternatives: true,
         shot_reads_blockers: true,
-        shot_aim_pm: 800,
+        shot_aim_pm: 500,
         run_cadence_mult: 1,
         sprint_carry_space_mm: 5_600,
         sprint_carry_clear_mm: 2_800,
@@ -290,7 +293,7 @@ pub const LEVEL_PROFILES: [LevelProfile; 5] = [
         mark_dist_mm: 1_350,
         mark_pull_pm: 0,
         teammate_contain_zone_pm: 0,
-        shot_sky_pm: 300,
+        shot_sky_pm: 190,
         shot_err_pm: 1000,
         pass_err_pm: 1000,
         pass_pace_err_pm: 120,
@@ -316,7 +319,7 @@ pub const LEVEL_PROFILES: [LevelProfile; 5] = [
         shot_sure_quality_pm: 190,
         shot_reads_alternatives: true,
         shot_reads_blockers: true,
-        shot_aim_pm: 870,
+        shot_aim_pm: 570,
         run_cadence_mult: 1,
         sprint_carry_space_mm: 3_600,
         sprint_carry_clear_mm: 2_000,
@@ -337,8 +340,8 @@ pub const LEVEL_PROFILES: [LevelProfile; 5] = [
         mark_dist_mm: 1_100,
         mark_pull_pm: 100,
         teammate_contain_zone_pm: 667,
-        shot_sky_pm: 260,
-        shot_err_pm: 800,
+        shot_sky_pm: 165,
+        shot_err_pm: 850,
         pass_err_pm: 750,
         pass_pace_err_pm: 90,
         charge_err_units: 1,
@@ -365,7 +368,7 @@ pub const LEVEL_PROFILES: [LevelProfile; 5] = [
         shot_sure_quality_pm: 180,
         shot_reads_alternatives: true,
         shot_reads_blockers: true,
-        shot_aim_pm: 900,
+        shot_aim_pm: 640,
         run_cadence_mult: 1,
         sprint_carry_space_mm: 2_400,
         sprint_carry_clear_mm: 1_520,
@@ -387,8 +390,8 @@ pub const LEVEL_PROFILES: [LevelProfile; 5] = [
         mark_dist_mm: 975,
         mark_pull_pm: 150,
         teammate_contain_zone_pm: 1_000,
-        shot_sky_pm: 250,
-        shot_err_pm: 400,
+        shot_sky_pm: 160,
+        shot_err_pm: 600,
         pass_err_pm: 500,
         pass_pace_err_pm: 60,
         charge_err_units: 0,
@@ -471,22 +474,16 @@ pub fn execution_profile(state: &MatchState, side: TeamSide, virtual_user: bool)
     cpu_side_profile(state, side).or_else(|| virtual_user.then(|| level_profile(HUMAN_SIDE_AI_LEVEL)))
 }
 
-/// Permille multiplier on the attribute-based shot error of a kick from `dist_mm` to goal under the
-/// execution profile `p` (1000 with none). The CPU's error is an aiming error, so it grows with the
-/// distance (normalised at 11 m, the penalty spot; 0.45x to 2.2x).
+/// Permille multiplier on the attribute-based shot error under the execution profile `p`: the
+/// level's shot error relative to Professional (1000 with none, so a person's shot carries the
+/// same error as a Professional CPU's).
 #[inline]
-pub fn shot_error_pm(p: Option<&LevelProfile>, dist_mm: i64) -> i64 {
-    p.map_or(1_000, |p| {
-        let dist_pm = (dist_mm * 1_000 / 11_000).clamp(450, 2_200);
-        p.shot_err_pm * CPU_SHOT_ERR_BASE_PM / 1_000 * dist_pm / 1_000
-    })
+pub fn shot_error_pm(p: Option<&LevelProfile>) -> i64 {
+    p.map_or(1_000, |p| p.shot_err_pm)
 }
 
 /// Permille multiplier on the attribute-based aim error of a header under `p` (1000 with none):
-/// the level's shot error relative to Professional (`shot_err_pm`). A header's own attribute
-/// error already misses about as often at Professional as the CPU's foot shots do, so the level
-/// scales it the way it scales a foot shot, without the foot shot's calibration base
-/// (`CPU_SHOT_ERR_BASE_PM`) or its distance growth (the header's error is at the target).
+/// the level's shot error relative to Professional (`shot_err_pm`), as for a foot shot.
 #[inline]
 pub fn header_error_pm(p: Option<&LevelProfile>) -> i64 {
     p.map_or(1_000, |p| p.shot_err_pm)
@@ -517,11 +514,10 @@ pub fn touch_adjust_mm_s(p: Option<&LevelProfile>) -> i64 {
     p.map_or(0, |p| p.touch_adj_mm_s)
 }
 
-/// Permille multiplier on the attribute-based shot error of `side`'s kick from `dist_mm` to goal
-/// (1000 for a human side).
+/// Permille multiplier on the attribute-based shot error of `side`'s kick (1000 for a human side).
 #[inline]
-pub fn cpu_shot_error_pm(state: &MatchState, side: TeamSide, dist_mm: i64) -> i64 {
-    shot_error_pm(cpu_side_profile(state, side), dist_mm)
+pub fn cpu_shot_error_pm(state: &MatchState, side: TeamSide) -> i64 {
+    shot_error_pm(cpu_side_profile(state, side))
 }
 
 /// Permille multiplier on the attribute-based pass error of `side`'s kick (1000 for a human side).
@@ -548,11 +544,6 @@ pub fn cpu_touch_adjust_mm_s(state: &MatchState, side: TeamSide) -> i64 {
     touch_adjust_mm_s(cpu_side_profile(state, side))
 }
 
-/// The CPU's shot error at Professional relative to the attribute-based error every kick carries
-/// (FIFA's CPU Shot Error slider analogue). The attribute-based error alone put 80-90% of CPU
-/// shots on target; 9x with the mis-hit share brings Professional to FIFA's ~45-50% (calibrated by
-/// measurement, `docs/cpu-difficulty-levels.md`).
-pub const CPU_SHOT_ERR_BASE_PM: i64 = 9_000;
 /// The CPU's lateral pass error at Professional relative to the attribute-based error (FIFA's CPU
 /// Pass Error slider analogue; calibrated by measurement).
 pub const CPU_PASS_ERR_BASE_PM: i64 = 5_000;
@@ -8850,18 +8841,18 @@ mod difficulty_tests {
             assert_eq!(side_ai_level(st, TeamSide::Home), HUMAN_SIDE_AI_LEVEL);
             assert_eq!(side_gk_difficulty(st, TeamSide::Home), HUMAN_SIDE_AI_LEVEL);
             assert_eq!(side_ai_level(st, TeamSide::Away), d);
-            assert_eq!(cpu_shot_error_pm(st, TeamSide::Home, 11_000), 1_000);
+            assert_eq!(cpu_shot_error_pm(st, TeamSide::Home), 1_000);
             assert_eq!(cpu_pass_error_pm(st, TeamSide::Home), 1_000);
             assert_eq!(cpu_shot_sky_pm(st, TeamSide::Home), 0);
             assert_eq!(cpu_touch_adjust_mm_s(st, TeamSide::Home), 0);
-            assert!(cpu_shot_error_pm(st, TeamSide::Away, 11_000) > 1_000);
+            assert_eq!(cpu_shot_error_pm(st, TeamSide::Away), level_profile(d).shot_err_pm);
             // A person's kick on the human side carries none; the CPU's virtual user driving the
             // human side (the auto-pilot) carries the human side's AI level; a CPU side carries its
             // own level whichever frame drives it.
             assert!(execution_profile(st, TeamSide::Home, false).is_none());
             let auto = execution_profile(st, TeamSide::Home, true).expect("auto-pilot profile");
             assert_eq!(auto, level_profile(HUMAN_SIDE_AI_LEVEL));
-            assert!(shot_error_pm(Some(auto), 11_000) > 1_000);
+            assert_eq!(shot_error_pm(Some(auto)), auto.shot_err_pm);
             for vu in [false, true] {
                 let away = execution_profile(st, TeamSide::Away, vu).expect("CPU side profile");
                 assert_eq!(away, level_profile(d));

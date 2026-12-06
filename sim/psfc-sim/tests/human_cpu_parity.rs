@@ -315,7 +315,8 @@ fn auto_piloted_shot_goes_to_the_corner_the_cpu_shot_goes_to() {
         for (i, &(x, y)) in pos.iter().enumerate() {
             st.players[HOME][i + 1].pos = Vec2::from_milli(x, y);
             st.players[HOME][i + 1].facing_bam = Vec2::new(Fp::from_int(sign as i32), Fp::ZERO).to_bam();
-            st.players[HOME][i + 1].attributes.shooting = 99;
+            // Shooting 105 carries no shot error (`105 - Shooting` points): the test reads the aim.
+            st.players[HOME][i + 1].attributes.shooting = 105;
         }
         // Their keeper set off-centre on the shooter's side; every defender far from the play.
         st.players[AWAY][0].pos = Vec2::from_milli(gx - sign * 600, 900);

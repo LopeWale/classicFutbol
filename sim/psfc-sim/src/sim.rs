@@ -424,6 +424,12 @@ impl MatchSimulation {
     }
 
     /// Rolls back a tentative `shots_on_target` credit if an outfielder blocks the shot or it hits woodwork and misses.
+    /// A draw from a near-normal distribution with mean 0 and standard deviation 1 (in thousandths,
+    /// within +/-3000): the sum of three uniform draws.
+    fn unit_normal_milli(&mut self) -> i64 {
+        (0..3).map(|_| self.state.rng.range_milli(-1_000, 1_000).to_milli()).sum()
+    }
+
     fn rollback_pending_shot_on_target(&mut self) {
         if let Some((shot_side, shot_fid)) = self.state.ball.pending_shot_on_target.take() {
             if let Some(st) = self.state.player_stats_mut_by_id(shot_side, &shot_fid) {
@@ -5046,28 +5052,44 @@ impl MatchSimulation {
                 Fp::ZERO
             };
 
-            let base_err_mm = ((105_i64 - kicker_attrs.shooting as i64).max(5))
-                * if shot_assist == AssistLevel::Manual {
-                    4
-                } else if finesse {
-                    6
-                } else if is_low_driven {
-                    7
-                } else {
-                    11
-                };
-            let err_mult = Fp::ONE + turn_penalty + sprint_penalty + wide_angle_penalty + overcharge_err;
-            // CPU difficulty scales the CPU's own finishing error (1000 for a human kick).
-            let max_err_mm = (Fp::from_milli(base_err_mm).mul(err_mult).to_milli()
-                * crate::ai::shot_error_pm(
-                    self.execution_profile(side),
-                    kicker_pos.dist(Vec2::new(opp_goal_x, Fp::ZERO)).to_milli(),
-                )
-                / 1_000)
-                .max(30);
-            let err_y = self.state.rng.range_milli(-max_err_mm, max_err_mm);
+            // FIFA 10-12 shot error: a spread set by the shooter's skill and the kind of strike, widened
+            // by each situational term on its own (turn, sprint, wide angle, overcharge, pressure).
+            // It is an error of direction, so the miss grows with the range; match data puts it at
+            // about 11.5 degrees (one standard deviation) for a top-flight shooter, flat with
+            // distance beyond 11 m (`SHOT_ERR_URAD_PER_PT`, `SHOT_ERR_MIN_RANGE_MM`). The same
+            // error for a person and the CPU; the CPU's level scales its own (1000 at Professional).
+            let nearest_opp_mm = self.state.players[side.opponent().index()]
+                .iter()
+                .skip(1)
+                .map(|o| o.pos.dist(kicker_pos).to_milli())
+                .min()
+                .unwrap_or(i64::MAX);
+            let pressure_penalty = Fp::from_milli(
+                (SHOT_PRESSURE_FAR_MM - nearest_opp_mm.clamp(SHOT_PRESSURE_NEAR_MM, SHOT_PRESSURE_FAR_MM))
+                    * SHOT_PRESSURE_ERR_PM
+                    / (SHOT_PRESSURE_FAR_MM - SHOT_PRESSURE_NEAR_MM),
+            );
+            let err_pts = (105_i64 - kicker_attrs.shooting as i64).clamp(0, 45);
+            let type_pm: i64 = if shot_assist == AssistLevel::Manual {
+                360
+            } else if finesse {
+                // A side-foot placement misses by about two thirds of a full instep strike.
+                670
+            } else if is_low_driven {
+                640
+            } else {
+                1_000
+            };
+            let err_mult =
+                Fp::ONE + turn_penalty + sprint_penalty + wide_angle_penalty + overcharge_err + pressure_penalty;
+            let goal_dist_mm = kicker_pos.dist(Vec2::new(opp_goal_x, Fp::ZERO)).to_milli();
+            let sigma_urad = err_pts * SHOT_ERR_URAD_PER_PT * type_pm / 1_000 * err_mult.to_milli() / 1_000
+                * crate::ai::shot_error_pm(self.execution_profile(side))
+                / 1_000;
+            let sigma_mm = (sigma_urad * goal_dist_mm.max(SHOT_ERR_MIN_RANGE_MM) / 1_000_000).max(30);
+            let err_y = Fp::from_milli(sigma_mm * self.unit_normal_milli() / 1_000);
 
-            let (dir_xy, target_y) = match shot_assist {
+            let (mut dir_xy, target_y) = match shot_assist {
                 AssistLevel::Assisted => {
                     let ty = assisted_target_y + err_y;
                     let d = (Vec2::new(opp_goal_x, ty) - kicker_pos).normalize_or_zero();
@@ -5086,8 +5108,6 @@ impl MatchSimulation {
                     (d, est_ty)
                 }
             };
-            self.state.players[s_idx][kicker_idx].facing_bam = dir_xy.to_bam();
-
             // 3. 5-Mode Shot + EA FC 26 Low Driven + Assisted Aerial Header / Volley Kinematics
             let launch_z = self.state.ball.pos.z.max(Fp::from_milli(110));
             let is_aerial_finish = !is_chip_shot && launch_z > Fp::from_milli(1_050);
@@ -5201,34 +5221,68 @@ impl MatchSimulation {
                 }
             };
 
-            // CPU difficulty: the CPU's share of mis-hit shots climbs about 2.6 m over the normal
-            // flight by the goal line (a pad user's over-the-bar misses come from his power bar).
-            let sky_pm = crate::ai::shot_sky_pm(self.execution_profile(side)) * err_mult.to_milli() / 1_000;
+            // A curled shot is aimed off its target by the bend it will take, so it arrives where
+            // it was aimed (and misses by its error, like any other shot).
+            let goal_h = self.state.format.goal_height();
+            let launch_of = |d: Vec2| -> Vec3 {
+                let xy = (kicker_pos + d.scale(Fp::from_milli(350)))
+                    .clamp_box(half_len - Fp::from_milli(120), half_wid - Fp::from_milli(200));
+                Vec3::new(xy.x, xy.y, launch_z)
+            };
+            let curled = finesse && !is_chip_shot && !(is_aerial_finish && charge_norm <= Fp::from_milli(860));
+            if curled && target_y.abs() < goal_half_w.mul(Fp::from_int(3)) {
+                let mut aim_y = target_y;
+                for _ in 0..2 {
+                    let d = (Vec2::new(opp_goal_x, aim_y) - kicker_pos).normalize_or_zero();
+                    let vel = Vec3::new(d.x.mul(speed), d.y.mul(speed), vz);
+                    match predict_goal_line_crossing(launch_of(d), vel, spin_side, spin_top, opp_goal_x) {
+                        Some((y, _)) => aim_y += target_y - y,
+                        None => break,
+                    }
+                }
+                dir_xy = (Vec2::new(opp_goal_x, aim_y) - kicker_pos).normalize_or_zero();
+            }
+            self.state.players[s_idx][kicker_idx].facing_bam = dir_xy.to_bam();
+            let launch_pos = launch_of(dir_xy);
+
+            // CPU difficulty: the CPU's share of mis-hit shots goes over the bar (a pad user's
+            // over-the-bar misses come from his power bar). The share grows with the range, as in
+            // match data (about 1 unblocked shot in 9 inside 6 m, 1 in 5 at 14 m, 1 in 3 at 20 m).
+            let sky_pm = crate::ai::shot_sky_pm(self.execution_profile(side)) * err_mult.to_milli() / 1_000
+                * (goal_dist_mm * 1_000 / SHOT_SKY_REF_RANGE_MM).clamp(500, 2_000)
+                / 1_000;
             let vz = if sky_pm > 0
                 && !is_chip_shot
                 && !is_aerial_finish
                 && i64::from(self.state.rng.range_i32(0, 999)) < sky_pm
             {
-                vz + Fp::from_milli(2_600).div(dx_goal.div(speed.max(Fp::from_int(8))).max(Fp::from_milli(150)))
+                let ft = dx_goal.div(speed.max(Fp::from_int(8))).max(Fp::from_milli(150));
+                let mut sky_vz = vz + Fp::from_milli(2_600).div(ft);
+                for _ in 0..4 {
+                    let vel = Vec3::new(dir_xy.x.mul(speed), dir_xy.y.mul(speed), sky_vz);
+                    match predict_goal_line_crossing(launch_pos, vel, spin_side, spin_top, opp_goal_x) {
+                        Some((_, z)) if z < goal_h + Fp::from_milli(350) => {
+                            sky_vz += (goal_h + Fp::from_milli(900) - z).div(ft);
+                        }
+                        _ => break,
+                    }
+                }
+                sky_vz
             } else {
                 vz
             };
-            let flight_t = dx_goal.div(speed.max(Fp::from_int(8)));
-            let est_goal_z = launch_z
-                + vz.mul(flight_t)
-                - Fp::from_milli(4_905).mul(flight_t.mul(flight_t));
-            let on_target = dir_xy.x.mul(Fp::from_int(attack_sign as i32)) > Fp::from_milli(100)
-                && target_y.abs() <= goal_half_w
-                && est_goal_z <= self.state.format.goal_height();
+            // On target: the struck ball's own flight (bend, dip and bounce included) crosses the
+            // goal line inside the frame.
+            let launch_vel = Vec3::new(dir_xy.x.mul(speed), dir_xy.y.mul(speed), vz);
+            let on_target = predict_goal_line_crossing(launch_pos, launch_vel, spin_side, spin_top, opp_goal_x)
+                .is_some_and(|(y, z)| y.abs() <= goal_half_w && z <= goal_h);
             if on_target {
                 self.state.player_stats[s_idx][kicker_idx].shots_on_target += 1;
                 self.state.ball.pending_shot_on_target = Some((side, kicker_id.clone()));
             }
 
-            let launch_xy = (kicker_pos + dir_xy.scale(Fp::from_milli(350)))
-                .clamp_box(half_len - Fp::from_milli(120), half_wid - Fp::from_milli(200));
-            self.state.ball.pos = Vec3::new(launch_xy.x, launch_xy.y, launch_z);
-            self.state.ball.vel = Vec3::new(dir_xy.x.mul(speed), dir_xy.y.mul(speed), vz);
+            self.state.ball.pos = launch_pos;
+            self.state.ball.vel = launch_vel;
             self.state.ball.spin_side = spin_side;
             self.state.ball.spin_top = spin_top;
 
@@ -7904,8 +7958,8 @@ impl MatchSimulation {
         {
             let opp_goal_x = Fp::from_milli(attack_sign * half_len.to_milli());
             let dist_opp_goal = (self.state.players[s_idx][idx].pos.x - opp_goal_x).abs();
-            // A header goes for goal within 15.5 m of the goal line: the same goal in every format.
-            if dist_opp_goal <= Fp::from_milli(15_500) {
+            // A header goes for goal within 12.5 m of the goal line: the same goal in every format.
+            if dist_opp_goal <= Fp::from_milli(HEADER_AT_GOAL_MAX_MM) {
                 // Attacking downward bullet header toward goal mouth!
                 let opp_gk_y = self.state.players[side.opponent().index()][0].pos.y;
                 let corner_y = if opp_gk_y.abs() > Fp::from_milli(250) {
@@ -7917,35 +7971,47 @@ impl MatchSimulation {
                     self.state.format.goal_half_width().mul(Fp::from_milli(520))
                 };
                 let hdr_origin = self.state.players[s_idx][idx].pos;
-                // Attribute-scaled aim error (`+/-0.14..1.0m` at the target) and a realistic header speed
-                // (`11..15 m/s`, biomechanics: ~10-16 m/s off a ~13 m/s cross) instead of a laser 17-19 m/s.
-                // The CPU (and the virtual user auto-piloting a human side) heads with its level's
-                // execution error, as it shoots: FIFA's difficulty scales the CPU's shot error
-                // whatever the body part, so the level's shot error (`ai::header_error_pm`,
-                // relative to Professional) scales the attribute error. A person's header carries
-                // none.
+                // A header is far less accurate than a foot shot: in match data about 6 in 10
+                // unblocked headers are inside the posts and 2 in 3 under the bar, at any range,
+                // so one in three is on target. The error is one of direction
+                // (`HEADER_ERR_URAD_PER_PT` per point of `110 - Shooting`), about 22 degrees for a
+                // good header of the ball, and `HEADER_OVER_PM` of headers go over. Speed is a
+                // real header's (`11..15 m/s`). The level scales the CPU's error as it scales its
+                // foot shots (`ai::header_error_pm`, 1000 at Professional and for a person).
                 let hdr_shooting = self.state.players[s_idx][idx].attributes.shooting as i64;
-                let aim_err_mm = (110 - hdr_shooting).clamp(10, 70) * 14
-                    * crate::ai::header_error_pm(self.execution_profile(side))
-                    / 1_000;
-                let aim_err = self.state.rng.range_milli(-aim_err_mm, aim_err_mm);
+                let hdr_level_pm = crate::ai::header_error_pm(self.execution_profile(side));
+                let hdr_sigma_urad = (110 - hdr_shooting).clamp(10, 70) * HEADER_ERR_URAD_PER_PT * hdr_level_pm / 1_000;
+                let hdr_range_mm = hdr_origin.dist(Vec2::new(opp_goal_x, corner_y)).to_milli();
+                let aim_err = Fp::from_milli(
+                    hdr_sigma_urad * hdr_range_mm / 1_000_000 * self.unit_normal_milli() / 1_000,
+                );
                 let hdr_dir = (Vec2::new(opp_goal_x, corner_y + aim_err) - hdr_origin).normalize_or_zero();
                 let hdr_spd = Fp::from_milli(11_000 + hdr_shooting * 40).min(Fp::from_milli(15_500));
-                let hdr_vz = Fp::from_milli(-1_150);
-                // Credit a shot on target only when the headed trajectory actually reaches the frame.
-                let hdr_on_target = {
-                    let dx = (opp_goal_x - hdr_origin.x).abs();
-                    let vx = hdr_dir.x.mul(hdr_spd).abs().max(Fp::from_milli(500));
-                    let t_goal = dx.div(vx);
-                    let y_goal = hdr_origin.y + hdr_dir.y.mul(hdr_spd).mul(t_goal);
-                    let z_goal = ball_z + hdr_vz.mul(t_goal) - Fp::from_milli(4_905).mul(t_goal.mul(t_goal));
-                    hdr_dir.x.mul(Fp::from_int(attack_sign as i32)) > Fp::from_milli(100)
-                        && y_goal.abs() <= self.state.format.goal_half_width()
-                        && z_goal <= self.state.format.goal_height()
-                };
+                let hdr_spin_top = Fp::from_milli(1_400);
+                let hdr_pos = Vec3::new(self.state.ball.pos.x, self.state.ball.pos.y, ball_z);
+                let hdr_goal_h = self.state.format.goal_height();
+                let hdr_over = i64::from(self.state.rng.range_i32(0, 999)) < (HEADER_OVER_PM * hdr_level_pm / 1_000).min(700);
+                let mut hdr_vz = Fp::from_milli(-1_150);
+                if hdr_over {
+                    let ft = (opp_goal_x - hdr_origin.x).abs().div(hdr_spd).max(Fp::from_milli(150));
+                    hdr_vz = Fp::from_milli(2_000);
+                    for _ in 0..4 {
+                        let vel = Vec3::new(hdr_dir.x.mul(hdr_spd), hdr_dir.y.mul(hdr_spd), hdr_vz);
+                        match predict_goal_line_crossing(hdr_pos, vel, Fp::ZERO, hdr_spin_top, opp_goal_x) {
+                            Some((_, z)) if z < hdr_goal_h + Fp::from_milli(300) => {
+                                hdr_vz += (hdr_goal_h + Fp::from_milli(800) - z).div(ft);
+                            }
+                            _ => break,
+                        }
+                    }
+                }
+                // Credit a shot on target only when the headed ball's own flight reaches the frame.
+                let hdr_vel = Vec3::new(hdr_dir.x.mul(hdr_spd), hdr_dir.y.mul(hdr_spd), hdr_vz);
+                let hdr_on_target = predict_goal_line_crossing(hdr_pos, hdr_vel, Fp::ZERO, hdr_spin_top, opp_goal_x)
+                    .is_some_and(|(y, z)| y.abs() <= self.state.format.goal_half_width() && z <= hdr_goal_h);
                 self.state.ball.owner = None;
-                self.state.ball.vel = Vec3::new(hdr_dir.x.mul(hdr_spd), hdr_dir.y.mul(hdr_spd), hdr_vz);
-                self.state.ball.spin_top = Fp::from_milli(1_400);
+                self.state.ball.vel = hdr_vel;
+                self.state.ball.spin_top = hdr_spin_top;
                 self.state.ball.deliberate_foot_backpass = None;
                 self.state.ball.kicker_lockout = Some((side, idx, 18));
                 self.state.ball.shot_launched_tick = self.state.tick;
@@ -9200,6 +9266,56 @@ pub const KICKER_LOCKOUT_TICKS: u8 = 20;
 pub const KICK_COOLDOWN_TICKS: u8 = 10;
 /// Side-spin of a finesse finish (mm/s^2 of curl; was 5.4 in 5v5, 4.95 in 11v11).
 pub const FINESSE_CURL_MM_S2: i64 = 4_950;
+
+/// Shot direction error (one standard deviation, microradians) per point of `105 - Shooting`: a
+/// Shooting 84 driven shot struck clean and unpressured spreads 200 mrad (11.5 degrees).
+pub const SHOT_ERR_URAD_PER_PT: i64 = 9_500;
+/// The range below which a shot's miss distance stops shrinking: inside 9 m shots are taken
+/// first time and under pressure, and miss the posts about as often as from 9 m.
+pub const SHOT_ERR_MIN_RANGE_MM: i64 = 9_000;
+/// A defender this close to the shooter adds the whole pressure error (`SHOT_PRESSURE_ERR_PM`).
+pub const SHOT_PRESSURE_NEAR_MM: i64 = 1_000;
+/// A defender further than this adds none.
+pub const SHOT_PRESSURE_FAR_MM: i64 = 2_000;
+/// Share (permille) a defender on the shooter adds to the shot error.
+pub const SHOT_PRESSURE_ERR_PM: i64 = 250;
+/// Range at which the CPU's over-the-bar share is its level's `shot_sky_pm` (0.5x to 2x with range).
+pub const SHOT_SKY_REF_RANGE_MM: i64 = 14_000;
+/// Header direction error (one standard deviation, microradians) per point of `110 - Shooting`.
+pub const HEADER_ERR_URAD_PER_PT: i64 = 15_600;
+/// Share (permille) of headers at goal that go over the bar.
+pub const HEADER_OVER_PM: i64 = 320;
+/// A header goes for goal within this distance of the goal line (9 in 10 real headed attempts
+/// are from inside 12.7 m).
+pub const HEADER_AT_GOAL_MAX_MM: i64 = 12_500;
+
+/// Free flight of a struck ball to the goal line `x = goal_x`: where it crosses (`y`, `z`), or
+/// `None` when it stops or turns back first. Players and the goal frame are ignored.
+pub(crate) fn predict_goal_line_crossing(
+    mut pos: Vec3,
+    mut vel: Vec3,
+    mut spin_side: Fp,
+    mut spin_top: Fp,
+    goal_x: Fp,
+) -> Option<(Fp, Fp)> {
+    let ahead = goal_x >= pos.x;
+    for _ in 0..360 {
+        let prev = pos;
+        step_free_ball_kinematics(&mut pos, &mut vel, &mut spin_side, &mut spin_top);
+        if (pos.x >= goal_x) == ahead {
+            let span = pos.x - prev.x;
+            if span.abs() < Fp::from_milli(1) {
+                return Some((pos.y, pos.z));
+            }
+            let frac = (goal_x - prev.x).div(span);
+            return Some((prev.y + (pos.y - prev.y).mul(frac), prev.z + (pos.z - prev.z).mul(frac)));
+        }
+        if vel.xy().len() < Fp::from_milli(300) {
+            return None;
+        }
+    }
+    None
+}
 /// Facing turn of a scripted (non-free-movement) body per tick, from standing (pivot) down to a
 /// full sprint, in BAM (was 5400 / 2850 in 5v5, 3900 / 2100 in 11v11).
 pub const SCRIPTED_TURN_PIVOT_BAM: i64 = 3_900;
@@ -10672,6 +10788,8 @@ mod tests {
         }
         assert_eq!(sim.state().ball.owner, Some((TeamSide::Home, 4)));
 
+        // Shooting 105 carries no shot error, so the shot goes where it is aimed.
+        sim.state.players[0][4].attributes.shooting = 105;
         // Slot 4 shoots at open Away goal (`+28m`) — charge 5 ticks then release!
         for _ in 0..5 {
             sim.tick(&[
@@ -11105,7 +11223,8 @@ mod tests {
             sim.state.players[0][1].pos = Vec2::from_milli(17_500, 0);
             sim.state.players[0][1].vel = Vec2::ZERO;
             sim.state.players[0][1].facing_bam = 0;
-            sim.state.players[0][1].attributes.shooting = 92;
+            // Shooting 105 carries no shot error (`105 - Shooting` points): the test reads the aim.
+            sim.state.players[0][1].attributes.shooting = 105;
             sim.state.players[0][1].action = PlayerActionState::Normal;
             sim.state.ball.owner = Some((TeamSide::Home, 1));
             sim.state.ball.pos = Vec3::from_milli(17_850, 0, 0);
@@ -11857,6 +11976,8 @@ mod tests {
         // 1. Assisted Diagonal 45° D-Pad Shot (`move_x: 90, move_y: -90` from 11m out):
         //    Raw 45° ray would miss 11m wide, but FIFA goal-frame assist maps cleanly inside the post (`on_target`)!
         sim.state.controlled_idx = [4, 1];
+        // Shooting 105 carries no shot error (`105 - Shooting` points), so the test reads the aim alone.
+        sim.state.players[0][4].attributes.shooting = 105;
         sim.state.players[0][4].pos = Vec2::from_milli(half_len - 11_000, 0);
         sim.state.players[0][4].facing_bam = 0;
         sim.state.players[0][4].action = PlayerActionState::Normal;
@@ -14172,6 +14293,96 @@ mod tests {
     }
 
     /// 11v11 open-play sim with every outfielder parked far from the centre circle (GKs stay home).
+    /// One assisted shot by a person from 14 m straight in front of an empty goal: the target the
+    /// neutral stick picks, and where the struck ball's own flight crosses the goal line.
+    fn shot_crossing_from_14m(seed: u64, shooting: u8, finesse: bool) -> (Fp, Option<(Fp, Fp)>, bool) {
+        let mut snap = FixtureSnapshot::sample_five_a_side(seed);
+        snap.rules.home_controller = SideController::Human;
+        snap.rules.away_controller = SideController::Human;
+        let mut sim = MatchSimulation::new(&snap).expect("valid 5v5 snapshot");
+        sim.state.phase = MatchPhase::OpenPlay;
+        let half_len = sim.state.format.half_length().to_milli();
+        sim.state.controlled_idx = [1, 1];
+        for idx in 0..5 {
+            sim.state.players[0][idx].pos = Vec2::from_milli(-20_000, -8_000 + idx as i64 * 4_000);
+            sim.state.players[1][idx].pos = Vec2::from_milli(-10_000, -8_000 + idx as i64 * 4_000);
+        }
+        // Their keeper stands on his line, well off centre, so the neutral stick picks the far corner.
+        sim.state.players[1][0].pos = Vec2::from_milli(half_len - 300, 1_500);
+        sim.state.players[0][1].pos = Vec2::from_milli(half_len - 14_000, 0);
+        sim.state.players[0][1].vel = Vec2::ZERO;
+        sim.state.players[0][1].facing_bam = 0;
+        sim.state.players[0][1].attributes.shooting = shooting;
+        sim.state.players[0][1].action = PlayerActionState::Normal;
+        sim.state.ball.owner = Some((TeamSide::Home, 1));
+        sim.state.ball.pos = Vec3::from_milli(half_len - 13_650, 0, 0);
+        sim.state.ball.vel = Vec3::ZERO;
+        sim.state.prev_buttons = [0, 0];
+        let buttons = if finesse { BTN_SHOOT | BTN_FINESSE } else { BTN_SHOOT };
+        let hold = InputFrame { move_x: 127, aim_x: 127, buttons, ..InputFrame::IDLE };
+        for _ in 0..6 {
+            sim.tick(&[hold, InputFrame::IDLE]);
+        }
+        let on_before = sim.state.player_stats[0][1].shots_on_target;
+        for _ in 0..12 {
+            if sim.state.ball.owner.is_none() {
+                break;
+            }
+            sim.tick(&[InputFrame { buttons: 0, ..hold }, InputFrame::IDLE]);
+        }
+        assert!(sim.state.ball.owner.is_none(), "the shot left the foot");
+        let b = &sim.state.ball;
+        let crossing =
+            predict_goal_line_crossing(b.pos, b.vel, b.spin_side, b.spin_top, Fp::from_milli(half_len));
+        let target = -sim.state.format.goal_half_width().mul(Fp::from_milli(660));
+        (target, crossing, sim.state.player_stats[0][1].shots_on_target > on_before)
+    }
+
+    /// A curled shot is aimed off its target by its own bend, so with no error it arrives at the
+    /// target; and the on-target credit follows the ball's real flight for every shot.
+    #[test]
+    fn curled_shot_arrives_at_its_target_and_credit_follows_the_flight() {
+        for finesse in [false, true] {
+            let (target, crossing, _) = shot_crossing_from_14m(7, 105, finesse);
+            let (y, _) = crossing.expect("the shot reaches the goal line");
+            let tol = if finesse { 250 } else { 1_100 }; // a driven shot swerves at random
+            assert!(
+                (y - target).abs() <= Fp::from_milli(tol),
+                "finesse={finesse}: crosses at {y:?}, aimed at {target:?}"
+            );
+        }
+        let goal_hw = FixtureSnapshot::sample_five_a_side(1).format.goal_half_width();
+        let goal_h = FixtureSnapshot::sample_five_a_side(1).format.goal_height();
+        for seed in 0..60 {
+            let (_, crossing, credited) = shot_crossing_from_14m(seed, 84, seed % 2 == 0);
+            let inside = crossing.is_some_and(|(y, z)| y.abs() <= goal_hw && z <= goal_h);
+            assert_eq!(credited, inside, "seed {seed}: credit {credited}, flight inside the frame {inside}");
+        }
+    }
+
+    /// A Shooting 84 driven shot from 14 m spreads about 200 mrad (2.8 m at the goal line): from
+    /// an aim two thirds of the way to the post, between half and four fifths stay inside the posts
+    /// (real unblocked shots from 11-16.5 m: 7 in 10), and a person's shot carries that error too.
+    #[test]
+    fn shot_error_is_an_angle_with_the_match_data_spread() {
+        let n = 300_i64;
+        let goal_hw = FixtureSnapshot::sample_five_a_side(1).format.goal_half_width().to_milli();
+        let (mut sum, mut sum_sq, mut inside) = (0_i64, 0_i64, 0_i64);
+        for seed in 0..n as u64 {
+            let (target, crossing, _) = shot_crossing_from_14m(1_000 + seed, 84, false);
+            let (y, _) = crossing.expect("the shot reaches the goal line");
+            let miss = (y - target).to_milli();
+            sum += miss;
+            sum_sq += miss * miss;
+            inside += i64::from(y.to_milli().abs() <= goal_hw);
+        }
+        let mean = sum / n;
+        let sd = ((sum_sq / n - mean * mean) as f64).sqrt() as i64;
+        assert!((2_300..=3_500).contains(&sd), "spread at the goal line {sd} mm (mean {mean} mm)");
+        assert!(mean.abs() < 600, "the error is centred on the aim (mean {mean} mm)");
+        assert!((50..=80).contains(&(inside * 100 / n)), "{inside} of {n} inside the posts");
+    }
+
     fn aerial_test_sim(seed: u64) -> MatchSimulation {
         let mut snap = FixtureSnapshot::sample_eleven_a_side(seed);
         snap.rules.home_controller = SideController::Human;
