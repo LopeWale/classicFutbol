@@ -9291,7 +9291,7 @@ pub const HEADER_AT_GOAL_MAX_MM: i64 = 12_500;
 
 /// Free flight of a struck ball to the goal line `x = goal_x`: where it crosses (`y`, `z`), or
 /// `None` when it stops or turns back first. Players and the goal frame are ignored.
-pub(crate) fn predict_goal_line_crossing(
+pub fn predict_goal_line_crossing(
     mut pos: Vec3,
     mut vel: Vec3,
     mut spin_side: Fp,
@@ -10418,45 +10418,73 @@ mod tests {
         );
 
         // 2. Test Goalkeeper shot-stopping save!
-        sim.state.phase = MatchPhase::OpenPlay;
-        // Move outfielders away from shot lane so GK Raya makes the save cleanly
-        for p in sim.state.players[1].iter_mut().skip(1) {
-            p.pos = Vec2::from_milli(5_000, 12_000);
-        }
-        sim.state.players[1][0].pos = Vec2::from_milli(half_len - 1_500, 0);
-        sim.state.players[1][0].vel = Vec2::ZERO;
-        sim.state.players[1][0].action = PlayerActionState::Normal;
+        // A person's shot carries the shot error, so where one shot goes is a draw, and a keeper
+        // leaves a shot that will miss. The shot is repeated (each at a later tick, so each with
+        // its own draw) until one is heading inside the posts, beyond his standing reach and
+        // within a dive's, and that one must be saved.
+        let mut tested_a_shot_on_target = false;
+        for _attempt in 0..12 {
+            sim.state.phase = MatchPhase::OpenPlay;
+            // Move outfielders away from shot lane so GK Raya makes the save cleanly
+            for p in sim.state.players[1].iter_mut().skip(1) {
+                p.pos = Vec2::from_milli(5_000, 12_000);
+            }
+            sim.state.players[1][0].pos = Vec2::from_milli(half_len - 1_500, 0);
+            sim.state.players[1][0].vel = Vec2::ZERO;
+            sim.state.players[1][0].action = PlayerActionState::Normal;
 
-        // From 18 m: the ball takes about 0.8 s, time for a dive. From 10 m an assisted tap shot
-        // placed 2 m from the keeper arrives 0.2 s after his reaction, beyond any keeper's reach
-        // in that time (`docs/goalkeeper-reach.md`).
-        sim.state.players[0][4].pos = Vec2::from_milli(half_len - 18_500, 0);
-        sim.state.players[0][4].action = PlayerActionState::Normal;
-        sim.state.controlled_idx[0] = 4;
-        sim.state.ball.owner = Some((TeamSide::Home, 4));
-        sim.state.ball.pos = Vec3::from_milli(half_len - 18_000, 0, 0);
-        sim.state.prev_buttons = [0, 0];
+            // From 18 m: the ball takes about 0.8 s, time for a dive. From 10 m an assisted tap
+            // shot placed 2 m from the keeper arrives 0.2 s after his reaction, beyond any
+            // keeper's reach in that time (`docs/goalkeeper-reach.md`).
+            sim.state.players[0][4].pos = Vec2::from_milli(half_len - 18_500, 0);
+            sim.state.players[0][4].vel = Vec2::ZERO;
+            sim.state.players[0][4].action = PlayerActionState::Normal;
+            sim.state.controlled_idx[0] = 4;
+            sim.state.ball.owner = Some((TeamSide::Home, 4));
+            sim.state.ball.pass_in_flight = None;
+            sim.state.ball.pos = Vec3::from_milli(half_len - 18_000, 0, 0);
+            sim.state.ball.vel = Vec3::ZERO;
+            sim.state.prev_buttons = [0, 0];
+            let saves_before = sim.state().player_stats[1][0].saves;
 
-        // Low tap shot toward goal -> GK catches / parries and records Save!
-        sim.tick(&[
-            InputFrame {
-                move_x: 127,
-                move_y: 0,
-                buttons: BTN_SHOOT,
-                ..InputFrame::IDLE
-            },
-            InputFrame::IDLE,
-        ]);
-        for _ in 0..60 {
+            // Low tap shot toward goal.
+            sim.tick(&[
+                InputFrame {
+                    move_x: 127,
+                    move_y: 0,
+                    buttons: BTN_SHOOT,
+                    ..InputFrame::IDLE
+                },
+                InputFrame::IDLE,
+            ]);
             sim.tick(&[InputFrame::IDLE, InputFrame::IDLE]);
-            if sim.state().player_stats[1][0].saves >= 1 {
+            let ball = &sim.state().ball;
+            let heading = predict_goal_line_crossing(
+                ball.pos,
+                ball.vel,
+                ball.spin_side,
+                ball.spin_top,
+                Fp::from_milli(half_len),
+            );
+            let within_reach = heading.is_some_and(|(y, z)| {
+                y.abs() >= Fp::from_milli(1_000) && y.abs() <= Fp::from_milli(2_500) && z <= Fp::from_milli(2_000)
+            });
+            for _ in 0..60 {
+                sim.tick(&[InputFrame::IDLE, InputFrame::IDLE]);
+                if sim.state().player_stats[1][0].saves > saves_before {
+                    break;
+                }
+            }
+            if within_reach {
+                assert!(
+                    sim.state().player_stats[1][0].saves > saves_before,
+                    "expected Away Goalkeeper to record a Save on a shot heading {heading:?} at his goal line"
+                );
+                tested_a_shot_on_target = true;
                 break;
             }
         }
-        assert!(
-            sim.state().player_stats[1][0].saves >= 1,
-            "expected Away Goalkeeper to record a Save"
-        );
+        assert!(tested_a_shot_on_target, "no shot in 12 was heading 1.0-2.5 m from the middle of the goal");
     }
 
     #[test]

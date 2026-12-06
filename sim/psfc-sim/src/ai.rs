@@ -158,6 +158,13 @@ pub struct LevelProfile {
 /// 180 from Professional to Legendary, so the top level is the most decisive), and gave Legendary
 /// World Class's gate (90, was 100: it waited while it carried the ball in) and cleaner finishing
 /// (shot error 400, was 600), which restored its lead over World Class once both passed cleanly.
+/// The shot error model (`docs/shot-volume-and-accuracy.md`) made `shot_err_pm` the level's share
+/// of one attribute-based error (1500 / 1150 / 1000 / 850 / 450) and moved every aim inside,
+/// toward the middle of the goal (44% to 72% of the way to the post). Legendary's share is about
+/// half of World Class's, as it was before, and its aim the widest: at 600 and 64% it took more
+/// shots than World Class but scored on no more of them, and the top rung of the ladder closed.
+/// Amateur's share is 1500: at 1300 it scored on 16% of its shots against Semi-Pro's 20% and the
+/// bottom rung was not established over 48 matches of 11v11 (19-18-11); at 1500, 12% (26-12-10).
 pub const LEVEL_PROFILES: [LevelProfile; 5] = [
     LevelProfile {
         level: CpuDifficulty::Amateur,
@@ -200,7 +207,7 @@ pub const LEVEL_PROFILES: [LevelProfile; 5] = [
         mark_pull_pm: -150,
         teammate_contain_zone_pm: 0,
         shot_sky_pm: 230,
-        shot_err_pm: 1300,
+        shot_err_pm: 1500,
         pass_err_pm: 2500,
         pass_pace_err_pm: 250,
         charge_err_units: 4,
@@ -368,7 +375,7 @@ pub const LEVEL_PROFILES: [LevelProfile; 5] = [
         shot_sure_quality_pm: 180,
         shot_reads_alternatives: true,
         shot_reads_blockers: true,
-        shot_aim_pm: 640,
+        shot_aim_pm: 720,
         run_cadence_mult: 1,
         sprint_carry_space_mm: 2_400,
         sprint_carry_clear_mm: 1_520,
@@ -391,7 +398,7 @@ pub const LEVEL_PROFILES: [LevelProfile; 5] = [
         mark_pull_pm: 150,
         teammate_contain_zone_pm: 1_000,
         shot_sky_pm: 160,
-        shot_err_pm: 600,
+        shot_err_pm: 450,
         pass_err_pm: 500,
         pass_pace_err_pm: 60,
         charge_err_units: 0,
@@ -815,6 +822,14 @@ pub fn goalkeeper_profile(state: &MatchState, side: TeamSide) -> GkProfile {
 /// football distances, the same in every format (were 20 m and 26.5 m in 5v5).
 pub const GK_SHOOTING_RANGE_MM: i64 = 25_000;
 pub const GK_SHOT_REACT_DIST_MM: i64 = 31_000;
+/// How far outside the frame (mm, past a post or over the bar, at the goal line) a shot's flight
+/// may be heading and still have the keeper go for it; wider or higher than this he leaves it.
+/// In open event data a keeper stops a shot that was going to miss on 11 of 1,880 off-target
+/// shots (0.6%). At Professional over 24 matches the sim's keeper was credited with a save on 41
+/// of 316 such shots in 5v5 and 19 of 115 in 11v11 without this rule, and on 22 of 320 and 11 of
+/// 107 with it (`docs/shot-volume-and-accuracy.md`). Half a metre is the near miss he cannot
+/// tell from a shot on target [estimate].
+pub const GK_LEAVE_MARGIN_MM: i64 = 500;
 
 /// Keeper distances from his own goal line (mm). The goal frame is the same 7.32 x 2.44 m in every
 /// format, so these are absolute (the former 5v5 values were 1380-3800 / 22 m / 880 / 1250 /
@@ -1112,6 +1127,23 @@ fn gk_shot_save(
     if live_shot && state.tick.saturating_sub(state.ball.shot_launched_tick) < react_ticks {
         // Still inside the reflex latency window: hold a balanced set stance.
         return Some(gk_intent(Vec2::ZERO, false, true));
+    }
+
+    // A shot that will miss is left. The keeper reads the ball's flight to his goal line and, when
+    // it will pass more than [`GK_LEAVE_MARGIN_MM`] outside a post or over the bar, he stays set
+    // and watches it go: he does not dive at it or tip it. A ball that stops short of the line
+    // is still his to deal with.
+    if let Some((cross_y, cross_z)) = crate::sim::predict_goal_line_crossing(
+        state.ball.pos,
+        state.ball.vel,
+        state.ball.spin_side,
+        state.ball.spin_top,
+        geo.goal_x,
+    ) {
+        let margin = Fp::from_milli(GK_LEAVE_MARGIN_MM);
+        if cross_y.abs() > geo.goal_hw + margin || cross_z > state.format.goal_height() + margin {
+            return Some(gk_intent(Vec2::ZERO, false, true));
+        }
     }
 
     // Arrival tick and point at the hands' plane (the glove reaches out in front of the body),

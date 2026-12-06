@@ -1,0 +1,3380 @@
+{
+ "shots": [
+  {
+   "tick": 428,
+   "text": "M. Cunha curls (on target)"
+  },
+  {
+   "tick": 2563,
+   "text": "B. Saka curls (on target)"
+  },
+  {
+   "tick": 3324,
+   "text": "M. Cunha shoots (on target)"
+  },
+  {
+   "tick": 4874,
+   "text": "D. Rice curls (on target)"
+  },
+  {
+   "tick": 5486,
+   "text": "B. Saka curls (on target)"
+  },
+  {
+   "tick": 6115,
+   "text": "B. Saka curls (off target)"
+  },
+  {
+   "tick": 7085,
+   "text": "B. Saka shoots (on target)"
+  },
+  {
+   "tick": 7835,
+   "text": "M. Cunha shoots (on target)"
+  },
+  {
+   "tick": 9717,
+   "text": "M. Cunha shoots (off target)"
+  },
+  {
+   "tick": 10126,
+   "text": "B. Saka shoots (off target)"
+  },
+  {
+   "tick": 11537,
+   "text": "B. Saka curls (off target)"
+  },
+  {
+   "tick": 11990,
+   "text": "M. Cunha shoots (on target)"
+  },
+  {
+   "tick": 13550,
+   "text": "B. Saka curls (off target)"
+  },
+  {
+   "tick": 14972,
+   "text": "M. Cunha shoots (on target)"
+  },
+  {
+   "tick": 15538,
+   "text": "M. Cunha shoots (on target)"
+  },
+  {
+   "tick": 16341,
+   "text": "M. Odegaard curls (on target)"
+  },
+  {
+   "tick": 17781,
+   "text": "K. Mainoo curls (on target)"
+  }
+ ],
+ "goals": [
+  {
+   "tick": 7102,
+   "text": "GOAL! B. Saka (assist: D. Rice)"
+  },
+  {
+   "tick": 12021,
+   "text": "GOAL! M. Cunha (assist: K. Mainoo)"
+  },
+  {
+   "tick": 15572,
+   "text": "GOAL! M. Cunha (assist: B. Fernandes)"
+  },
+  {
+   "tick": 16382,
+   "text": "GOAL! M. Odegaard (assist: B. Saka)"
+  }
+ ],
+ "saves": [
+  {
+   "tick": 2587,
+   "text": "S. Lammens catches the shot!"
+  },
+  {
+   "tick": 4883,
+   "text": "S. Lammens parries wide!"
+  },
+  {
+   "tick": 5514,
+   "text": "S. Lammens catches the shot!"
+  },
+  {
+   "tick": 14978,
+   "text": "D. Raya parries wide!"
+  },
+  {
+   "tick": 17796,
+   "text": "D. Raya catches the shot!"
+  }
+ ],
+ "summary": {
+  "fixture_id": "exh-man-utd-vs-arsenal-5v5",
+  "format_name": "5v5",
+  "players_per_side": 5,
+  "tick": 18012,
+  "clock_ticks": 16399,
+  "half": 1,
+  "finished": false,
+  "final_hash_hex": "b6265ceed46ca63b",
+  "score": [
+   2,
+   2
+  ],
+  "went_to_extra_time": false,
+  "shootout_score": null,
+  "possession_ticks": [
+   3901,
+   3457
+  ],
+  "home_player_stats": [
+   {
+    "footballer_id": "mun-gk-2",
+    "name": "S. Lammens",
+    "team": "Home",
+    "goals": 0,
+    "assists": 0,
+    "shots": 0,
+    "shots_on_target": 0,
+    "passes_attempted": 8,
+    "passes_completed": 7,
+    "tackles_won": 0,
+    "interceptions": 0,
+    "saves": 3,
+    "skill_moves_completed": 0,
+    "fouls_committed": 0,
+    "yellow_cards": 0,
+    "red_cards": 0,
+    "blue_cards": 0,
+    "ticks_on_pitch": 16399
+   },
+   {
+    "footballer_id": "mun-def-1",
+    "name": "L. Martinez",
+    "team": "Home",
+    "goals": 0,
+    "assists": 0,
+    "shots": 0,
+    "shots_on_target": 0,
+    "passes_attempted": 8,
+    "passes_completed": 6,
+    "tackles_won": 0,
+    "interceptions": 0,
+    "saves": 0,
+    "skill_moves_completed": 0,
+    "fouls_committed": 1,
+    "yellow_cards": 1,
+    "red_cards": 0,
+    "blue_cards": 0,
+    "ticks_on_pitch": 16399
+   },
+   {
+    "footballer_id": "mun-mid-1",
+    "name": "K. Mainoo",
+    "team": "Home",
+    "goals": 0,
+    "assists": 1,
+    "shots": 1,
+    "shots_on_target": 1,
+    "passes_attempted": 19,
+    "passes_completed": 16,
+    "tackles_won": 2,
+    "interceptions": 3,
+    "saves": 0,
+    "skill_moves_completed": 0,
+    "fouls_committed": 0,
+    "yellow_cards": 0,
+    "red_cards": 0,
+    "blue_cards": 0,
+    "ticks_on_pitch": 16399
+   },
+   {
+    "footballer_id": "mun-mid-2",
+    "name": "B. Fernandes",
+    "team": "Home",
+    "goals": 0,
+    "assists": 1,
+    "shots": 0,
+    "shots_on_target": 0,
+    "passes_attempted": 22,
+    "passes_completed": 20,
+    "tackles_won": 2,
+    "interceptions": 1,
+    "saves": 0,
+    "skill_moves_completed": 0,
+    "fouls_committed": 0,
+    "yellow_cards": 0,
+    "red_cards": 0,
+    "blue_cards": 0,
+    "ticks_on_pitch": 16399
+   },
+   {
+    "footballer_id": "mun-fwd-4",
+    "name": "M. Cunha",
+    "team": "Home",
+    "goals": 2,
+    "assists": 0,
+    "shots": 7,
+    "shots_on_target": 4,
+    "passes_attempted": 27,
+    "passes_completed": 23,
+    "tackles_won": 1,
+    "interceptions": 1,
+    "saves": 0,
+    "skill_moves_completed": 0,
+    "fouls_committed": 0,
+    "yellow_cards": 0,
+    "red_cards": 0,
+    "blue_cards": 0,
+    "ticks_on_pitch": 16399
+   }
+  ],
+  "away_player_stats": [
+   {
+    "footballer_id": "ars-gk-1",
+    "name": "D. Raya",
+    "team": "Away",
+    "goals": 0,
+    "assists": 0,
+    "shots": 0,
+    "shots_on_target": 0,
+    "passes_attempted": 3,
+    "passes_completed": 3,
+    "tackles_won": 0,
+    "interceptions": 0,
+    "saves": 2,
+    "skill_moves_completed": 0,
+    "fouls_committed": 0,
+    "yellow_cards": 0,
+    "red_cards": 0,
+    "blue_cards": 0,
+    "ticks_on_pitch": 16399
+   },
+   {
+    "footballer_id": "ars-def-1",
+    "name": "W. Saliba",
+    "team": "Away",
+    "goals": 0,
+    "assists": 0,
+    "shots": 0,
+    "shots_on_target": 0,
+    "passes_attempted": 8,
+    "passes_completed": 6,
+    "tackles_won": 0,
+    "interceptions": 2,
+    "saves": 0,
+    "skill_moves_completed": 0,
+    "fouls_committed": 0,
+    "yellow_cards": 0,
+    "red_cards": 0,
+    "blue_cards": 0,
+    "ticks_on_pitch": 16399
+   },
+   {
+    "footballer_id": "ars-mid-1",
+    "name": "D. Rice",
+    "team": "Away",
+    "goals": 0,
+    "assists": 1,
+    "shots": 1,
+    "shots_on_target": 1,
+    "passes_attempted": 27,
+    "passes_completed": 26,
+    "tackles_won": 1,
+    "interceptions": 5,
+    "saves": 0,
+    "skill_moves_completed": 0,
+    "fouls_committed": 0,
+    "yellow_cards": 0,
+    "red_cards": 0,
+    "blue_cards": 0,
+    "ticks_on_pitch": 16399
+   },
+   {
+    "footballer_id": "ars-mid-2",
+    "name": "M. Odegaard",
+    "team": "Away",
+    "goals": 1,
+    "assists": 0,
+    "shots": 1,
+    "shots_on_target": 1,
+    "passes_attempted": 19,
+    "passes_completed": 16,
+    "tackles_won": 1,
+    "interceptions": 1,
+    "saves": 0,
+    "skill_moves_completed": 0,
+    "fouls_committed": 0,
+    "yellow_cards": 0,
+    "red_cards": 0,
+    "blue_cards": 0,
+    "ticks_on_pitch": 16399
+   },
+   {
+    "footballer_id": "ars-fwd-1",
+    "name": "B. Saka",
+    "team": "Away",
+    "goals": 1,
+    "assists": 1,
+    "shots": 7,
+    "shots_on_target": 3,
+    "passes_attempted": 27,
+    "passes_completed": 26,
+    "tackles_won": 2,
+    "interceptions": 0,
+    "saves": 0,
+    "skill_moves_completed": 0,
+    "fouls_committed": 2,
+    "yellow_cards": 0,
+    "red_cards": 0,
+    "blue_cards": 0,
+    "ticks_on_pitch": 16399
+   }
+  ],
+  "events": [
+   {
+    "tick": 0,
+    "minute": 1,
+    "event_type": "kick_off",
+    "team": "Home",
+    "footballer_id": null,
+    "assist_footballer_id": null,
+    "pos_mm": [
+     0,
+     0
+    ],
+    "detail": "First half ready for kick-off"
+   },
+   {
+    "tick": 25,
+    "minute": 1,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-fwd-4",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -649,
+     387
+    ],
+    "detail": "M. Cunha pass"
+   },
+   {
+    "tick": 181,
+    "minute": 1,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-mid-2",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -4866,
+     8040
+    ],
+    "detail": "B. Fernandes pass"
+   },
+   {
+    "tick": 428,
+    "minute": 2,
+    "event_type": "shot",
+    "team": "Home",
+    "footballer_id": "mun-fwd-4",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     22845,
+     3782
+    ],
+    "detail": "M. Cunha curls (on target)"
+   },
+   {
+    "tick": 470,
+    "minute": 2,
+    "event_type": "tackle",
+    "team": "Away",
+    "footballer_id": "ars-mid-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     26365,
+     374
+    ],
+    "detail": "D. Rice wins clean tackle"
+   },
+   {
+    "tick": 483,
+    "minute": 2,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-mid-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     25768,
+     385
+    ],
+    "detail": "D. Rice clears the danger!"
+   },
+   {
+    "tick": 779,
+    "minute": 3,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-def-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -27816,
+     20750
+    ],
+    "detail": "L. Martinez pass"
+   },
+   {
+    "tick": 855,
+    "minute": 3,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-mid-2",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -23975,
+     16910
+    ],
+    "detail": "B. Fernandes pass"
+   },
+   {
+    "tick": 946,
+    "minute": 3,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-gk-2",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -27891,
+     6198
+    ],
+    "detail": "S. Lammens pass"
+   },
+   {
+    "tick": 993,
+    "minute": 4,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-def-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -21954,
+     6011
+    ],
+    "detail": "L. Martinez pass"
+   },
+   {
+    "tick": 1101,
+    "minute": 4,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-mid-2",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -11003,
+     1482
+    ],
+    "detail": "B. Fernandes pass"
+   },
+   {
+    "tick": 1143,
+    "minute": 4,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-fwd-4",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -6810,
+     -1798
+    ],
+    "detail": "M. Cunha pass"
+   },
+   {
+    "tick": 1239,
+    "minute": 4,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-mid-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -2959,
+     -13163
+    ],
+    "detail": "K. Mainoo pass"
+   },
+   {
+    "tick": 1312,
+    "minute": 5,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-fwd-4",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     2315,
+     -7857
+    ],
+    "detail": "M. Cunha pass"
+   },
+   {
+    "tick": 1353,
+    "minute": 5,
+    "event_type": "interception",
+    "team": "Away",
+    "footballer_id": "ars-mid-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     8055,
+     1818
+    ],
+    "detail": "D. Rice intercepts pass"
+   },
+   {
+    "tick": 1399,
+    "minute": 5,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-mid-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     4886,
+     -3290
+    ],
+    "detail": "D. Rice pass"
+   },
+   {
+    "tick": 1442,
+    "minute": 5,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-fwd-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     3102,
+     711
+    ],
+    "detail": "B. Saka pass"
+   },
+   {
+    "tick": 1562,
+    "minute": 5,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-mid-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -9029,
+     2866
+    ],
+    "detail": "D. Rice pass"
+   },
+   {
+    "tick": 1640,
+    "minute": 6,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-fwd-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -17238,
+     774
+    ],
+    "detail": "B. Saka pass"
+   },
+   {
+    "tick": 1698,
+    "minute": 6,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-mid-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -16475,
+     3184
+    ],
+    "detail": "D. Rice pass"
+   },
+   {
+    "tick": 1744,
+    "minute": 6,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-fwd-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -19157,
+     -534
+    ],
+    "detail": "B. Saka pass"
+   },
+   {
+    "tick": 1860,
+    "minute": 6,
+    "event_type": "tackle",
+    "team": "Home",
+    "footballer_id": "mun-mid-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -16071,
+     -13196
+    ],
+    "detail": "K. Mainoo wins clean tackle"
+   },
+   {
+    "tick": 1870,
+    "minute": 6,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-mid-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -15599,
+     -13011
+    ],
+    "detail": "K. Mainoo pass"
+   },
+   {
+    "tick": 1962,
+    "minute": 7,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-fwd-4",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -7727,
+     -7616
+    ],
+    "detail": "M. Cunha pass"
+   },
+   {
+    "tick": 2027,
+    "minute": 7,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-mid-2",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -2406,
+     -2702
+    ],
+    "detail": "B. Fernandes pass"
+   },
+   {
+    "tick": 2043,
+    "minute": 7,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-fwd-4",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -2632,
+     -4571
+    ],
+    "detail": "M. Cunha pass"
+   },
+   {
+    "tick": 2123,
+    "minute": 7,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-mid-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -1401,
+     -15596
+    ],
+    "detail": "K. Mainoo pass"
+   },
+   {
+    "tick": 2190,
+    "minute": 7,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-fwd-4",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     3027,
+     -10021
+    ],
+    "detail": "M. Cunha pass"
+   },
+   {
+    "tick": 2242,
+    "minute": 7,
+    "event_type": "interception",
+    "team": "Away",
+    "footballer_id": "ars-mid-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     11830,
+     690
+    ],
+    "detail": "D. Rice intercepts pass"
+   },
+   {
+    "tick": 2280,
+    "minute": 8,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-mid-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     12165,
+     -4487
+    ],
+    "detail": "D. Rice pass"
+   },
+   {
+    "tick": 2370,
+    "minute": 8,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-mid-2",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     6892,
+     -9023
+    ],
+    "detail": "M. Odegaard pass"
+   },
+   {
+    "tick": 2563,
+    "minute": 8,
+    "event_type": "shot",
+    "team": "Away",
+    "footballer_id": "ars-fwd-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -19892,
+     -3346
+    ],
+    "detail": "B. Saka curls (on target)"
+   },
+   {
+    "tick": 2587,
+    "minute": 9,
+    "event_type": "save",
+    "team": "Home",
+    "footballer_id": "mun-gk-2",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -28093,
+     -1197
+    ],
+    "detail": "S. Lammens catches the shot!"
+   },
+   {
+    "tick": 2615,
+    "minute": 9,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-gk-2",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -27768,
+     -230
+    ],
+    "detail": "S. Lammens pass"
+   },
+   {
+    "tick": 2684,
+    "minute": 9,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-mid-2",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -21008,
+     5290
+    ],
+    "detail": "B. Fernandes pass"
+   },
+   {
+    "tick": 2943,
+    "minute": 10,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-fwd-4",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     20671,
+     3177
+    ],
+    "detail": "M. Cunha pass"
+   },
+   {
+    "tick": 3075,
+    "minute": 10,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-mid-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     14395,
+     -6308
+    ],
+    "detail": "K. Mainoo pass"
+   },
+   {
+    "tick": 3166,
+    "minute": 10,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-fwd-4",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     21250,
+     -2739
+    ],
+    "detail": "M. Cunha pass"
+   },
+   {
+    "tick": 3203,
+    "minute": 10,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-mid-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     24490,
+     -5378
+    ],
+    "detail": "K. Mainoo pass"
+   },
+   {
+    "tick": 3246,
+    "minute": 11,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-fwd-4",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     20526,
+     -2164
+    ],
+    "detail": "M. Cunha pass"
+   },
+   {
+    "tick": 3281,
+    "minute": 11,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-mid-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     22428,
+     157
+    ],
+    "detail": "K. Mainoo pass"
+   },
+   {
+    "tick": 3324,
+    "minute": 11,
+    "event_type": "shot",
+    "team": "Home",
+    "footballer_id": "mun-fwd-4",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     23617,
+     -1635
+    ],
+    "detail": "M. Cunha shoots (on target)"
+   },
+   {
+    "tick": 3539,
+    "minute": 11,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-mid-2",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -4760,
+     -22126
+    ],
+    "detail": "M. Odegaard pass"
+   },
+   {
+    "tick": 3624,
+    "minute": 12,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-fwd-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -4267,
+     -10232
+    ],
+    "detail": "B. Saka pass"
+   },
+   {
+    "tick": 3660,
+    "minute": 12,
+    "event_type": "tackle",
+    "team": "Home",
+    "footballer_id": "mun-mid-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -7463,
+     -14798
+    ],
+    "detail": "K. Mainoo steps in to win the ball"
+   },
+   {
+    "tick": 3669,
+    "minute": 12,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-mid-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -7474,
+     -13947
+    ],
+    "detail": "K. Mainoo pass"
+   },
+   {
+    "tick": 3707,
+    "minute": 12,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-fwd-4",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -4336,
+     -9305
+    ],
+    "detail": "M. Cunha pass"
+   },
+   {
+    "tick": 3707,
+    "minute": 12,
+    "event_type": "foul",
+    "team": "Away",
+    "footballer_id": "ars-fwd-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -4308,
+     -9420
+    ],
+    "detail": "Foul by B. Saka on M. Cunha: charge (careless)",
+    "call": {
+     "offence": "charge",
+     "grade": "careless",
+     "restart": "indirect_free_kick",
+     "tactical": "none",
+     "advantage": true,
+     "victim_id": "mun-fwd-4"
+    }
+   },
+   {
+    "tick": 3707,
+    "minute": 12,
+    "event_type": "advantage",
+    "team": "Home",
+    "footballer_id": "mun-fwd-4",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -4308,
+     -9420
+    ],
+    "detail": "Referee waves play on — advantage for M. Cunha!"
+   },
+   {
+    "tick": 3784,
+    "minute": 12,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-mid-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     3083,
+     -10672
+    ],
+    "detail": "K. Mainoo pass"
+   },
+   {
+    "tick": 3947,
+    "minute": 13,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-mid-2",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     19039,
+     -1358
+    ],
+    "detail": "B. Fernandes pass"
+   },
+   {
+    "tick": 4049,
+    "minute": 13,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-mid-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     10602,
+     -14535
+    ],
+    "detail": "K. Mainoo pass"
+   },
+   {
+    "tick": 4110,
+    "minute": 13,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-fwd-4",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     14004,
+     -6780
+    ],
+    "detail": "M. Cunha pass"
+   },
+   {
+    "tick": 4157,
+    "minute": 13,
+    "event_type": "interception",
+    "team": "Away",
+    "footballer_id": "ars-mid-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     19392,
+     2877
+    ],
+    "detail": "D. Rice intercepts pass"
+   },
+   {
+    "tick": 4176,
+    "minute": 13,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-mid-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     19648,
+     371
+    ],
+    "detail": "D. Rice pass"
+   },
+   {
+    "tick": 4284,
+    "minute": 14,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-mid-2",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     14841,
+     -7693
+    ],
+    "detail": "M. Odegaard pass"
+   },
+   {
+    "tick": 4359,
+    "minute": 14,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-mid-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     7298,
+     -1981
+    ],
+    "detail": "D. Rice pass"
+   },
+   {
+    "tick": 4453,
+    "minute": 14,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-mid-2",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     6375,
+     -14107
+    ],
+    "detail": "M. Odegaard pass"
+   },
+   {
+    "tick": 4526,
+    "minute": 15,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-mid-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -3732,
+     -6217
+    ],
+    "detail": "D. Rice pass"
+   },
+   {
+    "tick": 4568,
+    "minute": 15,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-mid-2",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -5249,
+     -9113
+    ],
+    "detail": "M. Odegaard pass"
+   },
+   {
+    "tick": 4625,
+    "minute": 15,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-fwd-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -11080,
+     -4860
+    ],
+    "detail": "B. Saka pass"
+   },
+   {
+    "tick": 4764,
+    "minute": 15,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-mid-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -18064,
+     -1987
+    ],
+    "detail": "D. Rice pass"
+   },
+   {
+    "tick": 4793,
+    "minute": 15,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-fwd-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -20165,
+     -3908
+    ],
+    "detail": "B. Saka pass"
+   },
+   {
+    "tick": 4874,
+    "minute": 16,
+    "event_type": "shot",
+    "team": "Away",
+    "footballer_id": "ars-mid-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -25263,
+     1642
+    ],
+    "detail": "D. Rice curls (on target)"
+   },
+   {
+    "tick": 4883,
+    "minute": 16,
+    "event_type": "save",
+    "team": "Home",
+    "footballer_id": "mun-gk-2",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -29044,
+     1033
+    ],
+    "detail": "S. Lammens parries wide!"
+   },
+   {
+    "tick": 5037,
+    "minute": 16,
+    "event_type": "throw_in",
+    "team": "Away",
+    "footballer_id": null,
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -20731,
+     23425
+    ],
+    "detail": "Throw-in"
+   },
+   {
+    "tick": 5075,
+    "minute": 16,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-mid-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -20731,
+     22938
+    ],
+    "detail": "D. Rice throws in"
+   },
+   {
+    "tick": 5108,
+    "minute": 16,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-def-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -23529,
+     20409
+    ],
+    "detail": "W. Saliba pass"
+   },
+   {
+    "tick": 5161,
+    "minute": 16,
+    "event_type": "tackle",
+    "team": "Home",
+    "footballer_id": "mun-mid-2",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -21656,
+     14746
+    ],
+    "detail": "B. Fernandes wins clean tackle"
+   },
+   {
+    "tick": 5169,
+    "minute": 16,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-mid-2",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -22486,
+     14181
+    ],
+    "detail": "B. Fernandes pass"
+   },
+   {
+    "tick": 5233,
+    "minute": 17,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-def-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -21895,
+     10400
+    ],
+    "detail": "L. Martinez pass"
+   },
+   {
+    "tick": 5279,
+    "minute": 17,
+    "event_type": "interception",
+    "team": "Away",
+    "footballer_id": "ars-mid-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -15242,
+     1973
+    ],
+    "detail": "D. Rice intercepts pass"
+   },
+   {
+    "tick": 5295,
+    "minute": 17,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-mid-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -16957,
+     1697
+    ],
+    "detail": "D. Rice pass"
+   },
+   {
+    "tick": 5326,
+    "minute": 17,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-fwd-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -17094,
+     4551
+    ],
+    "detail": "B. Saka pass"
+   },
+   {
+    "tick": 5392,
+    "minute": 17,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-mid-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -21213,
+     1986
+    ],
+    "detail": "D. Rice pass"
+   },
+   {
+    "tick": 5486,
+    "minute": 17,
+    "event_type": "shot",
+    "team": "Away",
+    "footballer_id": "ars-fwd-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -18701,
+     2595
+    ],
+    "detail": "B. Saka curls (on target)"
+   },
+   {
+    "tick": 5514,
+    "minute": 18,
+    "event_type": "save",
+    "team": "Home",
+    "footballer_id": "mun-gk-2",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -28614,
+     1648
+    ],
+    "detail": "S. Lammens catches the shot!"
+   },
+   {
+    "tick": 5610,
+    "minute": 18,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-gk-2",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -27743,
+     1101
+    ],
+    "detail": "S. Lammens pass"
+   },
+   {
+    "tick": 5637,
+    "minute": 18,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-def-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -24724,
+     2528
+    ],
+    "detail": "L. Martinez pass"
+   },
+   {
+    "tick": 5731,
+    "minute": 18,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-gk-2",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -29768,
+     7213
+    ],
+    "detail": "S. Lammens pass"
+   },
+   {
+    "tick": 5791,
+    "minute": 18,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-gk-2",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -27576,
+     966
+    ],
+    "detail": "S. Lammens pass"
+   },
+   {
+    "tick": 5914,
+    "minute": 19,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-mid-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -8732,
+     -10706
+    ],
+    "detail": "K. Mainoo pass"
+   },
+   {
+    "tick": 5966,
+    "minute": 19,
+    "event_type": "interception",
+    "team": "Away",
+    "footballer_id": "ars-mid-2",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -2000,
+     899
+    ],
+    "detail": "M. Odegaard intercepts pass"
+   },
+   {
+    "tick": 5994,
+    "minute": 19,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-mid-2",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -5285,
+     -1007
+    ],
+    "detail": "M. Odegaard pass"
+   },
+   {
+    "tick": 6115,
+    "minute": 19,
+    "event_type": "shot",
+    "team": "Away",
+    "footballer_id": "ars-fwd-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -18641,
+     -3031
+    ],
+    "detail": "B. Saka curls (off target)"
+   },
+   {
+    "tick": 6158,
+    "minute": 20,
+    "event_type": "goal_kick",
+    "team": "Home",
+    "footballer_id": null,
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -32059,
+     1686
+    ],
+    "detail": "Goal kick"
+   },
+   {
+    "tick": 6201,
+    "minute": 20,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-gk-2",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -27717,
+     -265
+    ],
+    "detail": "S. Lammens pass"
+   },
+   {
+    "tick": 6295,
+    "minute": 20,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-def-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -17403,
+     -10219
+    ],
+    "detail": "L. Martinez pass"
+   },
+   {
+    "tick": 6399,
+    "minute": 20,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-mid-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -8434,
+     -3264
+    ],
+    "detail": "K. Mainoo pass"
+   },
+   {
+    "tick": 6489,
+    "minute": 20,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-mid-2",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     357,
+     696
+    ],
+    "detail": "B. Fernandes pass"
+   },
+   {
+    "tick": 6528,
+    "minute": 21,
+    "event_type": "interception",
+    "team": "Away",
+    "footballer_id": "ars-def-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     9084,
+     664
+    ],
+    "detail": "W. Saliba intercepts pass"
+   },
+   {
+    "tick": 6553,
+    "minute": 21,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-def-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     5367,
+     1648
+    ],
+    "detail": "W. Saliba pass"
+   },
+   {
+    "tick": 6715,
+    "minute": 21,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-fwd-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -17349,
+     30
+    ],
+    "detail": "B. Saka pass"
+   },
+   {
+    "tick": 6810,
+    "minute": 21,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-mid-2",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -10963,
+     -11868
+    ],
+    "detail": "M. Odegaard pass"
+   },
+   {
+    "tick": 6865,
+    "minute": 22,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-fwd-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -17028,
+     -2582
+    ],
+    "detail": "B. Saka pass"
+   },
+   {
+    "tick": 6914,
+    "minute": 22,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-mid-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -19832,
+     2162
+    ],
+    "detail": "D. Rice pass"
+   },
+   {
+    "tick": 6960,
+    "minute": 22,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-fwd-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -19354,
+     -33
+    ],
+    "detail": "B. Saka pass"
+   },
+   {
+    "tick": 7024,
+    "minute": 22,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-mid-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -24461,
+     5135
+    ],
+    "detail": "D. Rice pass"
+   },
+   {
+    "tick": 7085,
+    "minute": 22,
+    "event_type": "shot",
+    "team": "Away",
+    "footballer_id": "ars-fwd-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -24670,
+     -243
+    ],
+    "detail": "B. Saka shoots (on target)"
+   },
+   {
+    "tick": 7102,
+    "minute": 22,
+    "event_type": "goal",
+    "team": "Away",
+    "footballer_id": "ars-fwd-1",
+    "assist_footballer_id": "ars-mid-1",
+    "pos_mm": [
+     -32106,
+     -1420
+    ],
+    "detail": "GOAL! B. Saka (assist: D. Rice)"
+   },
+   {
+    "tick": 7427,
+    "minute": 22,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-fwd-4",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -644,
+     393
+    ],
+    "detail": "M. Cunha pass"
+   },
+   {
+    "tick": 7539,
+    "minute": 23,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-mid-2",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -9677,
+     9114
+    ],
+    "detail": "B. Fernandes pass"
+   },
+   {
+    "tick": 7581,
+    "minute": 23,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-fwd-4",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -4426,
+     8807
+    ],
+    "detail": "M. Cunha pass"
+   },
+   {
+    "tick": 7629,
+    "minute": 23,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-mid-2",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -116,
+     10753
+    ],
+    "detail": "B. Fernandes pass"
+   },
+   {
+    "tick": 7724,
+    "minute": 23,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-fwd-4",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     11304,
+     4924
+    ],
+    "detail": "M. Cunha pass"
+   },
+   {
+    "tick": 7763,
+    "minute": 23,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-mid-2",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     10677,
+     374
+    ],
+    "detail": "B. Fernandes pass"
+   },
+   {
+    "tick": 7835,
+    "minute": 24,
+    "event_type": "shot",
+    "team": "Home",
+    "footballer_id": "mun-fwd-4",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     18341,
+     1163
+    ],
+    "detail": "M. Cunha shoots (on target)"
+   },
+   {
+    "tick": 7878,
+    "minute": 24,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-gk-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     28599,
+     -1148
+    ],
+    "detail": "D. Raya pass"
+   },
+   {
+    "tick": 7968,
+    "minute": 24,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-mid-2",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     19319,
+     -4490
+    ],
+    "detail": "M. Odegaard pass"
+   },
+   {
+    "tick": 8037,
+    "minute": 24,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-def-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     22355,
+     3204
+    ],
+    "detail": "W. Saliba pass"
+   },
+   {
+    "tick": 8195,
+    "minute": 25,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-mid-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     1818,
+     12219
+    ],
+    "detail": "D. Rice pass"
+   },
+   {
+    "tick": 8276,
+    "minute": 25,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-fwd-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -9017,
+     5517
+    ],
+    "detail": "B. Saka pass"
+   },
+   {
+    "tick": 8382,
+    "minute": 25,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-mid-2",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -17444,
+     -8248
+    ],
+    "detail": "M. Odegaard pass"
+   },
+   {
+    "tick": 8420,
+    "minute": 25,
+    "event_type": "interception",
+    "team": "Home",
+    "footballer_id": "mun-mid-2",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -17668,
+     -676
+    ],
+    "detail": "B. Fernandes intercepts pass"
+   },
+   {
+    "tick": 8433,
+    "minute": 26,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-mid-2",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -18111,
+     -2526
+    ],
+    "detail": "B. Fernandes pass"
+   },
+   {
+    "tick": 8471,
+    "minute": 26,
+    "event_type": "tackle",
+    "team": "Away",
+    "footballer_id": "ars-fwd-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -18712,
+     -6402
+    ],
+    "detail": "B. Saka steps in to win the ball"
+   },
+   {
+    "tick": 8482,
+    "minute": 26,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-fwd-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -18536,
+     -6109
+    ],
+    "detail": "B. Saka pass"
+   },
+   {
+    "tick": 8600,
+    "minute": 26,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-mid-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -16152,
+     3847
+    ],
+    "detail": "D. Rice pass"
+   },
+   {
+    "tick": 8640,
+    "minute": 26,
+    "event_type": "foul",
+    "team": "Home",
+    "footballer_id": "mun-def-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -19158,
+     1960
+    ],
+    "detail": "Foul by L. Martinez on B. Saka: tackle (careless)",
+    "call": {
+     "offence": "tackle",
+     "grade": "careless",
+     "restart": "indirect_free_kick",
+     "tactical": "denied_goal_scoring_opportunity",
+     "advantage": true,
+     "card": "yellow",
+     "victim_id": "ars-fwd-1"
+    }
+   },
+   {
+    "tick": 8640,
+    "minute": 26,
+    "event_type": "advantage",
+    "team": "Away",
+    "footballer_id": "ars-fwd-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -19158,
+     1960
+    ],
+    "detail": "Referee waves play on — advantage for B. Saka!"
+   },
+   {
+    "tick": 8657,
+    "minute": 26,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-fwd-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -19423,
+     2783
+    ],
+    "detail": "B. Saka pass"
+   },
+   {
+    "tick": 8706,
+    "minute": 26,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-mid-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -16378,
+     6388
+    ],
+    "detail": "D. Rice pass"
+   },
+   {
+    "tick": 8766,
+    "minute": 27,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-fwd-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -14277,
+     1621
+    ],
+    "detail": "B. Saka pass"
+   },
+   {
+    "tick": 8850,
+    "minute": 27,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-mid-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -23411,
+     9840
+    ],
+    "detail": "D. Rice pass"
+   },
+   {
+    "tick": 8926,
+    "minute": 27,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-fwd-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -18317,
+     1779
+    ],
+    "detail": "B. Saka pass"
+   },
+   {
+    "tick": 9054,
+    "minute": 27,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-def-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     2447,
+     1158
+    ],
+    "detail": "W. Saliba pass"
+   },
+   {
+    "tick": 9119,
+    "minute": 28,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-mid-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -9020,
+     7149
+    ],
+    "detail": "D. Rice pass"
+   },
+   {
+    "tick": 9233,
+    "minute": 28,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-fwd-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -19405,
+     3385
+    ],
+    "detail": "B. Saka pass"
+   },
+   {
+    "tick": 9406,
+    "minute": 29,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-def-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -3705,
+     2248
+    ],
+    "detail": "W. Saliba pass"
+   },
+   {
+    "tick": 9452,
+    "minute": 29,
+    "event_type": "interception",
+    "team": "Home",
+    "footballer_id": "mun-mid-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -8508,
+     -4930
+    ],
+    "detail": "K. Mainoo intercepts pass"
+   },
+   {
+    "tick": 9477,
+    "minute": 29,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-mid-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -7344,
+     -1797
+    ],
+    "detail": "K. Mainoo pass"
+   },
+   {
+    "tick": 9717,
+    "minute": 30,
+    "event_type": "shot",
+    "team": "Home",
+    "footballer_id": "mun-fwd-4",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     17645,
+     -101
+    ],
+    "detail": "M. Cunha shoots (off target)"
+   },
+   {
+    "tick": 9759,
+    "minute": 30,
+    "event_type": "goal_kick",
+    "team": "Away",
+    "footballer_id": null,
+    "assist_footballer_id": null,
+    "pos_mm": [
+     32144,
+     6654
+    ],
+    "detail": "Goal kick"
+   },
+   {
+    "tick": 9759,
+    "minute": 30,
+    "event_type": "yellow_card",
+    "team": "Home",
+    "footballer_id": "mun-def-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     32144,
+     6654
+    ],
+    "detail": "Yellow card for L. Martinez"
+   },
+   {
+    "tick": 9802,
+    "minute": 30,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-gk-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     27626,
+     -154
+    ],
+    "detail": "D. Raya pass"
+   },
+   {
+    "tick": 9898,
+    "minute": 30,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-mid-2",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     9957,
+     -8133
+    ],
+    "detail": "M. Odegaard pass"
+   },
+   {
+    "tick": 10126,
+    "minute": 31,
+    "event_type": "shot",
+    "team": "Away",
+    "footballer_id": "ars-fwd-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -19380,
+     -698
+    ],
+    "detail": "B. Saka shoots (off target)"
+   },
+   {
+    "tick": 10260,
+    "minute": 31,
+    "event_type": "throw_in",
+    "team": "Away",
+    "footballer_id": null,
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -25368,
+     -23507
+    ],
+    "detail": "Throw-in"
+   },
+   {
+    "tick": 10298,
+    "minute": 31,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-mid-2",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -25368,
+     -22938
+    ],
+    "detail": "M. Odegaard throws in"
+   },
+   {
+    "tick": 10324,
+    "minute": 31,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-mid-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -27923,
+     -21033
+    ],
+    "detail": "D. Rice pass"
+   },
+   {
+    "tick": 10378,
+    "minute": 31,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-def-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -23439,
+     -14904
+    ],
+    "detail": "W. Saliba pass"
+   },
+   {
+    "tick": 10411,
+    "minute": 31,
+    "event_type": "offside",
+    "team": "Away",
+    "footballer_id": "ars-fwd-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -26152,
+     -11059
+    ],
+    "detail": "B. Saka flagged offside"
+   },
+   {
+    "tick": 10451,
+    "minute": 31,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-def-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -26043,
+     -10240
+    ],
+    "detail": "L. Martinez pass"
+   },
+   {
+    "tick": 10514,
+    "minute": 32,
+    "event_type": "tackle",
+    "team": "Away",
+    "footballer_id": "ars-fwd-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -19079,
+     -335
+    ],
+    "detail": "B. Saka steps in to win the ball"
+   },
+   {
+    "tick": 10524,
+    "minute": 32,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-fwd-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -19468,
+     -920
+    ],
+    "detail": "B. Saka pass"
+   },
+   {
+    "tick": 10570,
+    "minute": 32,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-mid-2",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -20265,
+     -2592
+    ],
+    "detail": "M. Odegaard pass"
+   },
+   {
+    "tick": 10688,
+    "minute": 32,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-def-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -3388,
+     -3507
+    ],
+    "detail": "W. Saliba pass"
+   },
+   {
+    "tick": 10742,
+    "minute": 32,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-mid-2",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -6109,
+     1491
+    ],
+    "detail": "M. Odegaard pass"
+   },
+   {
+    "tick": 10744,
+    "minute": 32,
+    "event_type": "interception",
+    "team": "Home",
+    "footballer_id": "mun-fwd-4",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -6715,
+     1221
+    ],
+    "detail": "M. Cunha intercepts pass"
+   },
+   {
+    "tick": 10776,
+    "minute": 32,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-fwd-4",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -8166,
+     1923
+    ],
+    "detail": "M. Cunha pass"
+   },
+   {
+    "tick": 10909,
+    "minute": 33,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-mid-2",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -1923,
+     8531
+    ],
+    "detail": "B. Fernandes pass"
+   },
+   {
+    "tick": 11098,
+    "minute": 33,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-fwd-4",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     18603,
+     5511
+    ],
+    "detail": "M. Cunha pass"
+   },
+   {
+    "tick": 11205,
+    "minute": 34,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-mid-2",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     10847,
+     12792
+    ],
+    "detail": "B. Fernandes pass"
+   },
+   {
+    "tick": 11537,
+    "minute": 35,
+    "event_type": "shot",
+    "team": "Away",
+    "footballer_id": "ars-fwd-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -19971,
+     3758
+    ],
+    "detail": "B. Saka curls (off target)"
+   },
+   {
+    "tick": 11571,
+    "minute": 35,
+    "event_type": "goal_kick",
+    "team": "Home",
+    "footballer_id": null,
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -32032,
+     -1978
+    ],
+    "detail": "Goal kick"
+   },
+   {
+    "tick": 11614,
+    "minute": 35,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-gk-2",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -27707,
+     -257
+    ],
+    "detail": "S. Lammens pass"
+   },
+   {
+    "tick": 11709,
+    "minute": 35,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-def-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -16997,
+     -10316
+    ],
+    "detail": "L. Martinez pass"
+   },
+   {
+    "tick": 11806,
+    "minute": 36,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-mid-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -7090,
+     -7150
+    ],
+    "detail": "K. Mainoo pass"
+   },
+   {
+    "tick": 11990,
+    "minute": 36,
+    "event_type": "shot",
+    "team": "Home",
+    "footballer_id": "mun-fwd-4",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     18823,
+     1062
+    ],
+    "detail": "M. Cunha shoots (on target)"
+   },
+   {
+    "tick": 12021,
+    "minute": 36,
+    "event_type": "goal",
+    "team": "Home",
+    "footballer_id": "mun-fwd-4",
+    "assist_footballer_id": "mun-mid-1",
+    "pos_mm": [
+     32282,
+     3243
+    ],
+    "detail": "GOAL! M. Cunha (assist: K. Mainoo)"
+   },
+   {
+    "tick": 12346,
+    "minute": 36,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-fwd-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     653,
+     382
+    ],
+    "detail": "B. Saka pass"
+   },
+   {
+    "tick": 12464,
+    "minute": 37,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-mid-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     9262,
+     8755
+    ],
+    "detail": "D. Rice pass"
+   },
+   {
+    "tick": 12508,
+    "minute": 37,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-fwd-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     3932,
+     8009
+    ],
+    "detail": "B. Saka pass"
+   },
+   {
+    "tick": 12642,
+    "minute": 37,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-mid-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -8999,
+     9475
+    ],
+    "detail": "D. Rice pass"
+   },
+   {
+    "tick": 12740,
+    "minute": 37,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-mid-2",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -18717,
+     1835
+    ],
+    "detail": "M. Odegaard pass"
+   },
+   {
+    "tick": 12779,
+    "minute": 38,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-mid-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -16049,
+     -756
+    ],
+    "detail": "D. Rice pass"
+   },
+   {
+    "tick": 12832,
+    "minute": 38,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-fwd-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -16851,
+     2936
+    ],
+    "detail": "B. Saka pass"
+   },
+   {
+    "tick": 12900,
+    "minute": 38,
+    "event_type": "tackle",
+    "team": "Home",
+    "footballer_id": "mun-mid-2",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -23660,
+     10200
+    ],
+    "detail": "B. Fernandes wins clean tackle"
+   },
+   {
+    "tick": 12912,
+    "minute": 38,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-mid-2",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -23119,
+     9961
+    ],
+    "detail": "B. Fernandes pass"
+   },
+   {
+    "tick": 12978,
+    "minute": 38,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-fwd-4",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -14624,
+     6220
+    ],
+    "detail": "M. Cunha pass"
+   },
+   {
+    "tick": 13071,
+    "minute": 38,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-mid-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -11677,
+     -6053
+    ],
+    "detail": "K. Mainoo pass"
+   },
+   {
+    "tick": 13109,
+    "minute": 39,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-fwd-4",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -7184,
+     -6931
+    ],
+    "detail": "M. Cunha pass"
+   },
+   {
+    "tick": 13343,
+    "minute": 39,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-mid-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -6447,
+     -17980
+    ],
+    "detail": "K. Mainoo pass"
+   },
+   {
+    "tick": 13550,
+    "minute": 40,
+    "event_type": "shot",
+    "team": "Away",
+    "footballer_id": "ars-fwd-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -18303,
+     -3411
+    ],
+    "detail": "B. Saka curls (off target)"
+   },
+   {
+    "tick": 13595,
+    "minute": 40,
+    "event_type": "goal_kick",
+    "team": "Home",
+    "footballer_id": null,
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -32016,
+     574
+    ],
+    "detail": "Goal kick"
+   },
+   {
+    "tick": 13638,
+    "minute": 40,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-gk-2",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -27711,
+     -261
+    ],
+    "detail": "S. Lammens pass"
+   },
+   {
+    "tick": 13735,
+    "minute": 40,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-def-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -17158,
+     -10114
+    ],
+    "detail": "L. Martinez pass"
+   },
+   {
+    "tick": 13817,
+    "minute": 41,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-mid-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -9029,
+     -3424
+    ],
+    "detail": "K. Mainoo pass"
+   },
+   {
+    "tick": 13865,
+    "minute": 41,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-fwd-4",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -1486,
+     -3217
+    ],
+    "detail": "M. Cunha pass"
+   },
+   {
+    "tick": 13961,
+    "minute": 41,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-mid-2",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     1107,
+     4842
+    ],
+    "detail": "B. Fernandes pass"
+   },
+   {
+    "tick": 14091,
+    "minute": 42,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-fwd-4",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     16871,
+     214
+    ],
+    "detail": "M. Cunha pass"
+   },
+   {
+    "tick": 14217,
+    "minute": 42,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-mid-2",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     15741,
+     4654
+    ],
+    "detail": "B. Fernandes pass"
+   },
+   {
+    "tick": 14293,
+    "minute": 42,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-fwd-4",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     22300,
+     6946
+    ],
+    "detail": "M. Cunha pass"
+   },
+   {
+    "tick": 14296,
+    "minute": 42,
+    "event_type": "interception",
+    "team": "Away",
+    "footballer_id": "ars-mid-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     21793,
+     6118
+    ],
+    "detail": "D. Rice intercepts pass"
+   },
+   {
+    "tick": 14306,
+    "minute": 42,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-mid-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     21340,
+     5673
+    ],
+    "detail": "D. Rice pass"
+   },
+   {
+    "tick": 14348,
+    "minute": 42,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-fwd-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     17345,
+     3865
+    ],
+    "detail": "B. Saka pass"
+   },
+   {
+    "tick": 14404,
+    "minute": 43,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-mid-2",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     18015,
+     -3468
+    ],
+    "detail": "M. Odegaard pass"
+   },
+   {
+    "tick": 14445,
+    "minute": 43,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-fwd-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     14254,
+     -3452
+    ],
+    "detail": "B. Saka pass"
+   },
+   {
+    "tick": 14570,
+    "minute": 43,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-mid-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     8492,
+     11177
+    ],
+    "detail": "D. Rice pass"
+   },
+   {
+    "tick": 14622,
+    "minute": 43,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-fwd-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     1467,
+     8143
+    ],
+    "detail": "B. Saka pass"
+   },
+   {
+    "tick": 14686,
+    "minute": 43,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-mid-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -1513,
+     13950
+    ],
+    "detail": "D. Rice pass"
+   },
+   {
+    "tick": 14740,
+    "minute": 44,
+    "event_type": "interception",
+    "team": "Home",
+    "footballer_id": "mun-mid-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -5008,
+     320
+    ],
+    "detail": "K. Mainoo intercepts pass"
+   },
+   {
+    "tick": 14765,
+    "minute": 44,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-mid-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -2133,
+     2077
+    ],
+    "detail": "K. Mainoo pass"
+   },
+   {
+    "tick": 14972,
+    "minute": 44,
+    "event_type": "shot",
+    "team": "Home",
+    "footballer_id": "mun-fwd-4",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     24663,
+     550
+    ],
+    "detail": "M. Cunha shoots (on target)"
+   },
+   {
+    "tick": 14978,
+    "minute": 44,
+    "event_type": "save",
+    "team": "Away",
+    "footballer_id": "ars-gk-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     27569,
+     -198
+    ],
+    "detail": "D. Raya parries wide!"
+   },
+   {
+    "tick": 15175,
+    "minute": 45,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-mid-2",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     10428,
+     -19647
+    ],
+    "detail": "M. Odegaard pass"
+   },
+   {
+    "tick": 15223,
+    "minute": 45,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-fwd-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     4776,
+     -15563
+    ],
+    "detail": "B. Saka pass"
+   },
+   {
+    "tick": 15239,
+    "minute": 45,
+    "event_type": "interception",
+    "team": "Home",
+    "footballer_id": "mun-mid-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     3104,
+     -17280
+    ],
+    "detail": "K. Mainoo intercepts pass"
+   },
+   {
+    "tick": 15246,
+    "minute": 45,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-mid-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     2415,
+     -16875
+    ],
+    "detail": "K. Mainoo pass"
+   },
+   {
+    "tick": 15318,
+    "minute": 45,
+    "event_type": "interception",
+    "team": "Away",
+    "footballer_id": "ars-def-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     11503,
+     -8771
+    ],
+    "detail": "W. Saliba intercepts pass"
+   },
+   {
+    "tick": 15321,
+    "minute": 45,
+    "event_type": "tackle",
+    "team": "Home",
+    "footballer_id": "mun-fwd-4",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     11184,
+     -8900
+    ],
+    "detail": "M. Cunha steps in to win the ball"
+   },
+   {
+    "tick": 15369,
+    "minute": 46,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-fwd-4",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     12464,
+     -4487
+    ],
+    "detail": "M. Cunha pass"
+   },
+   {
+    "tick": 15489,
+    "minute": 46,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-mid-2",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     12729,
+     3601
+    ],
+    "detail": "B. Fernandes pass"
+   },
+   {
+    "tick": 15538,
+    "minute": 46,
+    "event_type": "shot",
+    "team": "Home",
+    "footballer_id": "mun-fwd-4",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     19335,
+     204
+    ],
+    "detail": "M. Cunha shoots (on target)"
+   },
+   {
+    "tick": 15572,
+    "minute": 46,
+    "event_type": "goal",
+    "team": "Home",
+    "footballer_id": "mun-fwd-4",
+    "assist_footballer_id": "mun-mid-2",
+    "pos_mm": [
+     31977,
+     -2758
+    ],
+    "detail": "GOAL! M. Cunha (assist: B. Fernandes)"
+   },
+   {
+    "tick": 15897,
+    "minute": 46,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-fwd-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     643,
+     394
+    ],
+    "detail": "B. Saka pass"
+   },
+   {
+    "tick": 16038,
+    "minute": 47,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-mid-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     6037,
+     8232
+    ],
+    "detail": "D. Rice pass"
+   },
+   {
+    "tick": 16100,
+    "minute": 47,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-fwd-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     64,
+     2447
+    ],
+    "detail": "B. Saka pass"
+   },
+   {
+    "tick": 16152,
+    "minute": 47,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-mid-2",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -294,
+     -5279
+    ],
+    "detail": "M. Odegaard pass"
+   },
+   {
+    "tick": 16240,
+    "minute": 47,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-fwd-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -8442,
+     -2598
+    ],
+    "detail": "B. Saka pass"
+   },
+   {
+    "tick": 16341,
+    "minute": 48,
+    "event_type": "shot",
+    "team": "Away",
+    "footballer_id": "ars-mid-2",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -20100,
+     -2953
+    ],
+    "detail": "M. Odegaard curls (on target)"
+   },
+   {
+    "tick": 16382,
+    "minute": 48,
+    "event_type": "goal",
+    "team": "Away",
+    "footballer_id": "ars-mid-2",
+    "assist_footballer_id": "ars-fwd-1",
+    "pos_mm": [
+     -32033,
+     3557
+    ],
+    "detail": "GOAL! M. Odegaard (assist: B. Saka)"
+   },
+   {
+    "tick": 16707,
+    "minute": 48,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-fwd-4",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -648,
+     388
+    ],
+    "detail": "M. Cunha pass"
+   },
+   {
+    "tick": 16831,
+    "minute": 48,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-mid-2",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -8420,
+     8583
+    ],
+    "detail": "B. Fernandes pass"
+   },
+   {
+    "tick": 16878,
+    "minute": 48,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-fwd-4",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     -3239,
+     6732
+    ],
+    "detail": "M. Cunha pass"
+   },
+   {
+    "tick": 16931,
+    "minute": 48,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-mid-2",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     393,
+     12426
+    ],
+    "detail": "B. Fernandes pass"
+   },
+   {
+    "tick": 16990,
+    "minute": 49,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-fwd-4",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     4285,
+     9425
+    ],
+    "detail": "M. Cunha pass"
+   },
+   {
+    "tick": 17061,
+    "minute": 49,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-mid-2",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     3538,
+     15888
+    ],
+    "detail": "B. Fernandes pass"
+   },
+   {
+    "tick": 17184,
+    "minute": 49,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-fwd-4",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     15993,
+     6130
+    ],
+    "detail": "M. Cunha pass"
+   },
+   {
+    "tick": 17226,
+    "minute": 49,
+    "event_type": "foul",
+    "team": "Away",
+    "footballer_id": "ars-fwd-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     12752,
+     -78
+    ],
+    "detail": "Foul by B. Saka on K. Mainoo: charge (careless)",
+    "call": {
+     "offence": "charge",
+     "grade": "careless",
+     "restart": "indirect_free_kick",
+     "tactical": "none",
+     "advantage": true,
+     "victim_id": "mun-mid-1"
+    }
+   },
+   {
+    "tick": 17226,
+    "minute": 49,
+    "event_type": "advantage",
+    "team": "Home",
+    "footballer_id": "mun-mid-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     12752,
+     -78
+    ],
+    "detail": "Referee waves play on — advantage for K. Mainoo!"
+   },
+   {
+    "tick": 17244,
+    "minute": 49,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-mid-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     14646,
+     154
+    ],
+    "detail": "K. Mainoo pass"
+   },
+   {
+    "tick": 17307,
+    "minute": 50,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-mid-2",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     17797,
+     13645
+    ],
+    "detail": "B. Fernandes pass"
+   },
+   {
+    "tick": 17357,
+    "minute": 50,
+    "event_type": "pass",
+    "team": "Home",
+    "footballer_id": "mun-fwd-4",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     19353,
+     6912
+    ],
+    "detail": "M. Cunha pass"
+   },
+   {
+    "tick": 17417,
+    "minute": 50,
+    "event_type": "tackle",
+    "team": "Away",
+    "footballer_id": "ars-mid-2",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     14188,
+     -3249
+    ],
+    "detail": "M. Odegaard steps in to win the ball"
+   },
+   {
+    "tick": 17434,
+    "minute": 50,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-mid-2",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     14974,
+     -2222
+    ],
+    "detail": "M. Odegaard pass"
+   },
+   {
+    "tick": 17536,
+    "minute": 50,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-mid-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     11331,
+     5089
+    ],
+    "detail": "D. Rice pass"
+   },
+   {
+    "tick": 17610,
+    "minute": 50,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-mid-2",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     7096,
+     -5943
+    ],
+    "detail": "M. Odegaard pass"
+   },
+   {
+    "tick": 17781,
+    "minute": 51,
+    "event_type": "shot",
+    "team": "Home",
+    "footballer_id": "mun-mid-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     22930,
+     -2262
+    ],
+    "detail": "K. Mainoo curls (on target)"
+   },
+   {
+    "tick": 17796,
+    "minute": 51,
+    "event_type": "save",
+    "team": "Away",
+    "footballer_id": "ars-gk-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     27835,
+     -667
+    ],
+    "detail": "D. Raya catches the shot!"
+   },
+   {
+    "tick": 17888,
+    "minute": 51,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-gk-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     26899,
+     -983
+    ],
+    "detail": "D. Raya pass"
+   },
+   {
+    "tick": 17910,
+    "minute": 51,
+    "event_type": "pass",
+    "team": "Away",
+    "footballer_id": "ars-def-1",
+    "assist_footballer_id": null,
+    "pos_mm": [
+     23803,
+     -2742
+    ],
+    "detail": "W. Saliba pass"
+   }
+  ]
+ },
+ "tick": 18012
+}

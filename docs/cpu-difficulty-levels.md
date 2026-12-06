@@ -80,7 +80,7 @@ chances (FIFA's Long Shot Taker trait).
 | `shot_sure_quality_pm` | 300 | 300 | 200 | 190 | 180 |
 | `shot_reads_alternatives` | false | true | true | true | true |
 | `shot_reads_blockers` | false | true | true | true | true |
-| `shot_aim_pm` | 440 | 470 | 500 | 570 | 640 |
+| `shot_aim_pm` | 440 | 470 | 500 | 570 | 720 |
 | `run_cadence_mult` | 3 | 2 | 1 | 1 | 1 |
 | `sprint_carry_space_mm` | 8000 | 6400 | 5600 | 3600 | 2400 |
 | `sprint_carry_clear_mm` | 3760 | 3120 | 2800 | 2000 | 1520 |
@@ -102,7 +102,7 @@ chances (FIFA's Long Shot Taker trait).
 | `mark_pull_pm` | -150 | -50 | 0 | 100 | 150 |
 | `teammate_contain_zone_pm` (of the half-length, any pitch) | 0 | 0 | 0 | 667 | 1000 |
 | `shot_sky_pm` | 230 | 210 | 190 | 165 | 160 |
-| `shot_err_pm` | 1300 | 1150 | 1000 | 850 | 600 |
+| `shot_err_pm` | 1500 | 1150 | 1000 | 850 | 450 |
 | `pass_err_pm` | 2500 | 2200 | 1000 | 750 | 500 |
 | `pass_pace_err_pm` | 250 | 210 | 120 | 90 | 60 |
 | `charge_err_units` | 4 | 3 | 2 | 1 | 0 |
@@ -136,10 +136,20 @@ Shot error model (`docs/shot-volume-and-accuracy.md`). Shot error is now an erro
 that every kick carries, a person's included: about 11.5 degrees (one standard deviation) for a
 Shooting 84 driven shot, so the miss grows with the range. `shot_err_pm` is the level's share of
 that error and nothing else (1000 at Professional, the same as a person; the old 9x CPU base and
-its distance factor are gone), so the range across levels is narrower: 1300 / 1150 / 1000 / 850 /
-600. With an error that wide, an aim near the post only sends more shots wide, so the levels aim
-at 44% to 64% of the way to the post (was 68% to 90%). `shot_sky_pm` is the share at 14 m and
-scales with the range (half inside 7 m, double at 28 m).
+its distance factor are gone): 1500 / 1150 / 1000 / 850 / 450. With an error that wide, an aim
+near the post only sends more shots wide, so the levels aim at 44% / 47% / 50% / 57% / 72% of the
+way to the post (was 68% to 90%). Legendary's share is about half of World Class's, as it was
+before, and its aim the widest: at 600 and 64% it out-shot World Class in 11v11 but scored on no
+more of its shots (20% against 21% over 48 matches) and the top rung closed; at 450 and 72% it
+scores on 32% against 20%. Amateur's share is 1500 for the same reason at the other end: at 1300
+it scored on 16% of its shots against Semi-Pro's 20% and Semi-Pro won 19, drew 18 and lost 11 of
+48 matches of 11v11 (+0.42 goals a match, standard error 0.24); at 1500 Amateur scores on 12% and
+Semi-Pro wins 26, draws 12 and loses 10 (+0.62, standard error 0.19). `shot_sky_pm` is the share at 14 m and scales with the range (half
+inside 7 m, double at 28 m).
+
+The keeper leaves a shot that will miss (`GK_LEAVE_MARGIN_MM`, the same at every level and for
+both sides): once he has reacted he reads the ball's flight to his goal line and, when it will
+pass more than 0.5 m outside a post or over the bar, he holds his stance instead of diving at it.
 
 Ladder fix (`docs/shot-volume-fix.md`, step 5). Two steps had thinned on seeds 1-12: 5v5 Legendary
 v World Class and 11v11 Professional v Semi-Pro. Legendary's gate went to 100 (World Class 90):

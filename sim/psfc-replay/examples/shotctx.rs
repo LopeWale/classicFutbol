@@ -1,18 +1,24 @@
 //! Shot context diagnostic: one CSV row per shot (stdout) with where it was struck, the chance
 //! quality the sim's own expected-goals proxy gives it, the pressure on the shooter, and what
-//! became of the ball, followed tick by tick: goal, caught, parried, blocked by an outfield
-//! defender, wide, over the bar, off the woodwork, or short of the goal line.
+//! became of the ball, followed tick by tick: `goal`, `caught`, `parried`, `blocked` (last played
+//! by an outfield defender), `wide`, `over` (the bar), `woodwork`, `keeper_touch` (the keeper
+//! gathers in open play a ball that earned no save), `teammate`, `corner`, `dead`, or `short` of
+//! the goal line. A ball that goes behind for a goal kick is `wide` or `over` by where its last
+//! flight met the goal line (the restart itself gives the ball to the keeper in the same tick).
+//!
+//! `pred_y_m` / `pred_z_m` are where the struck ball's own flight would cross the goal line if
+//! nothing touched it (empty when it would stop short).
 //!
 //! "On target" here is the sim's own credit (`shots_on_target` at the strike), so headers are
 //! counted the way the match statistics count them.
 //!
-//! Usage: `cargo run --release -p psfc-replay --example shotctx -- <5v5|11v11> <level>
+//! Usage: `cargo run --release -p psfc-replay --example shotctx -- <5v5|11v11> <level or home:away>
 //! <seed_from> <seed_to> [minutes]`
 #![allow(clippy::float_arithmetic)]
 
 use psfc_sim::{
     CpuDifficulty, FixtureSnapshot, InputFrame, MatchEventType, MatchPhase, MatchSimulation,
-    SideController, TeamSide,
+    RestartKind, SideController, TeamSide,
 };
 
 fn lvl(s: &str) -> CpuDifficulty {
@@ -46,13 +52,17 @@ struct Pending {
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let five = a[1] == "5v5";
-    let d = lvl(&a[2]);
+    // `<level>` for both sides, or `<home level>:<away level>` for a mixed-level match.
+    let (dh, da) = match a[2].split_once(':') {
+        Some((h, w)) => (lvl(h), lvl(w)),
+        None => (lvl(&a[2]), lvl(&a[2])),
+    };
     let s0: u64 = a[3].parse().unwrap();
     let s1: u64 = a[4].parse().unwrap();
     let minutes: u32 = a.get(5).map_or(10, |x| x.parse().unwrap());
-    let lp = psfc_sim::ai::level_profile(d);
+    let lps = [psfc_sim::ai::level_profile(dh), psfc_sim::ai::level_profile(da)];
     println!(
-        "format,level,seed,side,tick,dist_m,depth_m,y_m,mouth_deg,q,q_mouth,label,foot,flag_on,ctrl,restart,nearest_opp_m,opp_in_cone,speed_mps,gk_depth_m,class,outcome,cross_y_m,cross_z_m,shooting"
+        "format,level,seed,side,tick,dist_m,depth_m,y_m,mouth_deg,q,q_mouth,label,foot,flag_on,ctrl,restart,nearest_opp_m,opp_in_cone,speed_mps,gk_depth_m,class,outcome,cross_y_m,cross_z_m,shooting,pred_y_m,pred_z_m"
     );
     for seed in s0..=s1 {
         let mut snap = if five {
@@ -61,8 +71,8 @@ fn main() {
             FixtureSnapshot::sample_eleven_a_side(seed)
         };
         snap.rules.half_duration_ticks = minutes * 60 * 60 / 2;
-        snap.rules.home_controller = SideController::Cpu(d);
-        snap.rules.away_controller = SideController::Cpu(d);
+        snap.rules.home_controller = SideController::Cpu(dh);
+        snap.rules.away_controller = SideController::Cpu(da);
         let mut sim = MatchSimulation::new(&snap).unwrap();
         let cap = snap.rules.half_duration_ticks * 5 + 6000;
         let mut rows: Vec<Vec<String>> = Vec::new();
@@ -73,6 +83,7 @@ fn main() {
         // Ticks since the phase last was a restart (0 while in one), per the whole match.
         let mut since_restart = 10_000u32;
         let mut prev_ball = (0.0f64, 0.0f64, 0.0f64);
+        let mut prev_vel_ball = (0.0f64, 0.0f64, 0.0f64);
         while !sim.is_finished() && sim.state().tick < cap {
             sim.tick(&[InputFrame::IDLE, InputFrame::IDLE]);
             let evs = sim.drain_events();
@@ -106,7 +117,28 @@ fn main() {
                 }
                 if fin.is_none() && p.prov.is_none() {
                     let mut prov: Option<&'static str> = None;
-                    if let Some((t, i)) = st.ball.last_touch_player {
+                    if !open {
+                        // The ball went dead this tick. A restart places the ball and hands it to
+                        // its taker in the same tick, so neither the ball's position nor its last
+                        // touch says what happened: read the restart, and for a goal kick carry
+                        // the ball's last flight on to the goal line.
+                        prov = Some(match st.phase {
+                            MatchPhase::SetPiece { kind: RestartKind::GoalKick, .. } => {
+                                let (x0, vx) = (prev_ball.0 * goal_x.signum(), prev_vel_ball.0 * goal_x.signum());
+                                if vx > 0.1 {
+                                    let t = ((hl - x0) / vx).max(0.0);
+                                    let y = prev_ball.1 + prev_vel_ball.1 * t;
+                                    let z = (prev_ball.2 + prev_vel_ball.2 * t).max(0.0);
+                                    p.cross = (y, z);
+                                    if y.abs() > hw { "wide" } else if z > gh { "over" } else { "in_frame" }
+                                } else {
+                                    "wide"
+                                }
+                            }
+                            MatchPhase::SetPiece { kind: RestartKind::CornerKick, .. } => "corner",
+                            _ => "dead",
+                        });
+                    } else if let Some((t, i)) = st.ball.last_touch_player {
                         if t.index() != p.side && i != 0 {
                             prov = Some("blocked");
                         } else if t.index() != p.side {
@@ -124,8 +156,6 @@ fn main() {
                             let z = prev_ball.2 + (ball.2 - prev_ball.2) * f;
                             p.cross = (y, z);
                             prov = Some(if y.abs() > hw { "wide" } else if z > gh { "over" } else { "in_frame" });
-                        } else if !open {
-                            prov = Some("dead");
                         } else if st.tick - p.tick > 300 || st.ball.owner.is_some() {
                             prov = Some("short");
                         }
@@ -203,9 +233,9 @@ fn main() {
                     "aerial"
                 } else if restart {
                     "restart"
-                } else if i64::from(q) >= lp.shot_sure_quality_pm {
+                } else if q >= lps[s].shot_sure_quality_pm {
                     "good"
-                } else if i64::from(q) >= lp.shot_min_quality_pm {
+                } else if q >= lps[s].shot_min_quality_pm {
                     "gate"
                 } else if (16.0..=22.0).contains(&dist) && nearest >= 2.5 {
                     "long"
@@ -217,6 +247,15 @@ fn main() {
                 if let Some(p) = pending.take() {
                     rows[p.row][21] = p.prov.map_or("superseded", |(o, _)| o).to_string();
                 }
+                // Where the struck ball's own flight crosses the goal line if nothing touches it.
+                let b = &st.ball;
+                let pred = psfc_sim::sim::predict_goal_line_crossing(
+                    b.pos,
+                    b.vel,
+                    b.spin_side,
+                    b.spin_top,
+                    psfc_sim::Fp::from_milli((gx * 1000.0) as i64),
+                );
                 rows.push(vec![
                     a[1].clone(),
                     a[2].clone(),
@@ -243,17 +282,20 @@ fn main() {
                     String::new(),
                     String::new(),
                     st.players[s][k].attributes.shooting.to_string(),
+                    pred.map_or(String::new(), |(y, _)| format!("{:.2}", m(y))),
+                    pred.map_or(String::new(), |(_, z)| format!("{:.2}", m(z))),
                 ]);
                 pending = Some(Pending { row: rows.len() - 1, side: s, tick: e.tick, shooter: k, woodwork: false, prov: None, cross: (f64::NAN, f64::NAN) });
             }
-            for s in 0..2 {
-                for (i, p) in st.players[s].iter().enumerate().take(32) {
-                    prev_vel[s][i] = m(p.vel.len());
+            for (side_prev, side_players) in prev_vel.iter_mut().zip(st.players.iter()) {
+                for (slot, p) in side_prev.iter_mut().zip(side_players.iter()) {
+                    *slot = m(p.vel.len());
                 }
             }
             prev_score = st.score;
             prev_sot = sot;
             prev_ball = ball;
+            prev_vel_ball = (m(st.ball.vel.x), m(st.ball.vel.y), m(st.ball.vel.z));
         }
         if let Some(p) = pending.take() {
             rows[p.row][21] = p.prov.map_or("unresolved", |(o, _)| o).to_string();
