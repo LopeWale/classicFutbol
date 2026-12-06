@@ -210,6 +210,25 @@ He still moves on about 70% of ticks with the ball 6-11 m out in the set state. 
 bisector moving as the ball is carried or passed across the box, not depth: the wind-up rule is
 what stops him for the shot.
 
+## In the browser
+
+Spectated CPU-against-CPU matches (Professional, 4 minutes, the same seed on the old and the new
+build), stepping to every stretch where an opponent held the ball 9-16 m from a goal for 45 ticks
+and logging the keeper every 15 ticks. Found: 2 stretches before and 4 after in 5v5, 2 before
+and 1 after in 11v11.
+
+- The first 5v5 stretch is the same moment on both builds (tick 418, before play diverges): the
+  keeper is 3.05 m off his line before and 2.56 m after
+  (`frames/5v5-t418-before.jpg`, `frames/5v5-t418-after.jpg`).
+- Before, 5v5, ticks 11748-11823: as the carrier comes from 16 m to 7.5 m the keeper goes from
+  3.23 m to 5.36 m, out of his 3.83 m goal area and onto the carrier
+  (`frames/5v5-t11823-before-one-on-one.jpg`).
+- After, 5v5, the three later stretches: he stays between 2.40 m and 3.05 m while the carrier
+  comes from 16 m to 7 m.
+- 11v11: 2.64-4.13 m before, 2.46-3.52 m after.
+
+Six stretches a build is a look, not a measurement; the tables above are the measurement.
+
 ## Not fixed
 
 - **Scoring is still too high.** 11v11 is at 3.9-4.5 goals a match at Professional against a
