@@ -61,7 +61,6 @@ struct Acc {
 /// One keeper at one tick.
 #[derive(Default, Clone, Copy)]
 struct Row {
-    ball_dist: f64,
     depth: f64,
     off_bisector: f64,
     speed: f64,
@@ -133,7 +132,7 @@ fn main() {
                 let brain = &st.gk_brain[s];
                 let g = group(brain.scenario);
                 let cue_lead = if brain.strike_cue_tick > 0 { i64::from(st.tick) - i64::from(brain.strike_cue_tick) } else { -1 };
-                row[s] = Row { ball_dist, depth, off_bisector: off, speed: sp, radial, group: g, still_ticks: still[s], cue_lead };
+                row[s] = Row { depth, off_bisector: off, speed: sp, radial, group: g, still_ticks: still[s], cue_lead };
                 let free_or_theirs = st.ball.owner.is_none_or(|(t, _)| t.index() != s);
                 if open && free_or_theirs && sp < 15.0 {
                     let b = &mut play[bin(ball_dist)][g];
