@@ -50,18 +50,23 @@ set reaction latency and dive reach.
 
 | # | Scenario | Entry | Target / behaviour | Exit / abort |
 |---|---|---|---|---|
-| 1 | `Set` | Default when no other scenario applies | Angle-bisector arc. Depth = `min_arc + (d-4m)/(plateau-4m) * (max_arc-min_arc)` (5v5 1.38-3.8 m, plateau 22 m; 11v11 1.45-4.25 m, plateau 28 m), plus the `positioning` bonus ramped in from 5 m to 12 m of ball distance. Capped at goal-area depth - 0.6 m and at ball distance - 1 m. Target deadband: 0.7 m in depth, 0.4 m across. Jockey (feet set) within 1.25 m, or within 2 m when an opponent has the ball inside shooting range (20 m / 25 m). **Never sprints outward.** | Any other scenario's entry condition |
+| 1 | `Set` | Default when no other scenario applies | On the bisector of the angle the ball makes with the posts, off the line by `clamp(0.38 x ball distance, 1.0 m, 2.75 m)`; with the ball beyond 25 m he steps up at the same rate to 0.6 m inside the goal-area edge at most (4.9 m in 11v11, 3.23 m in 5v5). Never nearer than 1 m to the ball. The depth is the same for every keeper and every format (`gk_set_depth_mm`; measured in `docs/keeper-positioning.md`). Target deadband: 0.7 m in depth, 0.4 m across. Jockey (feet set) within 1.25 m of the target or whenever an opponent has the ball inside 25 m. **Never sprints outward. Stops dead when the opposing carrier starts a shot wind-up** (`gk_shot_wind_up`), in every positional state | Any other scenario's entry condition |
 | 2 | `Shot` | Loose ball moving toward goal > 5.2 m/s within 26.5 m / 31 m, and either a live shot (`shot_launched_tick > 0`) or a fast (> 9 m/s) ball on frame | The existing save execution: reflex latency hold, then lateral shuffle or dive (low skim or airborne) | The ball is no longer shot-like, or its projected line is outside the guardable width |
 | 3a | `CrossClaim` | High ball (z > 1.2 m, or rising > 2.5 m/s from > 0.25 m) whose path enters the box. The keeper's first reachable point (hands up to 2.9 m) must lie inside the box **and** within `command_radius` of the goal centre, with `gk_t + claim_margin <= best attacker t` (attacker header reach 2.5 m). A point outside the 6-yard box needs a further +6 ticks. **Punch rule:** inside the 6-yard box, a contested ball (`gk_t <= attacker_t + 2`) is attacked anyway, and the contact code punches it clear when crowded | Sprint to the claim point. Commitment `clamp(gk_t + 8, 12, 70)` ticks | Abort when the ball is owned, or an attacker is now more than 2 ticks earlier. Hands over to `Collect` if the ball drops |
 | 3b | `CrossHold` | High ball into the box that the keeper cannot safely claim | Near-post / central stance 1.25 m / 1.45 m off the line, `y = 0.35 * landing_y`. Live corner: the stance is ±0.42 m toward the corner side. Jockey | The ball lands or is owned |
 | 4 | `Sweep` | Loose ground ball whose keeper intercept point lies outside the box, within `sweep_radius` of the goal centre, and behind the defensive line (deeper than every own outfielder + 1 m, or no defender beats the attacker). Requires `gk_t + sweep_margin <= attacker t`, and no defender clearly first (`mate_t + 4 <= gk_t` and `mate_t + 2 <= opp_t` means "the defender handles it") | Sprint to the intercept. Commitment `clamp(gk_t + 6, 12, 75)` | Abort when the ball is owned or an attacker is now more than 2 ticks earlier. Then `Recover` |
-| 5 | `OneVOne` | Opponent carrier within box depth + 2.5 m / 3.5 m, inside the box width, attacking the goal (velocity > 1.5 m/s toward it) or already in the box, and **no covering defender**: none goal-side within 2.2 m of the carrier-to-goal line, and none within 1.6 m of the carrier | Advance on the bisector. Far out: `0.42 * ball distance`. From half the box depth inwards, blend to `ball distance - standoff` (standoff 1.5-2.5 m by `positioning`). Capped at a style limit (goal area + 25 / 35 / 50 % of the rest of the box for line / commanding / sweeper). Sprint only when > 2.8 m from the target **and** the carrier is > 6 m away. Jockey (decelerate, stand big) within 2.2 m of the target or 4.5 m of the carrier. **Never dives**: only `Shot` dives. Commitment 24 ticks | Abort to `Set` when a defender recovers goal-side (cover width tightened to 1.4 m, tight radius 1.0 m) or the carrier drifts 3 m past the entry radius. A shot preempts the scenario (spread on the shot) |
+| 5 | `OneVOne` | Opponent carrier inside the penalty area (depth and width; +3 m only to stay in a duel already started), attacking the goal (velocity > 1.5 m/s toward it) or already in the box, and **no covering defender**: none goal-side within 2.2 m of the carrier-to-goal line, and none within 1.6 m of the carrier | Advance on the bisector to `min(0.38 x ball distance, goal-area depth, ball distance - 6 m)`, never less than the set depth: the cap on the set fraction rises from 2.75 m to the goal-area edge, and he stops advancing once the carrier is within 6 m. He never backs up during the duel. Sprint only when > 2.8 m from the target **and** the carrier is > 6 m away. Jockey (decelerate, stand big) within 2.2 m of the target or 4.5 m of the carrier. **Never dives**: only `Shot` dives. Commitment 24 ticks | Abort to `Set` when a defender recovers goal-side (cover width tightened to 1.4 m, tight radius 1.0 m) or the carrier leaves the reading zone. A shot preempts the scenario (spread on the shot) |
 | 6 | `Collect` | Loose ball whose keeper intercept point is inside the box, `gk_t + claim_margin <= attacker t` (+3 ticks beyond the 6-yard box), **no attacker within 1.5 m** of the ball or of the intercept point, and no defender clearly first | Sprint to the intercept. Commitment `clamp(gk_t + 6, 10, 60)` | As for Sweep. Becomes `Possession` once the ball is caught |
 | 7 | `Possession` | The keeper owns or holds the ball | The existing outlet step toward `choose_safe_gk_distribution`. Distribution still fires in `sim.rs` when `gk_hold_ticks` reaches 0 | The ball is released |
 | 7b | `Support` | An own outfielder has the ball. This persists through the team's own passes and through loose balls the team is first to | Set depth for the ball, shaded central (`y * 0.5`) as a square back-pass outlet | Opponent ball, or a loose ball the opponent is first to |
 | 8 | `Recover` | More than 2.5 m from the Set / Support target (stays until within 1.0 m) | Full-speed sprint on the straight line back to the target. No jockey, never idles | Within 1.0 m of the target |
 | 9 | `SetPiece` | Outside open play (`goalkeeper_set_piece_stance`: corner ±0.42 m at 1.45 m / 1.65 m; free kick within box + 14 m, wall-side: 0.9 m / 1.0 m off the line, bisector shaded 0.45 m to the far post; penalty on the line), or a live penalty delivery | Walk or jockey to the stance | The phase changes or the shot is detected |
 | - | `HumanRush` | `BTN_GK_RUSH` held (outside attack context): loose ball within box + 4.5 m, or an opponent carrier within box + 5.5 m | The old behaviour: sprint at the loose ball, or contain at a 1.45 m stand-off on the bisector | Release, which returns to the normal scenarios (usually `Recover`) |
+
+A loose-ball race (`Collect`, `Sweep`) is read 84 ticks ahead. When the ball comes to rest inside that
+read, the rest point stays a valid meeting point past the horizon, for the keeper and for every outfielder
+he is compared with (`trajectory_rest_point`): a dead ball nobody is near is his to fetch even when the
+run takes longer than 1.4 s.
 
 ### Commitment and hysteresis
 
@@ -80,9 +85,11 @@ set reaction latency and dive reach.
 
 | Style | Rule | Effect |
 |---|---|---|
-| Sweeper | `positioning >= 80 && pace >= 60` | `sweep_radius = box_depth + clamp(pos + pace - 140, 0, 100) / 200 * box_depth` (up to 1.5 x box depth). Sweep margin -2 ticks. 1v1 cap 50 % |
-| Commanding | `goalkeeping >= 85 && strength >= 70` (otherwise) | `command_radius x 1.15`. Claim margin -1 tick. Sweep radius x 1.1. 1v1 cap 35 % |
-| Line | Everyone else | `sweep_radius = ga + (box - ga) * clamp((pos + pace - 100) / 90, 0.25, 0.8)`. 1v1 cap 25 % |
+| Sweeper | `positioning >= 80 && pace >= 60` | `sweep_radius = box_depth + clamp(pos + pace - 140, 0, 100) / 200 * box_depth` (up to 1.5 x box depth). Sweep margin -2 ticks. |
+| Commanding | `goalkeeping >= 85 && strength >= 70` (otherwise) | `command_radius x 1.15`. Claim margin -1 tick. Sweep radius x 1.1. |
+| Line | Everyone else | `sweep_radius = ga + (box - ga) * clamp((pos + pace - 100) / 90, 0.25, 0.8)`. |
+
+The one-on-one advance is capped at the goal-area edge for every style (it was the goal area plus 25 / 35 / 50 % of the rest of the box).
 
 The goal area ("6-yard box") is `penalty_box_depth / 3` deep: 5.5 m in 11v11 and 3.83 m in 5v5. Its half
 width is `goal_half_width + depth`.
@@ -94,11 +101,11 @@ Sample keepers: Lammens (82 gk / 81 pos / 56 pace) is a **Line** keeper. Raya (8
 
 | Parameter | Formula |
 |---|---|
-| Set depth bonus | `clamp((positioning - 60) * 37, -500, 1500)` mm. Positioning 100 gives +1.48 m; positioning 46 or lower gives -0.5 m (hugs the line) |
+| Set depth | None: `positioning` no longer moves the set position (it was -0.5 to +1.5 m, more than half the whole set range). It still sets the sweep radius and margins below |
 | Command radius | `ga * clamp(900 + (gk + pos - 150) * 8, 750, 1350) / 1000` (x 1.15 for commanding). Lammens: 5.5 m in 11v11. Raya: 7.0 m |
 | Claim margin | `max(2, base - (gk - 75) / 10 - commanding)` |
 | Sweep margin | `max(4, base - (pos - 75) / 10 - 2 * sweeper)` |
-| 1v1 standoff | `2500 - (clamp(pos, 50, 100) - 50) * 20` mm, so 2.5 m down to 1.5 m |
+| 1v1 hold gap | 6 m for every keeper (was a 1.5-2.5 m standoff by `positioning`) |
 | Shot reflex | `clamp(13 - gk / 20, 7, 12) + difficulty adj` ticks (min 6), +3 when screened (unchanged line-of-sight check) |
 | Dive reach | `1850 + 12 * gk` mm (unchanged) |
 
