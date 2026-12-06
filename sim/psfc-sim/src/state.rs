@@ -561,7 +561,7 @@ impl MatchPhase {
 /// Goalkeeper decision scenario (see `docs/goalkeeper-ai.md` for the full entry / exit table).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum GkScenario {
-    /// Hold the angle-bisector arc (depth scaled by ball distance and `positioning`), feet set.
+    /// Hold the angle bisector, off the line by a fraction of the ball's distance, feet set.
     #[default]
     Set,
     /// Incoming shot: reflex-latency gated save execution (lateral shuffle / dive).

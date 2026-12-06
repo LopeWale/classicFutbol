@@ -12,7 +12,7 @@
 
 use psfc_sim::{
     CpuDifficulty, FixtureSnapshot, GkScenario, InputFrame, MatchEventType, MatchPhase,
-    MatchSimulation, PlayerRole, SideController, TeamSide,
+    MatchSimulation, PlayerActionState, PlayerRole, SideController, TeamSide,
 };
 
 fn lvl(s: &str) -> CpuDifficulty {
@@ -69,6 +69,8 @@ struct Row {
     group: usize,
     still_ticks: u32,
     cue_lead: i64,
+    /// Ticks the opposing ball carrier has been winding up a shot (0 when he is not).
+    windup: u32,
 }
 
 fn main() {
@@ -80,7 +82,7 @@ fn main() {
     let minutes: u32 = a.get(5).map_or(10, |x| x.parse().unwrap());
     let mut play = [[Acc::default(); 5]; 7];
     let mut shots: Vec<String> = vec![
-        "format,level,seed,tick,shot_dist_m,on_target,state,depth_m,frac_of_dist,off_bisector_m,speed_mps,radial_mps,still_ticks,cue_lead_ticks,outcome".into(),
+        "format,level,seed,tick,shot_dist_m,on_target,state,depth_m,frac_of_dist,off_bisector_m,speed_mps,radial_mps,still_ticks,cue_lead_ticks,windup_ticks,outcome".into(),
     ];
     for seed in s0..=s1 {
         let mut snap = if five {
@@ -95,6 +97,10 @@ fn main() {
         let cap = snap.rules.half_duration_ticks * 5 + 6000;
         let mut prev_gk = [(0.0f64, 0.0f64); 2];
         let mut still = [0u32; 2];
+        let mut windup = [0u32; 2];
+        // The keepers one tick earlier: a shot is read against the tick before the ball left the
+        // boot (on the strike tick the keeper is already in his shot state and the ball has moved).
+        let mut prev_row = [Row::default(); 2];
         // The last shot per defending side (index into `shots`, tick), waiting for its outcome.
         let mut pending: [Option<(usize, u32)>; 2] = [None, None];
         while !sim.is_finished() && sim.state().tick < cap {
@@ -132,7 +138,12 @@ fn main() {
                 let brain = &st.gk_brain[s];
                 let g = group(brain.scenario);
                 let cue_lead = if brain.strike_cue_tick > 0 { i64::from(st.tick) - i64::from(brain.strike_cue_tick) } else { -1 };
-                row[s] = Row { depth, off_bisector: off, speed: sp, radial, group: g, still_ticks: still[s], cue_lead };
+                let winding = st.ball.owner.is_some_and(|(t, i)| {
+                    t.index() != s
+                        && matches!(st.players[t.index()][i].action, PlayerActionState::Charging { button, .. } if button & (1 << 3) != 0)
+                });
+                windup[s] = if winding { windup[s] + 1 } else { 0 };
+                row[s] = Row { depth, off_bisector: off, speed: sp, radial, group: g, still_ticks: still[s], cue_lead, windup: windup[s] };
                 let free_or_theirs = st.ball.owner.is_none_or(|(t, _)| t.index() != s);
                 if open && free_or_theirs && sp < 15.0 {
                     let b = &mut play[bin(ball_dist)][g];
@@ -151,14 +162,14 @@ fn main() {
                 let def = 1 - att;
                 match e.event_type {
                     MatchEventType::Shot => {
-                        let r = row[def];
+                        let r = prev_row[def];
                         let goal_x = (e.team.attack_sign(swapped) as f64) * hl;
                         let o = if st.ball.shot_launched_tick == e.tick { st.ball.shot_origin } else { st.ball.pos.xy() };
                         let dist = (m(o.x) - goal_x).hypot(m(o.y));
                         let on = e.detail.contains("(on target)");
                         shots.push(format!(
-                            "{},{},{},{},{:.2},{},{},{:.2},{:.3},{:.2},{:.2},{:.2},{},{},miss",
-                            a[1], a[2], seed, e.tick, dist, on as u8, GROUPS[r.group], r.depth, r.depth / dist.max(0.1), r.off_bisector, r.speed, r.radial, r.still_ticks, r.cue_lead
+                            "{},{},{},{},{:.2},{},{},{:.2},{:.3},{:.2},{:.2},{:.2},{},{},{},miss",
+                            a[1], a[2], seed, e.tick, dist, on as u8, GROUPS[r.group], r.depth, r.depth / dist.max(0.1), r.off_bisector, r.speed, r.radial, r.still_ticks, r.cue_lead, r.windup
                         ));
                         pending[def] = Some((shots.len() - 1, st.tick));
                     }
@@ -182,6 +193,7 @@ fn main() {
                     _ => {}
                 }
             }
+            prev_row = row;
         }
     }
     println!("format,level,ball_dist_m,state,ticks,depth_mean_m,depth_max_m,off_bisector_mean_m,speed_mps,moving_share");

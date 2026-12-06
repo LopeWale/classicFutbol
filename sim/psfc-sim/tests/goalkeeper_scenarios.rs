@@ -106,16 +106,115 @@ fn style_and_profile_derivation() {
     assert!(easy.react_adjust_ticks > hard.react_adjust_ticks);
     assert!(easy.judgement_err_ticks > 0 && hard.judgement_err_ticks == 0);
 
-    // Positioning drives set depth: elite keepers come further, poor ones hug the line.
-    let mut sim3 = lab(true);
-    edit(&mut sim3, |st| {
-        st.players[HOME][0].attributes.positioning = 95;
-        st.players[AWAY][0].attributes.positioning = 45;
-    });
-    let good = goalkeeper_profile(sim3.state(), TeamSide::Home);
-    let poor = goalkeeper_profile(sim3.state(), TeamSide::Away);
-    assert!(good.set_depth_bonus_mm >= 1_000, "{good:?}");
-    assert!(poor.set_depth_bonus_mm < 0, "{poor:?}");
+}
+
+/// The set depth is one rule: a sixth of the ball's distance between 1.0 and 2.75 m while the
+/// ball is within shooting range, then up to the goal-area edge. Inside shooting range it does
+/// not depend on the pitch.
+#[test]
+fn set_depth_is_a_fraction_of_the_ball_distance_and_the_same_on_every_pitch() {
+    use psfc_sim::ai::gk_set_depth_mm;
+    let five = lab(false).state().format.goal_area_depth_mm();
+    let eleven = lab(true).state().format.goal_area_depth_mm();
+    assert!(five < eleven);
+    for d in (2_000..=25_000).step_by(500) {
+        assert_eq!(gk_set_depth_mm(five, d), gk_set_depth_mm(eleven, d), "ball at {d} mm");
+        let depth = gk_set_depth_mm(eleven, d);
+        assert!((1_000..=2_750).contains(&depth), "ball at {d} mm: depth {depth} mm");
+    }
+    // 0.38 of the way to the ball, 2.75 m at most while the ball is within shooting range.
+    assert_eq!(gk_set_depth_mm(eleven, 4_000), 1_520);
+    assert_eq!(gk_set_depth_mm(eleven, 6_000), 2_280);
+    assert_eq!(gk_set_depth_mm(eleven, 11_000), 2_750);
+    assert_eq!(gk_set_depth_mm(eleven, 16_500), 2_750);
+    assert_eq!(gk_set_depth_mm(eleven, 25_000), 2_750);
+    // Close in he never stands nearer than a metre to the ball, nor shallower than a metre.
+    assert_eq!(gk_set_depth_mm(eleven, 1_500), 1_000);
+    // Far away he steps up, to 0.6 m inside the edge of his goal area at most.
+    assert_eq!(gk_set_depth_mm(five, 60_000), five - 600);
+    assert_eq!(gk_set_depth_mm(eleven, 60_000), eleven - 600);
+    let mut last = 0;
+    for d in (1_000..=70_000).step_by(250) {
+        let depth = gk_set_depth_mm(eleven, d);
+        assert!(depth >= last, "depth must not fall as the ball moves away ({d} mm)");
+        last = depth;
+    }
+}
+
+/// A keeper's Positioning no longer moves his set depth: the same ball, the same spot.
+#[test]
+fn set_position_does_not_depend_on_positioning() {
+    let depth_for = |positioning: u8| {
+        let mut sim = lab(true);
+        let hl = half_len_mm(&sim);
+        edit(&mut sim, |st| {
+            st.players[HOME][0].attributes.positioning = positioning;
+            st.controlled_idx = [1, 9];
+            st.players[AWAY][9].pos = Vec2::from_milli(-hl + 20_000, 3_000);
+            st.players[HOME][1].pos = Vec2::from_milli(-hl + 16_000, 2_400);
+            st.ball.pos = Vec3::from_milli(-hl + 19_650, 3_000, 0);
+            st.ball.owner = Some((TeamSide::Away, 9));
+        });
+        idle(&mut sim, 120);
+        assert_eq!(home_scenario(&sim), GkScenario::Set);
+        home_gk_depth(&sim)
+    };
+    let (poor, good) = (depth_for(45), depth_for(95));
+    assert!((poor - good).abs() <= 150, "depth {poor} mm at 45, {good} mm at 95");
+    assert!((2_300..=3_100).contains(&good), "set depth for a ball 20 m out: {good} mm");
+}
+
+/// From the shooter's wind-up the keeper stops where he is and stays stopped until the strike.
+#[test]
+fn keeper_sets_his_feet_on_the_shot_wind_up() {
+    let shoot = InputFrame {
+        buttons: psfc_sim::input::BTN_SHOOT,
+        ..InputFrame::IDLE
+    };
+    for eleven in [false, true] {
+        let mut sim = lab(eleven);
+        let hl = half_len_mm(&sim);
+        edit(&mut sim, |st| {
+            st.controlled_idx = [1, 2];
+            // The keeper starts on his line, well off his set point, so he is on the move.
+            st.players[HOME][0].pos = Vec2::from_milli(-hl + 300, -2_500);
+            st.players[AWAY][2].pos = Vec2::from_milli(-hl + 14_000, 4_000);
+            st.players[AWAY][2].vel = Vec2::ZERO;
+            st.players[AWAY][2].facing_bam = Vec2::new(Fp::from_int(-1), Fp::ZERO).to_bam();
+            st.players[HOME][1].pos = Vec2::from_milli(-hl + 11_000, 3_200);
+            st.ball.pos = Vec3::from_milli(-hl + 13_650, 4_000, 0);
+            st.ball.owner = Some((TeamSide::Away, 2));
+        });
+        idle(&mut sim, 12);
+        assert!(
+            sim.state().players[HOME][0].vel.len() > Fp::from_milli(1_000),
+            "the keeper must be moving to his set point before the wind-up"
+        );
+        assert!(!psfc_sim::ai::gk_shot_wind_up(sim.state(), TeamSide::Home));
+        hold(&mut sim, shoot, 2);
+        assert!(matches!(sim.state().players[AWAY][2].action, PlayerActionState::Charging { .. }));
+        assert!(psfc_sim::ai::gk_shot_wind_up(sim.state(), TeamSide::Home));
+        let (intent, _) = decide_goalkeeper(sim.state(), TeamSide::Home, false);
+        assert_eq!(intent.move_dir, Vec2::ZERO, "no movement intent during the wind-up");
+        assert!(!intent.sprint);
+        // He brakes as hard as a body can (about 0.4 m/s a tick) and then stays stopped while
+        // the wind-up lasts.
+        let v0 = sim.state().players[HOME][0].vel.len().to_milli();
+        hold(&mut sim, shoot, 6);
+        let v6 = sim.state().players[HOME][0].vel.len().to_milli();
+        assert!(v6 < (v0 - 6 * 330).max(300), "keeper at {v0} mm/s, {v6} mm/s six ticks later");
+        hold(&mut sim, shoot, 12);
+        let at = sim.state().players[HOME][0].pos;
+        assert!(
+            sim.state().players[HOME][0].vel.len() < Fp::from_milli(300),
+            "keeper still at {} mm/s 20 ticks into the wind-up",
+            sim.state().players[HOME][0].vel.len().to_milli()
+        );
+        hold(&mut sim, shoot, 10);
+        if sim.state().ball.owner == Some((TeamSide::Away, 2)) {
+            assert!(sim.state().players[HOME][0].pos.dist(at) < Fp::from_milli(100));
+        }
+    }
 }
 
 #[test]
@@ -220,17 +319,19 @@ fn sweeper_keeper_sweeps_a_through_ball_it_clearly_reaches_first() {
         st.players[HOME][0].attributes.pace = 74;
         st.players[HOME][0].pos = Vec2::from_milli(-hl + 3_000, 0);
         st.controlled_idx = [1, 5];
-        // Through ball played in behind: rolling toward goal from 24m, attacker chasing 8m behind it.
+        // Through ball played in behind: rolling toward goal from 24m and dying about 17m out, the
+        // attacker 11m behind it. From his set depth the keeper cannot meet it inside the 84-tick
+        // trajectory read, so he goes once the read shows where it comes to rest.
         st.ball.pos = Vec3::from_milli(-hl + 24_000, 2_000, 0);
         st.ball.vel = Vec3::from_milli(-6_200, -500, 0);
         st.ball.last_touch_team = Some(TeamSide::Away);
         st.ball.last_touch_player = Some((TeamSide::Away, 9));
-        st.players[AWAY][9].pos = Vec2::from_milli(-hl + 32_000, 2_000);
+        st.players[AWAY][9].pos = Vec2::from_milli(-hl + 35_000, 2_000);
         st.players[AWAY][9].vel = Vec2::from_milli(-5_000, 0);
     });
     let mut swept = false;
     let mut gk_first = false;
-    for _ in 0..120 {
+    for _ in 0..240 {
         idle(&mut sim, 1);
         swept |= home_scenario(&sim) == GkScenario::Sweep;
         let st = sim.state();
@@ -344,20 +445,22 @@ fn keeper_holds_for_a_cross_to_the_penalty_spot_with_attackers_closer() {
 }
 
 #[test]
-fn one_v_one_approach_stops_short_and_does_not_dive_early() {
+fn one_v_one_advance_is_capped_and_holds_off_the_carrier() {
     let mut sim = lab(true);
     let hl = half_len_mm(&sim);
+    let ga_mm = sim.state().format.goal_area_depth_mm();
     edit(&mut sim, |st| {
         st.controlled_idx = [1, 9];
-        st.players[AWAY][9].pos = Vec2::from_milli(-hl + 9_000, 1_000);
+        st.players[AWAY][9].pos = Vec2::from_milli(-hl + 14_000, 1_000);
         st.players[AWAY][9].vel = Vec2::ZERO;
-        st.ball.pos = Vec3::from_milli(-hl + 8_650, 1_000, 0);
+        st.ball.pos = Vec3::from_milli(-hl + 13_650, 1_000, 0);
         st.ball.owner = Some((TeamSide::Away, 9));
     });
     let (_, brain) = decide_goalkeeper(sim.state(), TeamSide::Home, false);
     assert_eq!(brain.scenario, GkScenario::OneVOne);
     let mut dived = false;
-    for _ in 0..90 {
+    let mut max_depth = 0;
+    for _ in 0..120 {
         idle(&mut sim, 1);
         if matches!(
             sim.state().players[HOME][0].action,
@@ -365,6 +468,7 @@ fn one_v_one_approach_stops_short_and_does_not_dive_early() {
         ) {
             dived = true;
         }
+        max_depth = max_depth.max(home_gk_depth(&sim));
     }
     let st = sim.state();
     assert_eq!(
@@ -372,19 +476,44 @@ fn one_v_one_approach_stops_short_and_does_not_dive_early() {
         Some((TeamSide::Away, 9)),
         "keeper must not lunge at the carrier"
     );
-    let gap = st.players[HOME][0].pos.dist(st.ball.pos.xy()).to_milli();
-    assert!(
-        (1_400..=2_900).contains(&gap),
-        "keeper must stand big ~1.5-2.5m from the ball (gap {gap}mm)"
-    );
+    assert!(!dived, "keeper must not dive before the shot");
     assert!(
         st.players[HOME][0].vel.len() < Fp::from_milli(1_200),
         "keeper must have decelerated"
     );
-    assert!(!dived, "keeper must not dive before the shot");
+    // 0.38 of 13.7 m is 5.2 m: he narrows the angle but stays inside his goal area.
+    let depth = home_gk_depth(&sim);
     assert!(
-        home_gk_depth(&sim) > 4_000,
-        "keeper must have advanced to narrow the angle"
+        (4_300..=ga_mm + 300).contains(&depth) && max_depth <= ga_mm + 300,
+        "keeper must advance to about 0.38 of the carrier's distance, the goal-area edge at most (depth {depth} mm, max {max_depth} mm)"
+    );
+
+    // The carrier walks in to 8 m: the point 6 m short of him is now behind the keeper, who
+    // holds his depth (he never retreats in the duel) and stays big.
+    edit(&mut sim, |st| {
+        st.players[AWAY][9].pos = Vec2::from_milli(-hl + 8_000, 1_000);
+        st.ball.pos = Vec3::from_milli(-hl + 7_650, 1_000, 0);
+    });
+    idle(&mut sim, 60);
+    let held = home_gk_depth(&sim);
+    assert_eq!(home_scenario(&sim), GkScenario::OneVOne);
+    assert!((held - depth).abs() <= 400, "keeper must hold his depth (was {depth} mm, now {held} mm)");
+
+    // A carrier already close when the duel starts: the keeper does not come out at him.
+    let mut near = lab(true);
+    edit(&mut near, |st| {
+        st.controlled_idx = [1, 9];
+        st.players[AWAY][9].pos = Vec2::from_milli(-hl + 7_500, 1_000);
+        st.players[AWAY][9].vel = Vec2::ZERO;
+        st.ball.pos = Vec3::from_milli(-hl + 7_150, 1_000, 0);
+        st.ball.owner = Some((TeamSide::Away, 9));
+    });
+    idle(&mut near, 90);
+    let depth_near = home_gk_depth(&near);
+    // He arrives at walking pace and keeps what he overshoots by (he does not back up in a duel).
+    assert!(
+        (2_300..=3_300).contains(&depth_near),
+        "with the carrier 7 m out he stays at his set depth, 2.75 m (depth {depth_near} mm)"
     );
 
     // A defender recovering goal-side in the shooting lane aborts the 1v1.

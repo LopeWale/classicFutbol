@@ -742,8 +742,6 @@ pub enum GkStyle {
 pub struct GkProfile {
     pub style: GkStyle,
     pub difficulty: CpuDifficulty,
-    /// Extra set-position depth at mid range (`-500..=1500` mm): good keepers narrow the angle, poor ones hug the line.
-    pub set_depth_bonus_mm: i64,
     /// Max distance from the goal centre at which the keeper will sweep a loose ball.
     pub sweep_radius_mm: i64,
     /// Max distance from the goal centre at which the keeper will claim a high ball.
@@ -756,8 +754,6 @@ pub struct GkProfile {
     pub react_adjust_ticks: i64,
     /// Max deterministic judgement error (ticks) applied to the keeper's own arrival estimate.
     pub judgement_err_ticks: i64,
-    /// 1v1 stand-off distance from the ball.
-    pub standoff_mm: i64,
 }
 
 /// Derives the keeper style from attributes.
@@ -788,8 +784,6 @@ pub fn goalkeeper_profile(state: &MatchState, side: TeamSide) -> GkProfile {
     let box_mm = state.format.penalty_box_depth_mm;
     let ga_mm = box_mm / 3;
 
-    let set_depth_bonus_mm = ((pos - 60) * 37).clamp(-500, 1_500);
-
     // Line / commanding keepers sweep inside the box; a sweeper keeper reaches up to half a box beyond it.
     let line_f = ((pos + pace - 100) * 1_000 / 90).clamp(250, 800);
     let sweep_radius_mm = match style {
@@ -812,19 +806,16 @@ pub fn goalkeeper_profile(state: &MatchState, side: TeamSide) -> GkProfile {
     .max(2);
     let sweep_margin_ticks =
         (sweep_base - (pos - 75) / 10 - if style == GkStyle::Sweeper { 2 } else { 0 }).max(4);
-    let standoff_mm = 2_500 - (pos.clamp(50, 100) - 50) * 20;
 
     GkProfile {
         style,
         difficulty,
-        set_depth_bonus_mm,
         sweep_radius_mm,
         command_radius_mm,
         claim_margin_ticks,
         sweep_margin_ticks,
         react_adjust_ticks,
         judgement_err_ticks,
-        standoff_mm,
     }
 }
 
@@ -837,13 +828,31 @@ pub const GK_SHOT_REACT_DIST_MM: i64 = 31_000;
 /// Keeper distances from his own goal line (mm). The goal frame is the same 7.32 x 2.44 m in every
 /// format, so these are absolute (the former 5v5 values were 1380-3800 / 22 m / 880 / 1250 /
 /// 1450 / 900 / 3800 mm).
-/// Set-position arc: depth from `GK_ARC_MIN_MM` (ball close) to `GK_ARC_MAX_MM` (ball at the
-/// plateau distance `GK_ARC_PLATEAU_MM` or farther).
-const GK_ARC_MIN_MM: i64 = 1_450;
-const GK_ARC_MAX_MM: i64 = 4_250;
-const GK_ARC_PLATEAU_MM: i64 = 28_000;
-/// Shallowest set depth.
-const GK_MIN_SET_DEPTH_MM: i64 = 950;
+/// Set position (`reports/FIFA 10-12 keeper positioning.md`, measured in
+/// `docs/keeper-positioning.md`): the keeper stands on the bisector of the angle the ball makes
+/// with the posts, off his line by a fraction of the ball's distance
+/// ([`GK_SET_DEPTH_PERMILLE`]), never shallower than [`GK_MIN_SET_DEPTH_MM`] and, while the ball
+/// is within shooting range, never deeper than [`GK_SET_DEPTH_NEAR_MAX_MM`] (the top of the
+/// 1.5-2.75 m coaching sources give for a set keeper; EA pulled FIFA 11's keeper back after
+/// FIFA 10's came out "so soon and so far" that chips beat him). Beyond shooting range he steps
+/// up at the same rate, to [`GK_SET_GOAL_AREA_MARGIN_MM`] inside the edge of his goal area at
+/// most. The rule is the same for every keeper and every format: only the goal-area depth comes
+/// from the pitch.
+pub const GK_MIN_SET_DEPTH_MM: i64 = 1_000;
+pub const GK_SET_DEPTH_NEAR_MAX_MM: i64 = 2_750;
+/// The deepest set position stays this far inside the goal area (momentum overshoot included).
+pub const GK_SET_GOAL_AREA_MARGIN_MM: i64 = 600;
+/// Set depth per metre of ball distance, in thousandths: 0.38, the measured position of
+/// professional keepers in an "aggressive set". It reaches the 2.75 m cap with the ball 7.2 m
+/// out, so the fraction only decides how he stands against a ball closer than that. One sixth
+/// (the coached figure for ordinary shots) was tried first and kept out 35% of on-target shots
+/// from 6-11 m against 46% before the change, in both formats; 0.38 keeps out 42-45%.
+pub const GK_SET_DEPTH_PERMILLE: i64 = 380;
+/// One-on-one (an uncovered carrier inside the penalty area): the cap on the same fraction
+/// rises from [`GK_SET_DEPTH_NEAR_MAX_MM`] to the edge of his goal area, and he stops advancing
+/// once that would bring him within [`GK_ONE_V_ONE_HOLD_GAP_MM`] of the ball.
+pub const GK_ONE_V_ONE_PERMILLE: i64 = 380;
+pub const GK_ONE_V_ONE_HOLD_GAP_MM: i64 = 6_000;
 /// Ready stance for a high ball the keeper will not claim.
 const GK_CROSS_HOLD_DEPTH_MM: i64 = 1_450;
 /// Dead-ball stance at an opposing corner (also where `sim.rs` places him).
@@ -910,12 +919,6 @@ impl GkGeo {
         d <= self.ga_depth && pt.y.abs() <= self.ga_hw
     }
 
-    /// Deepest set-position depth (stay well inside the goal area, momentum overshoot included).
-    #[inline]
-    fn max_set_depth(&self) -> Fp {
-        self.ga_depth - Fp::from_milli(600)
-    }
-
     /// Post-to-post angle-bisector anchor on the goal line for a ball at `ball_xy`.
     fn bisect_anchor(&self, ball_xy: Vec2) -> Vec2 {
         let post_neg = Vec2::new(self.goal_x, -self.goal_hw);
@@ -955,7 +958,15 @@ struct LooseRead {
 
 const NO_REACH_TICKS: i64 = 200;
 
-/// First waypoint tick `p` can reach with the ball no higher than `reach_z`.
+/// Where the sampled trajectory ends when the ball has come to rest inside the read horizon. A ball
+/// at rest stays where it is, so a race for it does not end at the last waypoint.
+fn trajectory_rest_point(waypoints: &[Vec3; 21]) -> Option<Vec2> {
+    let last = waypoints[20];
+    (last == waypoints[19] && last.z <= Fp::from_milli(10)).then(|| last.xy())
+}
+
+/// First waypoint tick `p` can reach with the ball no higher than `reach_z`; for a ball that comes
+/// to rest, his running time to the rest point when that is past the horizon.
 fn first_reach_ticks(p: &PlayerState, waypoints: &[Vec3; 21], reach_z: Fp) -> i64 {
     for (i, pt3) in waypoints.iter().enumerate() {
         let t = (i as u32 + 1) * 4;
@@ -963,7 +974,9 @@ fn first_reach_ticks(p: &PlayerState, waypoints: &[Vec3; 21], reach_z: Fp) -> i6
             return t as i64;
         }
     }
-    NO_REACH_TICKS
+    trajectory_rest_point(waypoints).map_or(NO_REACH_TICKS, |rest| {
+        i64::from(estimate_ticks_to_point(p, rest)).min(NO_REACH_TICKS)
+    })
 }
 
 /// Reads the loose-ball race. The keeper's point is the first waypoint he reaches (with `err` ticks of
@@ -997,6 +1010,11 @@ fn read_loose_ball(
         if need <= t {
             found = Some((pt, t));
             break;
+        }
+    }
+    if found.is_none() {
+        if let Some(rest) = trajectory_rest_point(waypoints).filter(|r| region(*r)) {
+            found = Some((rest, i64::from(estimate_ticks_to_point(gk, rest)) + err));
         }
     }
     let (gk_pt, gk_t) = found?;
@@ -1319,6 +1337,27 @@ pub fn gk_strike_cue_tick(state: &MatchState, side: TeamSide, prev_cue: u32) -> 
     }
 }
 
+/// An opposing carrier within the shot-reaction distance ([`GK_SHOT_REACT_DIST_MM`]) of `side`'s
+/// goal line is winding up a shot (his power-bar charge). The keeper reads the same "trigger
+/// movement" as for the spread ([`gk_strike_cue_tick`]) and sets his feet: he stops, facing the
+/// ball, wherever he is, and stays stopped until the strike (his reaction to it follows) or until
+/// the wind-up ends without one. A keeper moving at the strike saves less: 2018 World Cup, shots
+/// from inside 16.5 m, 72.9 % saved from a set position against 58.2 % otherwise.
+pub fn gk_shot_wind_up(state: &MatchState, side: TeamSide) -> bool {
+    let Some((o_side, o_idx)) = state.ball.owner else {
+        return false;
+    };
+    if o_side == side {
+        return false;
+    }
+    let shooter = &state.players[o_side.index()][o_idx];
+    let geo = GkGeo::new(state, side);
+    matches!(
+        shooter.action,
+        PlayerActionState::Charging { button, .. } if (button & BTN_SHOOT) != 0
+    ) && geo.depth(state.ball.pos.xy()) < Fp::from_milli(GK_SHOT_REACT_DIST_MM)
+}
+
 /// `side`'s keeper is in a set spread: a strike cue was read and his reaction to it
 /// ([`gk_reaction_ticks`], the same delay as for a struck ball) has passed, and he is on his feet.
 pub fn gk_spread_set(state: &MatchState, side: TeamSide) -> bool {
@@ -1489,26 +1528,22 @@ pub fn schedule_dive(lateral_gap_mm: i64, ball_z_mm: i64, arrival_ticks: u32, go
     }
 }
 
-/// Scenario 1 (Set / ready): angle-bisector arc whose depth grows with ball distance and `positioning`.
-fn gk_set_target(geo: &GkGeo, profile: &GkProfile, ball_xy: Vec2) -> Vec2 {
+/// Set depth (mm off the goal line, along the bisector) for a ball `d_mm` from the goal line
+/// point the keeper guards, on a pitch whose goal area is `goal_area_depth_mm` deep.
+pub fn gk_set_depth_mm(goal_area_depth_mm: i64, d_mm: i64) -> i64 {
+    let near = (d_mm * GK_SET_DEPTH_PERMILLE / 1_000).clamp(GK_MIN_SET_DEPTH_MM, GK_SET_DEPTH_NEAR_MAX_MM);
+    let far = ((d_mm - GK_SHOOTING_RANGE_MM) * GK_SET_DEPTH_PERMILLE / 1_000)
+        .clamp(0, (goal_area_depth_mm - GK_SET_GOAL_AREA_MARGIN_MM - GK_SET_DEPTH_NEAR_MAX_MM).max(0));
+    (near + far).min(d_mm - 1_000).max(GK_MIN_SET_DEPTH_MM)
+}
+
+/// Scenario 1 (Set / ready): on the angle bisector, [`gk_set_depth_mm`] off the line.
+fn gk_set_target(geo: &GkGeo, ball_xy: Vec2) -> Vec2 {
     let anchor = geo.bisect_anchor(ball_xy);
     let to_ball = ball_xy - anchor;
     let dist_ab = to_ball.len().max(Fp::ONE);
     let dir_ab = to_ball.normalize_or_zero();
-    // The goal frame (7.32 x 2.44 m) is the same in every format, so the keeper's distances from
-    // his line are too (`docs/one-player-model.md`, category B).
-    let (min_arc_mm, max_arc_mm) = (GK_ARC_MIN_MM, GK_ARC_MAX_MM);
-    let d_mm = dist_ab.to_milli();
-    // Depth grows with ball distance up to a plateau (no in-out stepping on every midfield pass).
-    let plateau_mm = GK_ARC_PLATEAU_MM;
-    let base_mm = min_arc_mm
-        + ((d_mm.clamp(4_000, plateau_mm) - 4_000) * (max_arc_mm - min_arc_mm)) / (plateau_mm - 4_000);
-    // Positioning bonus ramps in from 5m to 12m of ball distance (no bonus point-blank).
-    let ramp_permille = ((d_mm - 5_000).clamp(0, 7_000) * 1_000) / 7_000;
-    let r_mm = (base_mm + (profile.set_depth_bonus_mm * ramp_permille) / 1_000)
-        .min(geo.max_set_depth().to_milli())
-        .min(d_mm - 1_000)
-        .max(GK_MIN_SET_DEPTH_MM);
+    let r_mm = gk_set_depth_mm(geo.ga_depth.to_milli(), dist_ab.to_milli());
     let raw = anchor + dir_ab.scale(Fp::from_milli(r_mm));
     let max_y = (geo.goal_hw - Fp::from_milli(220)).max(Fp::from_milli(850));
     let depth = geo.depth(raw).max(Fp::from_milli(GK_MIN_SET_DEPTH_MM));
@@ -1517,8 +1552,8 @@ fn gk_set_target(geo: &GkGeo, profile: &GkProfile, ball_xy: Vec2) -> Vec2 {
 
 /// Scenario 7b (Support): own outfielder in possession -> the set depth for the ball, shaded central so the
 /// keeper is a square back-pass outlet (same depth as Set: no in/out step on every turnover).
-fn gk_support_target(geo: &GkGeo, profile: &GkProfile, ball_xy: Vec2) -> Vec2 {
-    let set = gk_set_target(geo, profile, ball_xy);
+fn gk_support_target(geo: &GkGeo, ball_xy: Vec2) -> Vec2 {
+    let set = gk_set_target(geo, ball_xy);
     geo.point(geo.depth(set), set.y.mul(Fp::from_milli(500)))
 }
 
@@ -1580,10 +1615,9 @@ fn gk_one_v_one_carrier(state: &MatchState, side: TeamSide, geo: &GkGeo, staying
     let carrier = &state.players[o_side.index()][o_idx];
     let c = state.ball.pos.xy();
     let c_depth = geo.depth(c);
-    // The 1v1 reading zone ends a fixed fraction of the penalty area beyond its edge (3.5 m of
-    // the 16.5 m area): the keeper reads it against the area he may handle in.
-    let extra = Fp::from_milli(state.format.box_deep(3_500))
-        + if staying { Fp::from_milli(3_000) } else { Fp::ZERO };
+    // The 1v1 reading zone is the penalty area, the area he may handle in (it was 3.5 m deeper:
+    // he left for carriers who were not yet in it).
+    let extra = if staying { Fp::from_milli(3_000) } else { Fp::ZERO };
     if c_depth > geo.box_depth + extra
         || c_depth < Fp::from_milli(600)
         || c.y.abs() > geo.box_hw + if staying { Fp::from_milli(2_000) } else { Fp::ZERO }
@@ -1619,28 +1653,25 @@ fn gk_one_v_one_carrier(state: &MatchState, side: TeamSide, geo: &GkGeo, staying
     Some(c)
 }
 
-/// Scenario 5 (1v1) movement: advance on the bisector, decelerate, stand big at the stand-off. Never dives.
-fn gk_one_v_one_intent(p: &PlayerState, geo: &GkGeo, profile: &GkProfile, c: Vec2) -> (AiMoveIntent, Vec2) {
+/// Scenario 5 (1v1) movement: advance on the bisector to [`GK_ONE_V_ONE_PERMILLE`] of the
+/// carrier's distance, the edge of the goal area at most, and no closer to the ball than
+/// [`GK_ONE_V_ONE_HOLD_GAP_MM`]; never shallower than the set depth. He only ever advances: once
+/// the carrier's approach puts that point behind him he holds his depth and stays on the
+/// bisector (he gives ground only to stay a metre short of the ball). Never dives; the ball at
+/// the carrier's feet is won only through the loose-ball race (Collect).
+fn gk_one_v_one_intent(p: &PlayerState, geo: &GkGeo, c: Vec2) -> (AiMoveIntent, Vec2) {
     let anchor = geo.bisect_anchor(c);
     let to_ball = c - anchor;
-    let dist_ab = to_ball.len().max(Fp::ONE);
-    // Far out the keeper advances gradually (`0.42 x` ball distance); from half the box depth inwards he
-    // closes to the stand-off. Capped by a style-scaled limit.
-    let out_f = match profile.style {
-        GkStyle::Line => 250,
-        GkStyle::Commanding => 350,
-        GkStyle::Sweeper => 500,
-    };
-    let max_out = geo.ga_depth + (geo.box_depth - geo.ga_depth).mul(Fp::from_milli(out_f));
-    let half_box = geo.box_depth.mul(Fp::from_milli(500));
-    let w = ((dist_ab - half_box).div(half_box)).clamp(Fp::ZERO, Fp::ONE);
-    let r_close = dist_ab - Fp::from_milli(profile.standoff_mm);
-    let r_far = dist_ab.mul(Fp::from_milli(420));
-    let r = (r_close.mul(Fp::ONE - w) + r_far.mul(w))
-        .min(r_close)
-        .min(max_out)
-        .max(Fp::from_milli(600));
-    let target = anchor + to_ball.normalize_or_zero().scale(r);
+    let dir = to_ball.normalize_or_zero();
+    let d_mm = to_ball.len().max(Fp::ONE).to_milli();
+    let set_mm = gk_set_depth_mm(geo.ga_depth.to_milli(), d_mm);
+    let want_mm = (d_mm * GK_ONE_V_ONE_PERMILLE / 1_000)
+        .min(geo.ga_depth.to_milli())
+        .min(d_mm - GK_ONE_V_ONE_HOLD_GAP_MM)
+        .max(set_mm);
+    let cur_mm = (p.pos - anchor).dot(dir).to_milli();
+    let r_mm = want_mm.max(cur_mm.min(d_mm - 1_000));
+    let target = anchor + dir.scale(Fp::from_milli(r_mm));
     let delta = target - p.pos;
     let d = delta.len();
     let d_carrier = p.pos.dist(c);
@@ -1903,6 +1934,14 @@ pub fn decide_goalkeeper(
     if brain.spread_down_until > state.tick || set_now {
         return (gk_intent(Vec2::ZERO, false, true), brain);
     }
+    // Feet set for the strike in every positional state (the advance and the return included).
+    if matches!(
+        brain.scenario,
+        GkScenario::Set | GkScenario::Support | GkScenario::Recover | GkScenario::OneVOne
+    ) && gk_shot_wind_up(state, side)
+    {
+        return (gk_intent(Vec2::ZERO, false, true), brain);
+    }
     (choice.intent, brain)
 }
 
@@ -1940,7 +1979,7 @@ fn select_goalkeeper_scenario(
 
     // 9. Dead-ball stance (outside open play).
     if !matches!(state.phase, MatchPhase::OpenPlay) {
-        let target = goalkeeper_set_piece_stance(state, side).unwrap_or_else(|| gk_set_target(&geo, &profile, ball_xy));
+        let target = goalkeeper_set_piece_stance(state, side).unwrap_or_else(|| gk_set_target(&geo, ball_xy));
         let d = target - p.pos;
         return GkChoice {
             scenario: GkScenario::SetPiece,
@@ -1985,7 +2024,7 @@ fn select_goalkeeper_scenario(
     if prev.scenario.is_committed() && prev.commit_ticks > 0 {
         let kept = match prev.scenario {
             GkScenario::OneVOne => gk_one_v_one_carrier(state, side, &geo, true).map(|c| {
-                let (intent, target) = gk_one_v_one_intent(p, &geo, &profile, c);
+                let (intent, target) = gk_one_v_one_intent(p, &geo, c);
                 GkChoice {
                     scenario: GkScenario::OneVOne,
                     intent,
@@ -2036,7 +2075,7 @@ fn select_goalkeeper_scenario(
         if let Some(c) =
             gk_one_v_one_carrier(state, side, &geo, prev.scenario == GkScenario::OneVOne)
         {
-            let (intent, target) = gk_one_v_one_intent(p, &geo, &profile, c);
+            let (intent, target) = gk_one_v_one_intent(p, &geo, c);
             return GkChoice {
                 scenario: GkScenario::OneVOne,
                 intent,
@@ -2059,9 +2098,9 @@ fn select_goalkeeper_scenario(
         }
     };
     let (base_scenario, fresh_target) = if own_outfield_ball {
-        (GkScenario::Support, gk_support_target(&geo, &profile, ball_xy))
+        (GkScenario::Support, gk_support_target(&geo, ball_xy))
     } else {
-        (GkScenario::Set, gk_set_target(&geo, &profile, ball_xy))
+        (GkScenario::Set, gk_set_target(&geo, ball_xy))
     };
     // Target deadband: keep the previous set point while the new one is within 0.7m in depth / 0.4m across.
     let positional = |sc: GkScenario| matches!(sc, GkScenario::Set | GkScenario::Support);
@@ -2084,7 +2123,8 @@ fn select_goalkeeper_scenario(
             commit: None,
         };
     }
-    // Feet set: never sprint outward in Set; jockey near the target and whenever the carrier is in range.
+    // Feet set: never sprint outward in Set; jockey near the target. While an opponent has the
+    // ball within shooting range he adjusts in the jockey gait only and never sprints.
     let shooting_range = Fp::from_milli(GK_SHOOTING_RANGE_MM);
     let threat = state.ball.owner.is_some_and(|(s, _)| s == side.opponent())
         && ball_xy.dist(geo.goal_center()) <= shooting_range;
@@ -2095,8 +2135,8 @@ fn select_goalkeeper_scenario(
     } else {
         gk_intent(
             delta.normalize_or_zero(),
-            dist > Fp::from_milli(1_550) && !outward,
-            dist < Fp::from_milli(1_250) || (threat && dist < Fp::from_milli(2_000)),
+            dist > Fp::from_milli(1_550) && !outward && !threat,
+            dist < Fp::from_milli(1_250) || threat,
         )
     };
     GkChoice {
