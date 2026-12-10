@@ -9,7 +9,8 @@
 //           quality returns when the device speeds up.
 // api-down  every /api/ request fails: the engine still loads and an exhibition match kicks off.
 // api-slow  every /api/ request takes 8 s: the engine is ready before the API answers.
-// tap       a key pressed and released between two frames still reaches the match.
+// tap       a key pressed and released between two frames still reaches the match, and a tap
+//           followed at once by a hold stays held.
 const { chromium } = require("playwright");
 const [PORT, WHICH = "all"] = process.argv.slice(2);
 const URL = /^https?:/.test(PORT) ? PORT.replace(/\/$/, "") + "/" : `http://127.0.0.1:${PORT}/`;
@@ -36,14 +37,21 @@ async function kickOff(page) {
     const e = window.__psfcDiagnostics.engine3d;
     const orig = e.renderFrame.bind(e);
     e.renderFrame = function (packed, ...rest) {
-      if (packed && packed.length > 18) {
+      // The menu's background match keeps drawing until the match screen is up: its frames are
+      // not this match. The kick-off is the first frame out of phase 0 after one in phase 0.
+      if (packed && packed.length > 18 && !document.getElementById("screen-match").hidden) {
         window.__packed = [packed[0], packed[3], performance.now()];
-        if (packed[3] !== 0 && window.__kickTick == null) window.__kickTick = packed[0];
+        if (packed[3] === 0) window.__sawKickOffPhase = true;
+        else if (window.__sawKickOffPhase && window.__kickTick == null) window.__kickTick = packed[0];
+        // The home side's controlled player: tick, index, speed in mm/s.
+        const c = 18 + packed[7] * 10;
+        if (window.__ctrlLog) window.__ctrlLog.push([packed[0], packed[7], Math.hypot(packed[c + 6], packed[c + 7])]);
       }
       return orig(packed, ...rest);
     };
     window.__packed = null;
     window.__kickTick = null;
+    window.__sawKickOffPhase = false;
     // The match seed comes from the clock; pinned so the same side kicks off every run.
     window.__realDateNow = Date.now;
     Date.now = () => 1764800000000;
@@ -161,24 +169,67 @@ async function tap(browser) {
   // them after 150 ticks. The key goes down and up inside one task, so no frame can fall between
   // the two events. The kick-off must be taken by the tap, i.e. well before tick 150.
   const TRIALS = 5; let taken = 0; const ticks = [];
-  for (let i = 0; i < TRIALS; i++) {
+  const kickTickAfter = async (press) => {
     const ctx = await browser.newContext({ viewport: { width: 960, height: 540 } });
     const page = await ctx.newPage();
     await page.addInitScript(() => localStorage.clear());
     await page.goto(URL, { waitUntil: "load" });
     await engineReady(page);
     await kickOff(page);
-    await page.evaluate(() => {
+    if (press) await page.evaluate(() => {
       window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyJ", key: "j", bubbles: true }));
       window.dispatchEvent(new KeyboardEvent("keyup", { code: "KeyJ", key: "j", bubbles: true }));
     });
-    await page.waitForFunction(() => window.__kickTick != null, null, { timeout: 40000 }).catch(() => {});
+    await page.waitForFunction(() => window.__kickTick != null, null, { timeout: 60000 }).catch(() => {});
     const t = await page.evaluate(() => window.__kickTick);
+    await ctx.close();
+    return t;
+  };
+  // Control: with no key the sim takes the kick-off itself at about tick 150. If this reads
+  // early, the check below proves nothing.
+  const unpressed = await kickTickAfter(false);
+  check("control: with no key pressed the kick-off waits for the sim (tick 140 or later)", unpressed != null && unpressed >= 140, `kick-off at tick ${unpressed}`);
+  for (let i = 0; i < TRIALS; i++) {
+    const t = await kickTickAfter(true);
     ticks.push(t);
     if (t != null && t < 120) taken++;
-    await ctx.close();
   }
-  check("a key down and up between two frames takes the kick-off", taken === TRIALS, `${taken} of ${TRIALS} taps; kick-off taken at tick ${ticks.join(", ")} (150 = nobody pressed)`);
+  check("a key down and up between two frames takes the kick-off", taken === TRIALS, `${taken} of ${TRIALS} taps; kick-off taken at tick ${ticks.join(", ")} (unpressed: ${unpressed})`);
+
+  // Tap then hold: down, up, down inside one task, and the key stays down. The buffered release
+  // of the tap must not take the held key away. Seen two ways: the key is still down a second
+  // later, and the controlled player is running. Keys go in once the ball is in play (nobody
+  // moves before the kick-off). Controls: a plain hold runs, no key stands still.
+  const speedAfter = async (events) => {
+    const ctx = await browser.newContext({ viewport: { width: 960, height: 540 } });
+    const page = await ctx.newPage();
+    await page.addInitScript(() => localStorage.clear());
+    await page.goto(URL, { waitUntil: "load" });
+    await engineReady(page);
+    await kickOff(page);
+    await page.waitForFunction(() => window.__kickTick != null && window.__packed[0] >= window.__kickTick + 20, null, { timeout: 90000 });
+    const js = events.map((type) => `window.dispatchEvent(new KeyboardEvent("${type}", { code: "KeyD", key: "d", bubbles: true }));`).join(" ");
+    const t0 = await page.evaluate(`${js} window.__ctrlLog = []; window.__packed[0]`);
+    await page.waitForFunction((t) => window.__packed[0] >= t + 60, t0, { timeout: 60000 });
+    const r = await page.evaluate((t) => {
+      const d = window.__psfcDiagnostics;
+      const late = window.__ctrlLog.filter((x) => x[0] >= t + 30).map((x) => x[2]).sort((a, b) => a - b);
+      return { down: d.getKeysDown ? d.getKeysDown().includes("KeyD") : null, speed: late.length ? late[late.length >> 1] / 1000 : null };
+    }, t0);
+    await ctx.close();
+    return r;
+  };
+  const none = await speedAfter([]);
+  const plain = await speedAfter(["keydown"]);
+  check("control: no key, the controlled player stands; a plain hold, they run", none.speed != null && none.speed < 1 && plain.speed != null && plain.speed >= 2, `no key ${none.speed == null ? "?" : none.speed.toFixed(1)} m/s; plain hold ${plain.speed == null ? "?" : plain.speed.toFixed(1)} m/s`);
+  let held = 0; const speeds = []; const downs = [];
+  for (let i = 0; i < TRIALS; i++) {
+    const r = await speedAfter(["keydown", "keyup", "keydown"]);
+    speeds.push(r.speed == null ? "?" : r.speed.toFixed(1));
+    downs.push(r.down === null ? "?" : r.down ? "down" : "up");
+    if (r.down !== false && r.speed != null && r.speed >= 2) held++;
+  }
+  check("tap then hold between two frames: the player keeps running", held === TRIALS, `${held} of ${TRIALS}; controlled player's median speed 0.5 to 1 s later: ${speeds.join(", ")} m/s; key ${downs.join(", ")}`);
 }
 
 async function switching(browser) {

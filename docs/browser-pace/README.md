@@ -6,9 +6,8 @@ the page's own loop, real key events, wall-clock time.
 
 All figures are from the build machine: headless Chromium drawing with a **software renderer**
 (SwiftShader, no GPU), 1280x720, pixel ratio 1. That is a very slow device, which is what makes it
-useful here. Nothing below was measured on a real GPU. The live site (the release before this
-change) was measured from the same machine and matches the local "before" figures; see the last
-section. The preview of this change is behind Vercel's login and could not be loaded.
+useful here. Nothing below was measured on a real GPU. The live site was measured from the same
+machine before and after this change was released; see the last section.
 
 ## 1. The match ran in slow motion on a slow device
 
@@ -86,16 +85,30 @@ the reproduction above used.
 
 ## 4. A quick tap could be lost
 
-A key pressed and released between two frames could go unseen by the sim.
+A key pressed and released between two frames could go unseen by the sim. A key now stays held
+until one sim step has read it. At 60 frames a second this needs a tap under 17 ms, which a finger
+does not do; at the frame rates in section 1 an ordinary tap fits between two frames.
 
-| check | before | after |
-|---|---|---|
-| pass key down and up inside one task takes the kick-off | 3 of 5 | 5 of 5 |
+| check (5 trials each) | before #39 | #39 as released | with the follow-up fix |
+|---|---|---|---|
+| no key pressed: tick of the kick-off (control) | 156 | 153 | 152, 155 |
+| pass key down and up inside one task takes the kick-off | 0 of 5 (tick 156 each) | 5 of 5 (ticks 29 to 40) | 5 of 5 (ticks 16 to 48) |
+| key down, up, down inside one task, then held: player runs | 5 of 5 | **0 of 5** (0.0 m/s) | 5 of 5 (3.5 to 7.4 m/s) |
+| controls for the row above: no key / plain hold | 0.0 / 7.4 m/s | 0.0 / 3.5 m/s | 0.0 / 3.1 to 7.4 m/s |
 
-(The sim takes the kick-off itself after 150 ticks; the two lost taps were taken at tick 156.)
-At 60 frames a second this needs a tap under 17 ms, which a finger does not do; at the frame rates
-in section 1 an ordinary tap fits between two frames. A key now stays held until one sim step has
-read it.
+**Correction.** This section first said "3 of 5 before, 5 of 5 after", and the live-site table said
+"5 of 5". The check behind those figures was wrong: it read the kick-off from the first frame not
+in the kick-off phase, and frames of the menu's background match are still drawn after the click
+that starts a match. With no key pressed at all it reported a kick-off at tick 72, 53 and 66, so it
+passed whatever the code did. The check now reads only frames drawn with the match screen up,
+needs a kick-off-phase frame first, and runs the no-key control every time. The figures above are
+from the corrected check; the tap fix in #39 holds up under it.
+
+**A fault #39 introduced, fixed here.** The held-until-read rule kept a tap's release waiting for
+the next sim step. If the same key went down again before that step (tap, then hold), the waiting
+release still ran and took the held key away: the player stopped until the key was pressed again.
+It was found by the automated review on #39 and reproduced on the live site (0 of 5). A new press
+now cancels the waiting release.
 
 ## 5. What did not get slower (scripted keyboard player, virtual 60 Hz clock)
 
@@ -145,26 +158,34 @@ builds the keepers and the shot error were calibrated from research (`docs/keepe
 `docs/shot-volume-and-accuracy`), and CPU goals fell as well (55 to 14 and 27 to 4 in the same
 matches). This player never shoots from closer, so it says nothing about close finishing.
 
-## The live site (release before this change), same machine
+## The live site, same machine, before and after the release
 
-| | result |
-|---|---|
-| 5v5 real-time probe | 1.8 fps, 396 ticks in 37.2 s = **0.18x** |
-| 11v11 real-time probe | 1.8 fps, 402 ticks in 37.1 s = **0.18x** |
-| every `/api/` request fails: engine loads | never (30 s limit) |
-| every `/api/` request takes 8 s: engine ready | after 17.9 s |
-| tap takes the kick-off | 0 of 5 |
+"Before" is the release before this change. "After" is build `474a271868`, measured on
+https://classicfutbol.vercel.app on 2026-12-10 after the change was merged and released.
 
-These are the local "before" figures again, so the local runs stand in for the live site. The
-"after" figures have only been measured locally; they need re-running against the live site once
-this change is released (`node pace_checks.cjs https://<host> all`).
+| | before | after |
+|---|---|---|
+| 5v5 real-time probe | 1.8 fps, 396 ticks in 37.2 s = **0.18x** | 5.1 fps, 2030 ticks in 34.9 s = **0.97x** |
+| 11v11 real-time probe | 1.8 fps, 402 ticks in 37.1 s = **0.18x** | 4.8 fps, 1976 ticks in 34.6 s = **0.95x** |
+| every `/api/` request fails: engine loads | never (30 s limit) | loads; 607 ticks in 10.1 s = 1.00x |
+| every `/api/` request takes 8 s: engine ready | after 17.9 s | after 4.0 s |
+| tap takes the kick-off (corrected check, section 4) | 0 of 5 locally on the pre-#39 code | 5 of 5 |
+| tap then hold keeps the player running | not affected (5 of 5 locally) | **0 of 5** until the follow-up fix is released |
+| `pace_checks.cjs all` as it stood at #39 | not run (most checks need the new code) | 30 passed, 0 failed, one of them the faulty tap check |
+
+Why 0.97x and 0.95x and not 1.00x: each run had one frame gap longer than a second in its first
+three frames (1.05 s in 5v5, 1.67 s in 11v11), and the loop treats a gap over 1 s as the tab having
+been suspended and does not replay it (`FRAME_GAP_IS_SUSPEND_MS`). After that gap the runs made
+1961 ticks in 32.68 s (1.000x) and 1975 ticks in 32.94 s (0.999x). One run per format.
+
+Still not measured: a real GPU, and a person playing.
 
 ## Running the checks
 
 ```
 cd host && uv run uvicorn psfc_host.api.app:app --port 8801 &
 cd host/psfc_host/web/static/tests/pace
-node pace_checks.cjs 8801 all                      # 23 checks: 18 ladder, 3 API down, 1 API slow, 1 tap
+node pace_checks.cjs 8801 all                      # 33 checks: 18 ladder, 3 API down, 1 API slow, 4 tap, 7 switching
 node realtime_probe.cjs 8801 5v5 out.json 1 1 30   # fps and speed against real time
 node scripted_player_probe.cjs 8801 5v5 rec.json && python3 scripted_player_report.py now=rec.json
 ```
