@@ -6,9 +6,8 @@ the page's own loop, real key events, wall-clock time.
 
 All figures are from the build machine: headless Chromium drawing with a **software renderer**
 (SwiftShader, no GPU), 1280x720, pixel ratio 1. That is a very slow device, which is what makes it
-useful here. Nothing below was measured on a real GPU. The live site (the release before this
-change) was measured from the same machine and matches the local "before" figures; see the last
-section. The preview of this change is behind Vercel's login and could not be loaded.
+useful here. Nothing below was measured on a real GPU. The live site was measured from the same
+machine before and after this change was released; see the last section.
 
 ## 1. The match ran in slow motion on a slow device
 
@@ -145,26 +144,33 @@ builds the keepers and the shot error were calibrated from research (`docs/keepe
 `docs/shot-volume-and-accuracy`), and CPU goals fell as well (55 to 14 and 27 to 4 in the same
 matches). This player never shoots from closer, so it says nothing about close finishing.
 
-## The live site (release before this change), same machine
+## The live site, same machine, before and after the release
 
-| | result |
-|---|---|
-| 5v5 real-time probe | 1.8 fps, 396 ticks in 37.2 s = **0.18x** |
-| 11v11 real-time probe | 1.8 fps, 402 ticks in 37.1 s = **0.18x** |
-| every `/api/` request fails: engine loads | never (30 s limit) |
-| every `/api/` request takes 8 s: engine ready | after 17.9 s |
-| tap takes the kick-off | 0 of 5 |
+"Before" is the release before this change. "After" is build `474a271868`, measured on
+https://classicfutbol.vercel.app on 2026-12-10 after the change was merged and released.
 
-These are the local "before" figures again, so the local runs stand in for the live site. The
-"after" figures have only been measured locally; they need re-running against the live site once
-this change is released (`node pace_checks.cjs https://<host> all`).
+| | before | after |
+|---|---|---|
+| 5v5 real-time probe | 1.8 fps, 396 ticks in 37.2 s = **0.18x** | 5.1 fps, 2030 ticks in 34.9 s = **0.97x** |
+| 11v11 real-time probe | 1.8 fps, 402 ticks in 37.1 s = **0.18x** | 4.8 fps, 1976 ticks in 34.6 s = **0.95x** |
+| every `/api/` request fails: engine loads | never (30 s limit) | loads; 607 ticks in 10.1 s = 1.00x |
+| every `/api/` request takes 8 s: engine ready | after 17.9 s | after 4.0 s |
+| tap takes the kick-off | 0 of 5 | 5 of 5 |
+| `pace_checks.cjs all` | not run (most checks need the new code) | 30 passed, 0 failed |
+
+Why 0.97x and 0.95x and not 1.00x: each run had one frame gap longer than a second in its first
+three frames (1.05 s in 5v5, 1.67 s in 11v11), and the loop treats a gap over 1 s as the tab having
+been suspended and does not replay it (`FRAME_GAP_IS_SUSPEND_MS`). After that gap the runs made
+1961 ticks in 32.68 s (1.000x) and 1975 ticks in 32.94 s (0.999x). One run per format.
+
+Still not measured: a real GPU, and a person playing.
 
 ## Running the checks
 
 ```
 cd host && uv run uvicorn psfc_host.api.app:app --port 8801 &
 cd host/psfc_host/web/static/tests/pace
-node pace_checks.cjs 8801 all                      # 23 checks: 18 ladder, 3 API down, 1 API slow, 1 tap
+node pace_checks.cjs 8801 all                      # 30 checks: 18 ladder, 3 API down, 1 API slow, 1 tap, 7 switching
 node realtime_probe.cjs 8801 5v5 out.json 1 1 30   # fps and speed against real time
 node scripted_player_probe.cjs 8801 5v5 rec.json && python3 scripted_player_report.py now=rec.json
 ```
