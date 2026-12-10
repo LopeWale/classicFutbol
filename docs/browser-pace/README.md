@@ -6,8 +6,9 @@ the page's own loop, real key events, wall-clock time.
 
 All figures are from the build machine: headless Chromium drawing with a **software renderer**
 (SwiftShader, no GPU), 1280x720, pixel ratio 1. That is a very slow device, which is what makes it
-useful here. Nothing below was measured on the deployed site (the build machine has no network
-access to it) or on a real GPU.
+useful here. Nothing below was measured on a real GPU. The live site (the release before this
+change) was measured from the same machine and matches the local "before" figures; see the last
+section. The preview of this change is behind Vercel's login and could not be loaded.
 
 ## 1. The match ran in slow motion on a slow device
 
@@ -75,9 +76,13 @@ with release B on the same address, come back with the same browser profile.
 | after | B | B |
 
 Now the page (never cached) names its scripts, stylesheet and engine under a build id
-(`/static/b/<id>/...`, cached for good); plain URLs are revalidated every time. How long a real
-browser kept the old files depends on the `Last-Modified` the production host sends, which was not
-visible from here, so this is a fault that was possible, not one shown to have hit anyone.
+(`/static/b/<id>/...`, cached for good); plain URLs are revalidated every time.
+
+**This fault did not apply to the live site.** Its responses carry
+`cache-control: public, max-age=0, must-revalidate` on `/static/app.js` and `/static/engine3d.js`
+(added by Vercel, read on 10 Dec 2026), so browsers there already revalidated every script. The
+fault is real for the host run any other way (uvicorn directly, another platform), which is what
+the reproduction above used.
 
 ## 4. A quick tap could be lost
 
@@ -111,6 +116,20 @@ recordings are worse than they should be and are not fixed by this change:
   (48 to 73 across all versions). FIFA 11/12 ship with auto-switching on air balls only.
 - The scripted player's tackle presses won: 27 of 132 at #20, 11 of 114 now (5v5); 28 of 107
   then, 18 of 127 now (11v11). One seed, so a direction and not a rate.
+
+## The live site (release before this change), same machine
+
+| | result |
+|---|---|
+| 5v5 real-time probe | 1.8 fps, 396 ticks in 37.2 s = **0.18x** |
+| 11v11 real-time probe | 1.8 fps, 402 ticks in 37.1 s = **0.18x** |
+| every `/api/` request fails: engine loads | never (30 s limit) |
+| every `/api/` request takes 8 s: engine ready | after 17.9 s |
+| tap takes the kick-off | 0 of 5 |
+
+These are the local "before" figures again, so the local runs stand in for the live site. The
+"after" figures have only been measured locally; they need re-running against the live site once
+this change is released (`node pace_checks.cjs https://<host> all`).
 
 ## Running the checks
 

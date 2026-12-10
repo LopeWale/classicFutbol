@@ -1,7 +1,7 @@
 // Browser checks for the pace of play and for starting up when things around the game are slow
 // or broken. Needs a running host (uvicorn psfc_host.api.app:app) and Playwright's Chromium.
 //
-//   node pace_checks.cjs <port> [ladder|api-down|api-slow|tap|all]
+//   node pace_checks.cjs <port|https://host> [ladder|api-down|api-slow|tap|all]
 //
 // ladder    the render-quality ladder, fed made-up frame times: a fast device keeps FULL, single
 //           long frames change nothing, a slow device settles and stays, a 30 Hz display is put
@@ -12,7 +12,10 @@
 // tap       a key pressed and released between two frames still reaches the match.
 const { chromium } = require("playwright");
 const [PORT, WHICH = "all"] = process.argv.slice(2);
-const URL = `http://127.0.0.1:${PORT}/`;
+const URL = /^https?:/.test(PORT) ? PORT.replace(/\/$/, "") + "/" : `http://127.0.0.1:${PORT}/`;
+// A remote address goes through the session's HTTPS proxy when one is set.
+const LAUNCH = { args: ["--enable-unsafe-swiftshader"] };
+if (URL.startsWith("https:") && process.env.HTTPS_PROXY) LAUNCH.proxy = { server: process.env.HTTPS_PROXY };
 let failed = 0, passed = 0;
 const check = (name, ok, detail) => {
   if (ok) passed++; else failed++;
@@ -179,7 +182,7 @@ async function tap(browser) {
 }
 
 (async () => {
-  const browser = await chromium.launch({ args: ["--enable-unsafe-swiftshader"] });
+  const browser = await chromium.launch(LAUNCH);
   const run = { ladder, "api-down": apiDown, "api-slow": apiSlow, tap };
   for (const [name, fn] of Object.entries(run)) {
     if (WHICH !== "all" && WHICH !== name) continue;

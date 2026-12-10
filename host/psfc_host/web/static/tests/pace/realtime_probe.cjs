@@ -1,17 +1,21 @@
 // Real-time probe: plays a match in the browser with the page's own main loop running at wall-clock
 // pace and real key events, and records what a person at the keyboard would get.
-// Usage: node realtime_probe.cjs <port> <5v5|11v11> <outfile.json> [cpuThrottle=1] [dpr=1] [seconds=20]
+// Usage: node realtime_probe.cjs <port|https://host> <5v5|11v11> <outfile.json> [cpuThrottle=1] [dpr=1] [seconds=20]
 const { chromium } = require("playwright");
 const fs = require("fs");
 const [PORT, FMT, OUT, THR, DPR, SECS] = process.argv.slice(2);
 const throttle = Number(THR || 1), dpr = Number(DPR || 1), secs = Number(SECS || 20);
+const BASE = /^https?:/.test(PORT) ? PORT.replace(/\/$/, "") + "/" : `http://127.0.0.1:${PORT}/`;
+// A remote address goes through the session's HTTPS proxy when one is set.
+const LAUNCH = { args: ["--enable-unsafe-swiftshader"] };
+if (BASE.startsWith("https:") && process.env.HTTPS_PROXY) LAUNCH.proxy = { server: process.env.HTTPS_PROXY };
 
 async function open(browser) {
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: dpr });
   const page = await ctx.newPage();
   page.on("pageerror", (e) => console.log(`pageerror: ${e.message}`));
   await page.addInitScript(() => localStorage.clear());
-  await page.goto(`http://127.0.0.1:${PORT}/`, { waitUntil: "load" });
+  await page.goto(BASE, { waitUntil: "load" });
   await page.waitForFunction(() => !!window.__psfcDiagnostics && !!window.__psfcDiagnostics.getWasm(), null, { timeout: 60000 });
   const cycle = async (val, next, want) => {
     for (let i = 0; i < 8; i++) {
@@ -35,7 +39,7 @@ async function open(browser) {
 }
 
 (async () => {
-  const browser = await chromium.launch({ args: ["--enable-unsafe-swiftshader"] });
+  const browser = await chromium.launch(LAUNCH);
   const page = await open(browser);
   if (throttle > 1) {
     const cdp = await page.context().newCDPSession(page);
