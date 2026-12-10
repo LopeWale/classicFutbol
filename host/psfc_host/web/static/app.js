@@ -2001,6 +2001,8 @@ window.addEventListener("keydown", (ev) => {
   GameAudio.ensureCtx();
   if (!keysDown.has(ev.code)) keysUnsampled.add(ev.code);
   keysDown.add(ev.code);
+  // Pressed again before the tap's buffered release ran: the key is held now, so it stays down.
+  keysReleasePending.delete(ev.code);
 
   if (currentScreen === "title") {
     if (["Enter", "Space"].includes(ev.code)) {
@@ -5363,6 +5365,7 @@ window.__psfcDiagnostics = {
   getWasm: () => wasm,
   getSnapshot: () => currentSnapshot,
   getSubsUsed: () => subsUsedCount,
+  getKeysDown: () => [...keysDown],
   stepTicks(count = 180) {
     if (!wasm || !currentSnapshot) return;
     for (let i = 0; i < count; i++) {
