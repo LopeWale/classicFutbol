@@ -118,6 +118,33 @@ recordings are worse than they should be and are not fixed by this change:
 - The scripted player's tackle presses won: 27 of 132 at #20, 11 of 114 now (5v5); 28 of 107
   then, 18 of 127 now (11v11). One seed, so a direction and not a rate.
 
+### Tackles, followed up (8 matches per format per build)
+
+The drop is real for the scripted player and it is the human/CPU parity change, not a fault.
+
+| tackle presses that left our side on the ball within 0.75 s | #20 | main |
+|---|---|---|
+| 5v5, all presses | 144 of 461 (31%) | 84 of 427 (20%) |
+| 5v5, ball coming toward or across the tackler | 105 of 199 (53%) | 63 of 220 (29%) |
+| 5v5, chasing from behind | 39 of 262 (15%) | 21 of 207 (10%) |
+| 11v11, all presses | 122 of 464 (26%) | 56 of 403 (14%) |
+| 11v11, ball coming toward or across the tackler | 95 of 210 (45%) | 50 of 188 (27%) |
+| 11v11, chasing from behind | 27 of 254 (11%) | 6 of 215 (3%) |
+
+- At #20 a person's side won tackles at about twice the CPU's rate (`docs/human-cpu-parity.md`:
+  tackles won, person-path side over CPU side, 1.94 and 2.38 before the parity work, 0.91 after).
+- On the current build a tackle action wins at the same rate for both sides (`psfc-replay analyze`,
+  6 seeds of 10 minutes, Professional, auto-piloted person-path side at home): 5v5 person path 62%
+  of 16.5 attempts per 10 minutes, CPU 57% of 18.3; 11v11 person path 54% of 14.8, CPU 67% of 18.2.
+- The scripted player presses tackle whenever it is within 1.6 m of the ball, from any side. The
+  default is FIFA 12's Tactical Defending, where a mistimed press misses. No change was made.
+
+The same recordings show the scripted player's shots, all from about 18 m at 24 m/s: 32 goals from
+167 presses (5v5) and 21 from 79 (11v11) at #20; 4 from 93 and 0 from 30 on main. Between those
+builds the keepers and the shot error were calibrated from research (`docs/keeper-positioning`,
+`docs/shot-volume-and-accuracy`), and CPU goals fell as well (55 to 14 and 27 to 4 in the same
+matches). This player never shoots from closer, so it says nothing about close finishing.
+
 ## The live site (release before this change), same machine
 
 | | result |
