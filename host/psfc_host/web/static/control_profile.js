@@ -239,8 +239,9 @@ export function createDefaultControlProfile(presetName = "classic") {
   const prof = {
     version: CONTROL_PROFILE_VERSION,
     preset: name,
-    autoSwitch: "auto", // "auto" | "air_balls" | "manual"
-    autoSwitchMoveAssist: "low", // "none" | "low" | "high"
+    // FIFA 11/12 ship with Auto Switching: Air Balls and Move Assistance: None.
+    autoSwitch: "air_balls", // "auto" | "air_balls" | "manual"
+    autoSwitchMoveAssist: "none", // "none" | "low" | "high"
     passAssist: "assisted", // "assisted" | "semi" | "manual"
     throughAssist: "assisted",
     shotAssist: "assisted",
@@ -265,8 +266,8 @@ export function sanitizeControlProfile(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return def;
   const preset = PRESET_NAMES.includes(raw.preset) ? raw.preset : "classic";
   const validAssist = (v) => (ASSIST_VALUES.includes(v) ? v : "assisted");
-  const validMove = (v) => (MOVE_ASSIST_VALUES.includes(v) ? v : "low");
-  const validSw = (v) => (AUTO_SWITCH_VALUES.includes(v) ? v : "auto");
+  const validMove = (v) => (MOVE_ASSIST_VALUES.includes(v) ? v : "none");
+  const validSw = (v) => (AUTO_SWITCH_VALUES.includes(v) ? v : "air_balls");
   const validPhys = (map, k, fb) => {
     const v = pickKey(map, k);
     if (v === null) return null;

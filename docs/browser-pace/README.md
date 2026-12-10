@@ -113,7 +113,8 @@ So at a normal frame rate a person's player was not slower in any version. Two t
 recordings are worse than they should be and are not fixed by this change:
 
 - The controlled player changes **54 times a minute in 5v5 and 62 in 11v11** while defending
-  (48 to 73 across all versions). FIFA 11/12 ship with auto-switching on air balls only.
+  (48 to 73 across all versions). FIFA 11/12 ship with auto-switching on air balls only. Fixed in
+  the follow-up change: see `docs/player-switching/README.md`.
 - The scripted player's tackle presses won: 27 of 132 at #20, 11 of 114 now (5v5); 28 of 107
   then, 18 of 127 now (11v11). One seed, so a direction and not a rate.
 

@@ -401,16 +401,37 @@ let pmSideIdx = 0; // 0 = P1 Home vs CPU, 1 = CPU vs P1 Away, 2 = 2P Couch, 3 = 
 let pmFmtIdx = 0; // 0 = 5v5, 1 = 11v11
 let pmDurIdx = 1; // 2 min default
 let pmDiffIdx = 2; // Professional
+// Shipped control defaults, revision 2: FIFA 11/12's Auto Switching "Air Balls" with Move
+// Assistance "None" (revision 1 shipped "Auto" with "Low", which moved control to another player on
+// every opponent pass).
+const CONTROL_DEFAULTS_REV_KEY = "psfc_control_defaults_rev";
+const CONTROL_DEFAULTS_REV = "2";
+let controlDefaultsMoved = false;
 let controlProfile = (() => {
+  let firstRunOnThisRev = false;
   try {
+    firstRunOnThisRev = localStorage.getItem(CONTROL_DEFAULTS_REV_KEY) !== CONTROL_DEFAULTS_REV;
+    if (firstRunOnThisRev) localStorage.setItem(CONTROL_DEFAULTS_REV_KEY, CONTROL_DEFAULTS_REV);
     const raw = localStorage.getItem(CONTROL_PROFILE_STORAGE_KEY);
-    if (raw) return sanitizeControlProfile(JSON.parse(raw));
+    if (raw) {
+      const stored = sanitizeControlProfile(JSON.parse(raw));
+      // Once: a stored profile still on the old shipped pair moves to the new one. Any other
+      // stored choice is the player's own and is left alone.
+      if (firstRunOnThisRev && stored.autoSwitch === "auto" && stored.autoSwitchMoveAssist === "low") {
+        stored.autoSwitch = "air_balls";
+        stored.autoSwitchMoveAssist = "none";
+        controlDefaultsMoved = true;
+      }
+      return stored;
+    }
   } catch (_e) {}
   const def = createDefaultControlProfile("classic");
   try {
-    const legacySw = parseInt(localStorage.getItem(AUTO_SWITCH_STORAGE_KEY) || "0", 10);
-    if (legacySw === 1) def.autoSwitch = "air_balls";
-    else if (legacySw === 2) def.autoSwitch = "manual";
+    const legacySw = parseInt(localStorage.getItem(AUTO_SWITCH_STORAGE_KEY) || "", 10);
+    if (!firstRunOnThisRev) {
+      if (legacySw === 0) def.autoSwitch = "auto";
+      else if (legacySw === 2) def.autoSwitch = "manual";
+    } else if (legacySw === 2) def.autoSwitch = "manual";
   } catch (_e) {}
   return def;
 })();
@@ -446,6 +467,7 @@ function saveControlProfile() {
     localStorage.setItem(AUTO_SWITCH_STORAGE_KEY, String(autoSwitchCodeFromName(controlProfile.autoSwitch)));
   } catch (_e) {}
 }
+if (controlDefaultsMoved) saveControlProfile();
 
 /** Canonical (snake_case, schema v2) profile JSON text. */
 function exportControlProfileJson() {
@@ -3050,9 +3072,9 @@ function applyControlSettingChange(key, value) {
   } else if (key === "analogSprint") {
     controlProfile.analogSprint = value === "on" || value === true;
   } else if (key === "autoSwitch") {
-    controlProfile.autoSwitch = ["auto", "air_balls", "manual"].includes(value) ? value : "auto";
+    controlProfile.autoSwitch = ["auto", "air_balls", "manual"].includes(value) ? value : "air_balls";
   } else if (key === "autoSwitchMoveAssist") {
-    controlProfile.autoSwitchMoveAssist = ["none", "low", "high"].includes(value) ? value : "low";
+    controlProfile.autoSwitchMoveAssist = ["none", "low", "high"].includes(value) ? value : "none";
   } else if (key === "defendingMode") {
     controlProfile.defendingMode = value === "legacy" ? "legacy" : "tactical";
   } else if (["passAssist", "throughAssist", "shotAssist", "crossAssist"].includes(key)) {

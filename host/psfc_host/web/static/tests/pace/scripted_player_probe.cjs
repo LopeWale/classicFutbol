@@ -2,10 +2,14 @@
 // virtual clock, a scripted player presses keys through the page's keydown/keyup handlers, and every
 // frame's state is recorded. Drawing to the GPU is skipped (the software renderer here takes 0.5 s a
 // frame); everything before it (input mapping, camera basis, sim tick, actor and camera update) runs.
-// Usage: node scripted_player_probe.cjs <port> <5v5|11v11> <out.json> [seedOffset=0] [frames=14400]
+// Without the ball the player also presses the switch key (Q) the way a person does: when a team-mate
+// is clearly nearer the ball than the player they control, at most about once a second ("noq" turns
+// that off).
+// Usage: node scripted_player_probe.cjs <port> <5v5|11v11> <out.json> [seedOffset=0] [frames=14400] [q|noq] [autoSwitch/moveAssist, e.g. auto/low]
 const { chromium } = require("playwright");
 const fs = require("fs");
-const [PORT, FMT, OUT, SEEDOFF, FRAMES] = process.argv.slice(2);
+const [PORT, FMT, OUT, SEEDOFF, FRAMES, QMODE, SWITCHING] = process.argv.slice(2);
+const USE_Q = QMODE !== "noq";
 const nFrames = Number(FRAMES || 14400);
 const FIXED_NOW = 1764800000000 + Number(SEEDOFF || 0) * 7919;
 
@@ -34,6 +38,13 @@ const FIXED_NOW = 1764800000000 + Number(SEEDOFF || 0) * 7919;
     }
     throw new Error(`could not select ${want} in ${val}`);
   };
+  if (SWITCHING) {
+    // choose the two switching settings the way the settings screen does
+    await page.evaluate(([a, m]) => {
+      const set = (id, v) => { const el = document.getElementById(id); el.value = v; el.dispatchEvent(new Event("change", { bubbles: true })); };
+      set("cset-auto-switch", a); set("cset-move-assist", m);
+    }, SWITCHING.split("/"));
+  }
   await cycle("#pm-side-val", "pm-side-next", "P1 HOME");
   await cycle("#pm-fmt-val", "pm-fmt-next", FMT);
   let level = "PROFESSIONAL";
@@ -51,12 +62,12 @@ const FIXED_NOW = 1764800000000 + Number(SEEDOFF || 0) * 7919;
     window.__virt.enable();
   });
   await page.waitForTimeout(2500); // let the one animation frame already requested from the browser run
-  await page.evaluate(() => {
+  await page.evaluate((USE_Q) => {
     const D = window.__psfcDiagnostics, e = D.engine3d, w = D.getWasm();
     const snap = D.getSnapshot();
     const halfL = snap.format.pitch_length_mm / 2;
     const rec = (window.__rec = { f: [], halfL, pps: snap.format.players_per_side });
-    const st = { held: new Set(), frame: 0, passCd: 0, shotCd: 0, tackleCd: 0, carry: 0, btnUntil: {}, lastP: null, loopMs: [], rMs: [] };
+    const st = { held: new Set(), frame: 0, passCd: 0, shotCd: 0, tackleCd: 0, swCd: 0, carry: 0, btnUntil: {}, lastP: null, loopMs: [], rMs: [] };
     const orig = e.renderFrame.bind(e);
     const v3 = e.camera.position.clone();
     e.renderFrame = function (packed, ...rest) {
@@ -88,7 +99,7 @@ const FIXED_NOW = 1764800000000 + Number(SEEDOFF || 0) * 7919;
       for (const k of [...st.held]) if (!want.has(k)) { st.held.delete(k); window.dispatchEvent(new KeyboardEvent("keyup", { code: k, bubbles: true })); }
       for (const k of want) if (!st.held.has(k)) { st.held.add(k); window.dispatchEvent(new KeyboardEvent("keydown", { code: k, bubbles: true })); }
     };
-    const KB = { KeyD: 1, KeyA: 2, KeyW: 4, KeyS: 8, ShiftLeft: 16, Space: 32, KeyL: 64 };
+    const KB = { KeyD: 1, KeyA: 2, KeyW: 4, KeyS: 8, ShiftLeft: 16, Space: 32, KeyL: 64, KeyQ: 128 };
     window.__step = (n) => {
       for (let i = 0; i < n; i++) {
         const p = st.lastP;
@@ -128,6 +139,17 @@ const FIXED_NOW = 1764800000000 + Number(SEEDOFF || 0) * 7919;
             for (const k of keysFor(tx - mx, ty - my)) want.add(k);
             want.add("ShiftLeft");
             if (os === 1 && Math.hypot(tx - mx, ty - my) < 1600 && f >= st.tackleCd) { press("KeyL", 4); st.tackleCd = f + 45; }
+            if (USE_Q && ph === 1 && f >= st.swCd) {
+              // a team-mate (not the keeper) at least 4 m nearer the ball than the player in control
+              const mine = Math.hypot(bx - mx, by - my);
+              let near = mine;
+              for (let i = 1; i < rec.pps; i++) {
+                if (i === ci) continue;
+                const o = 18 + i * 10;
+                near = Math.min(near, Math.hypot(bx - p[o + 4], by - p[o + 5]));
+              }
+              if (mine - near > 4000) { press("KeyQ", 3); st.swCd = f + 50; }
+            }
           }
           for (const k of Object.keys(st.btnUntil)) if (f < st.btnUntil[k]) want.add(k);
         }
@@ -156,7 +178,7 @@ const FIXED_NOW = 1764800000000 + Number(SEEDOFF || 0) * 7919;
       return false;
     };
     window.__timing = () => ({ loopMs: st.loopMs, rMs: st.rMs });
-  });
+  }, USE_Q);
   let done = false, left = nFrames;
   while (!done && left > 0) { done = await page.evaluate((n) => window.__step(n), Math.min(600, left)); left -= 600; }
   // Sim step cost alone: 1200 ticks with no drawing and no input, timed with the real clock.
@@ -167,9 +189,11 @@ const FIXED_NOW = 1764800000000 + Number(SEEDOFF || 0) * 7919;
     return { rec: window.__rec, timing: window.__timing(), tickMs };
   });
   res.fmt = FMT; res.level = level; res.seedoff = Number(SEEDOFF || 0);
+  res.switching = await page.evaluate(() => ({ auto: document.getElementById("cset-auto-switch")?.value, move: document.getElementById("cset-move-assist")?.value }));
+  res.q = USE_Q;
   fs.writeFileSync(OUT, JSON.stringify(res));
   const f = res.rec.f; const last = f[f.length - 1];
   const med = (a) => { const s = [...a].sort((x, y) => x - y); return s[Math.floor(s.length / 2)]; };
-  console.log(`${FMT} level=${level} frames=${f.length} ticks=${last[0] - f[0][0]} score=${last[19]}-${last[20]} loop_ms_med=${med(res.timing.loopMs).toFixed(2)} render_js_ms_med=${med(res.timing.rMs).toFixed(2)} tick_ms=${res.tickMs == null ? "n/a" : res.tickMs.toFixed(3)}`);
+  console.log(`${FMT} switching=${res.switching.auto}/${res.switching.move} level=${level} frames=${f.length} ticks=${last[0] - f[0][0]} score=${last[19]}-${last[20]} loop_ms_med=${med(res.timing.loopMs).toFixed(2)} render_js_ms_med=${med(res.timing.rMs).toFixed(2)} tick_ms=${res.tickMs == null ? "n/a" : res.tickMs.toFixed(3)}`);
   await browser.close();
 })().catch((e) => { console.error("PROBE FAILED", e); process.exit(1); });

@@ -1,7 +1,7 @@
 // Browser checks for the pace of play and for starting up when things around the game are slow
 // or broken. Needs a running host (uvicorn psfc_host.api.app:app) and Playwright's Chromium.
 //
-//   node pace_checks.cjs <port|https://host> [ladder|api-down|api-slow|tap|all]
+//   node pace_checks.cjs <port|https://host> [ladder|api-down|api-slow|tap|switching|all]
 //
 // ladder    the render-quality ladder, fed made-up frame times: a fast device keeps FULL, single
 //           long frames change nothing, a slow device settles and stays, a 30 Hz display is put
@@ -181,9 +181,68 @@ async function tap(browser) {
   check("a key down and up between two frames takes the kick-off", taken === TRIALS, `${taken} of ${TRIALS} taps; kick-off taken at tick ${ticks.join(", ")} (150 = nobody pressed)`);
 }
 
+async function switching(browser) {
+  // What a player gets for Auto Switching: FIFA 11/12's shipped pair (Air Balls, Move Assistance
+  // None) on a first visit; a browser still holding the old shipped pair (Auto, Low) is moved once;
+  // any other stored choice, and any choice made after the move, is kept.
+  const KEY = "psfc_control_profile_v2";
+  const visit = async (ctx) => {
+    const page = await ctx.newPage();
+    await page.goto(URL, { waitUntil: "load" });
+    await engineReady(page);
+    const r = await page.evaluate((k) => {
+      const raw = localStorage.getItem(k);
+      return {
+        sel: [document.getElementById("cset-auto-switch").value, document.getElementById("cset-move-assist").value],
+        stored: raw ? JSON.parse(raw) : null,
+      };
+    }, KEY);
+    return { page, ...r };
+  };
+  const pairOf = (r) => `${r.sel[0]} / ${r.sel[1]}`;
+  const storedPair = (r) => (r.stored ? `${r.stored.auto_switch} / ${r.stored.auto_switch_move_assist}` : "nothing stored");
+  const withStored = async (auto, move) => {
+    const ctx = await browser.newContext({ viewport: { width: 960, height: 540 } });
+    // A stored profile from the released build: load once with the new code, rewrite the pair the
+    // way the old build stored it, and forget that this browser has seen the new defaults.
+    const first = await visit(ctx);
+    await first.page.evaluate(([k, a, m]) => {
+      const sel = (id, v) => { const el = document.getElementById(id); el.value = v; el.dispatchEvent(new Event("change", { bubbles: true })); };
+      sel("cset-auto-switch", a); sel("cset-move-assist", m);
+      localStorage.removeItem("psfc_control_defaults_rev");
+    }, [KEY, auto, move]);
+    const before = await first.page.evaluate((k) => JSON.parse(localStorage.getItem(k)), KEY);
+    await first.page.close();
+    return { ctx, before };
+  };
+
+  let ctx = await browser.newContext({ viewport: { width: 960, height: 540 } });
+  let r = await visit(ctx);
+  check("first visit: Auto Switching is Air Balls, Move Assistance None", pairOf(r) === "air_balls / none", `settings show ${pairOf(r)}`);
+  await ctx.close();
+
+  let w = await withStored("auto", "low");
+  check("set-up: the old shipped pair is what the browser holds", `${w.before.auto_switch} / ${w.before.auto_switch_move_assist}` === "auto / low", `${w.before.auto_switch} / ${w.before.auto_switch_move_assist}`);
+  r = await visit(w.ctx);
+  check("old shipped pair (Auto, Low) is moved to Air Balls, None", pairOf(r) === "air_balls / none" && storedPair(r) === "air_balls / none", `settings ${pairOf(r)}; stored ${storedPair(r)}`);
+  // the player now picks Auto again: it must stay
+  await r.page.evaluate(() => { const el = document.getElementById("cset-auto-switch"); el.value = "auto"; el.dispatchEvent(new Event("change", { bubbles: true })); const m = document.getElementById("cset-move-assist"); m.value = "low"; m.dispatchEvent(new Event("change", { bubbles: true })); });
+  await r.page.close();
+  r = await visit(w.ctx);
+  check("a choice of Auto, Low made after the move is kept", pairOf(r) === "auto / low" && storedPair(r) === "auto / low", `settings ${pairOf(r)}; stored ${storedPair(r)}`);
+  await w.ctx.close();
+
+  for (const [a, m] of [["manual", "high"], ["auto", "none"], ["air_balls", "low"]]) {
+    w = await withStored(a, m);
+    r = await visit(w.ctx);
+    check(`a stored choice of ${a}, ${m} is left alone`, pairOf(r) === `${a} / ${m}` && storedPair(r) === `${a} / ${m}`, `settings ${pairOf(r)}; stored ${storedPair(r)}`);
+    await w.ctx.close();
+  }
+}
+
 (async () => {
   const browser = await chromium.launch(LAUNCH);
-  const run = { ladder, "api-down": apiDown, "api-slow": apiSlow, tap };
+  const run = { ladder, "api-down": apiDown, "api-slow": apiSlow, tap, switching };
   for (const [name, fn] of Object.entries(run)) {
     if (WHICH !== "all" && WHICH !== name) continue;
     console.log(`== ${name}`);

@@ -176,9 +176,29 @@ def analyze(path):
             if f[k][OS] == 0: won += 1
     m["tackles"] = (won, tk)
     # control switches while not in possession
-    sw = sum(1 for i in range(1, n) if f[i][CI] != f[i - 1][CI] and f[i][PH] == 1 and f[i][OS] != 0)
+    # A switch within 12 frames of the switch key going down is the player's own; the rest are the game's.
+    K_Q = 128
+    last_q = -99; sw = own = 0
+    for i in range(1, n):
+        if (f[i][KB] & K_Q) and not (f[i - 1][KB] & K_Q): last_q = i
+        if f[i][CI] != f[i - 1][CI] and f[i][PH] == 1 and f[i][OS] != 0:
+            sw += 1
+            if i - last_q <= 12: own += 1
     defmin = sum(1 for r in openp if r[OS] != 0) / 3600
     m["switches_per_def_min"] = sw / defmin if defmin else None
+    m["own_switches_per_def_min"] = own / defmin if defmin else None
+    m["game_switches_per_def_min"] = (sw - own) / defmin if defmin else None
+    # how long one player stays under control without the ball (seconds), and how far they are from it
+    spells = []; cur = 0
+    for i in range(1, n):
+        if f[i][PH] == 1 and f[i][OS] != 0:
+            if f[i][CI] != f[i - 1][CI] and cur: spells.append(cur); cur = 0
+            cur += 1
+        elif cur: spells.append(cur); cur = 0
+    m["control_spell_s"] = (med(spells) / 60 if spells else None, len(spells))
+    dd = [math.hypot(r[BX] - r[X], r[BY] - r[Y]) / 1000 for r in openp if r[OS] == 1]
+    m["dist_to_ball_opp_m"] = (med(dd) if dd else None, len(dd))
+    m["switching"] = d.get("switching", {}).get("auto", "auto") + " / " + d.get("switching", {}).get("move", "low")
     return m
 
 
@@ -187,6 +207,7 @@ def pair(v, d=1):
 
 
 ROWS = [
+    ("auto switching / move assistance", lambda m: m["switching"]),
     ("frames recorded", lambda m: str(m["frames"])),
     ("score (person-CPU)", lambda m: m["score"]),
     ("sim step in browser (ms)", lambda m: fmt(m["tick_ms"], 2)),
@@ -217,6 +238,10 @@ ROWS = [
     ("shot: ball speed m/s", lambda m: pair(m["shot_ball_mps"], 1)),
     ("tackle presses won / made", lambda m: f"{m['tackles'][0]} / {m['tackles'][1]}"),
     ("player switches per minute without the ball", lambda m: fmt(m["switches_per_def_min"], 1)),
+    ("  made by the game", lambda m: fmt(m["game_switches_per_def_min"], 1)),
+    ("  made by the player (switch key)", lambda m: fmt(m["own_switches_per_def_min"], 1)),
+    ("seconds one player stays in control without the ball (median)", lambda m: pair(m["control_spell_s"], 2)),
+    ("metres from the ball while the opponent has it (median)", lambda m: pair(m["dist_to_ball_opp_m"], 1)),
 ]
 
 if __name__ == "__main__":
