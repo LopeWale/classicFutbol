@@ -401,16 +401,37 @@ let pmSideIdx = 0; // 0 = P1 Home vs CPU, 1 = CPU vs P1 Away, 2 = 2P Couch, 3 = 
 let pmFmtIdx = 0; // 0 = 5v5, 1 = 11v11
 let pmDurIdx = 1; // 2 min default
 let pmDiffIdx = 2; // Professional
+// Shipped control defaults, revision 2: FIFA 11/12's Auto Switching "Air Balls" with Move
+// Assistance "None" (revision 1 shipped "Auto" with "Low", which moved control to another player on
+// every opponent pass).
+const CONTROL_DEFAULTS_REV_KEY = "psfc_control_defaults_rev";
+const CONTROL_DEFAULTS_REV = "2";
+let controlDefaultsMoved = false;
 let controlProfile = (() => {
+  let firstRunOnThisRev = false;
   try {
+    firstRunOnThisRev = localStorage.getItem(CONTROL_DEFAULTS_REV_KEY) !== CONTROL_DEFAULTS_REV;
+    if (firstRunOnThisRev) localStorage.setItem(CONTROL_DEFAULTS_REV_KEY, CONTROL_DEFAULTS_REV);
     const raw = localStorage.getItem(CONTROL_PROFILE_STORAGE_KEY);
-    if (raw) return sanitizeControlProfile(JSON.parse(raw));
+    if (raw) {
+      const stored = sanitizeControlProfile(JSON.parse(raw));
+      // Once: a stored profile still on the old shipped pair moves to the new one. Any other
+      // stored choice is the player's own and is left alone.
+      if (firstRunOnThisRev && stored.autoSwitch === "auto" && stored.autoSwitchMoveAssist === "low") {
+        stored.autoSwitch = "air_balls";
+        stored.autoSwitchMoveAssist = "none";
+        controlDefaultsMoved = true;
+      }
+      return stored;
+    }
   } catch (_e) {}
   const def = createDefaultControlProfile("classic");
   try {
-    const legacySw = parseInt(localStorage.getItem(AUTO_SWITCH_STORAGE_KEY) || "0", 10);
-    if (legacySw === 1) def.autoSwitch = "air_balls";
-    else if (legacySw === 2) def.autoSwitch = "manual";
+    const legacySw = parseInt(localStorage.getItem(AUTO_SWITCH_STORAGE_KEY) || "", 10);
+    if (!firstRunOnThisRev) {
+      if (legacySw === 0) def.autoSwitch = "auto";
+      else if (legacySw === 2) def.autoSwitch = "manual";
+    } else if (legacySw === 2) def.autoSwitch = "manual";
   } catch (_e) {}
   return def;
 })();
@@ -446,6 +467,7 @@ function saveControlProfile() {
     localStorage.setItem(AUTO_SWITCH_STORAGE_KEY, String(autoSwitchCodeFromName(controlProfile.autoSwitch)));
   } catch (_e) {}
 }
+if (controlDefaultsMoved) saveControlProfile();
 
 /** Canonical (snake_case, schema v2) profile JSON text. */
 function exportControlProfileJson() {
@@ -1977,6 +1999,7 @@ window.addEventListener("keydown", (ev) => {
     return;
   }
   GameAudio.ensureCtx();
+  if (!keysDown.has(ev.code)) keysUnsampled.add(ev.code);
   keysDown.add(ev.code);
 
   if (currentScreen === "title") {
@@ -2103,8 +2126,25 @@ window.addEventListener(
   { passive: true }
 );
 
-window.addEventListener("keyup", (ev) => keysDown.delete(ev.code));
-window.addEventListener("blur", () => keysDown.clear());
+// A key released before any sim step has read it stays down for that one step, so a quick tap is
+// not lost on a slow frame.
+const keysUnsampled = new Set();
+const keysReleasePending = new Set();
+function releaseSampledKeys() {
+  for (const code of keysReleasePending) keysDown.delete(code);
+  keysReleasePending.clear();
+  keysUnsampled.clear();
+}
+window.addEventListener("keyup", (ev) => {
+  const inMatch = currentScreen === "match" && !paused && !replayActive;
+  if (inMatch && keysUnsampled.has(ev.code)) keysReleasePending.add(ev.code);
+  else keysDown.delete(ev.code);
+});
+window.addEventListener("blur", () => {
+  keysDown.clear();
+  keysUnsampled.clear();
+  keysReleasePending.clear();
+});
 
 function sampleAnyMenuGamepad() {
   const pads = getConnectedPads();
@@ -2383,7 +2423,7 @@ async function startAttractBackgroundMatch() {
   const seedLo = 20261121;
   try {
     try {
-      const res = await fetch("/api/exhibition/snapshot", {
+      const res = await fetchWithDeadline("/api/exhibition/snapshot", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -2670,8 +2710,21 @@ async function launchSelectedMatch() {
   // Exhibition Kick Off Match
   activeOfficialSession = null;
   const seedLo = (Date.now() & 0x7fffffff) >>> 0;
+  const kickBtn = document.getElementById("btn-pm-kickoff");
+  const kickLabel = kickBtn ? kickBtn.textContent : "";
+  if (kickBtn) {
+    // The press is acknowledged at once; the squads arrive from the API or, past the deadline,
+    // from the built-in snapshot.
+    kickBtn.textContent = "KICKING OFF…";
+    kickBtn.disabled = true;
+  }
+  const restoreKickBtn = () => {
+    if (!kickBtn) return;
+    kickBtn.textContent = kickLabel;
+    kickBtn.disabled = false;
+  };
   try {
-    const res = await fetch("/api/exhibition/snapshot", {
+    const res = await fetchWithDeadline("/api/exhibition/snapshot", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -2693,12 +2746,14 @@ async function launchSelectedMatch() {
           data.snapshot,
           `EXHIBITION · ${data.snapshot.format.name} · ${data.snapshot.home.formation} vs ${data.snapshot.away.formation}`
         );
+        restoreKickBtn();
         return;
       }
     }
   } catch (_e) {
     // Offline 2026–27 snapshot fallback
   }
+  restoreKickBtn();
 
   const offlineSnap = buildOffline2026Snapshot(
     fmtName,
@@ -3017,9 +3072,9 @@ function applyControlSettingChange(key, value) {
   } else if (key === "analogSprint") {
     controlProfile.analogSprint = value === "on" || value === true;
   } else if (key === "autoSwitch") {
-    controlProfile.autoSwitch = ["auto", "air_balls", "manual"].includes(value) ? value : "auto";
+    controlProfile.autoSwitch = ["auto", "air_balls", "manual"].includes(value) ? value : "air_balls";
   } else if (key === "autoSwitchMoveAssist") {
-    controlProfile.autoSwitchMoveAssist = ["none", "low", "high"].includes(value) ? value : "low";
+    controlProfile.autoSwitchMoveAssist = ["none", "low", "high"].includes(value) ? value : "none";
   } else if (key === "defendingMode") {
     controlProfile.defendingMode = value === "legacy" ? "legacy" : "tactical";
   } else if (["passAssist", "throughAssist", "shotAssist", "crossAssist"].includes(key)) {
@@ -3626,6 +3681,19 @@ function formatHalfBadge(half, phase) {
   return `${half}H`;
 }
 
+// The server stamps the page with the id of the build it is serving; script, style and engine
+// URLs carry it, so a browser can never pair this page with files from an earlier release.
+const BUILD_ID = (document.querySelector('meta[name="psfc-build"]') || {}).content || "";
+const WASM_URL = BUILD_ID ? `/wasm/b/${BUILD_ID}/psfc_wasm.wasm` : "/wasm/psfc_wasm.wasm";
+
+// A request to the season API that gives up after `ms`, so the caller can fall back.
+function fetchWithDeadline(url, opts = {}, ms = 4000) {
+  if (typeof AbortController === "undefined") return fetch(url, opts);
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), ms);
+  return fetch(url, { ...opts, signal: ctl.signal }).finally(() => clearTimeout(timer));
+}
+
 let lastLoopMs = performance.now();
 let simAccumMs = 0;
 let prevSimPacked = null;
@@ -3835,9 +3903,18 @@ function resetSimInterpState() {
   }
 }
 
+// Match time follows the wall clock down to 1 frame a second: a slow frame is followed by as many
+// sim steps as it took (up to MAX_SIM_STEPS_PER_FRAME, within SIM_CATCHUP_BUDGET_MS of work). A gap of
+// more than a second is the tab having been suspended, not a slow frame, and is not played back.
+const MAX_SIM_STEPS_PER_FRAME = 60;
+const SIM_CATCHUP_BUDGET_MS = 150;
+const FRAME_GAP_IS_SUSPEND_MS = 1000;
+
 function mainLoop(nowMs) {
-  const frameDelta = Math.min(100, Math.max(0, nowMs - lastLoopMs));
+  const rawDelta = Math.max(0, nowMs - lastLoopMs);
+  const frameDelta = rawDelta > FRAME_GAP_IS_SUSPEND_MS ? SIM_STEP_MS : rawDelta;
   lastLoopMs = nowMs;
+  if (rawDelta <= FRAME_GAP_IS_SUSPEND_MS) engine3d.noteFrameTime(rawDelta, nowMs);
 
   syncGamepadConnectionState();
   pollGamepadMenuActions(nowMs);
@@ -3871,11 +3948,12 @@ function mainLoop(nowMs) {
     if (!paused) {
       simAccumMs += frameDelta;
     }
-    const steps = paused ? 0 : Math.min(6, Math.floor(simAccumMs / SIM_STEP_MS));
+    const steps = paused ? 0 : Math.min(MAX_SIM_STEPS_PER_FRAME, Math.floor(simAccumMs / SIM_STEP_MS));
+    const stepStartMs = performance.now();
     if (!paused) {
       simAccumMs -= steps * SIM_STEP_MS;
-      // Step cap hit (tab hitch): drop the unrecoverable backlog instead of letting it pin alpha at
-      // 1.0 and force max-step frames until it drains (spiral of catch-up frames).
+      // Step cap hit: drop the unrecoverable backlog instead of letting it pin alpha at 1.0 and
+      // force max-step frames until it drains (spiral of catch-up frames).
       if (simAccumMs >= SIM_STEP_MS) simAccumMs = SIM_STEP_MS * 0.999;
     }
     // Render time = last tick - 1 + alpha, alpha in [0, 1): monotonic across 0-step and multi-step
@@ -3885,6 +3963,7 @@ function mainLoop(nowMs) {
     // Advance simulation ticks at deterministic 60.0 Hz wall-clock pace
     if (isAttractMatch) {
       for (let s = 0; s < steps; s++) {
+        if (s >= 6 && performance.now() - stepStartMs > SIM_CATCHUP_BUDGET_MS) break;
         if (currSimPacked) prevSimPacked = currSimPacked;
         wasm.sim_tick(0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
         const sub = readPackedState();
@@ -3910,6 +3989,7 @@ function mainLoop(nowMs) {
         const dualMapBit = 0x0800;
 
         for (let s = 0; s < steps; s++) {
+          if (s >= 6 && performance.now() - stepStartMs > SIM_CATCHUP_BUDGET_MS) break;
           if (currSimPacked) prevSimPacked = currSimPacked;
           const ownerNow = currSimPacked ? currSimPacked[15] : -1;
           const effOwner = ownerNow === 0 || ownerNow === 1 ? ownerNow : lastKnownOwnerSide;
@@ -3978,6 +4058,7 @@ function mainLoop(nowMs) {
           if (subPacked && subPacked[17] > 0) {
             drainLiveMatchEvents(subPacked);
           }
+          if (s === 0) releaseSampledKeys();
         }
       }
 
@@ -5204,16 +5285,70 @@ document.getElementById("btn-ft-hub").addEventListener("click", () => {
 
 // --- Boot Sequence ---
 
+// Streams the engine download so the title pill shows how far along it is.
+async function fetchWasmBytes(onProgress) {
+  const resp = await fetch(WASM_URL);
+  if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+  const total = Number(resp.headers.get("Content-Length")) || 0;
+  if (!resp.body || !total || resp.headers.get("Content-Encoding")) {
+    return resp.arrayBuffer();
+  }
+  const reader = resp.body.getReader();
+  const out = new Uint8Array(total);
+  let got = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (got + value.length > total) return fetch(WASM_URL).then((r) => r.arrayBuffer());
+    out.set(value, got);
+    got += value.length;
+    onProgress(got / total);
+  }
+  return out.buffer.slice(0, got);
+}
+
 async function bootGame() {
   syncControlSettingsUi();
   updateGamepadBadges();
-  await refreshWorldOverview();
+  const stamp = document.getElementById("build-stamp");
+  const stampBase = BUILD_ID ? `BUILD ${BUILD_ID}` : "BUILD (unstamped)";
+  if (stamp) stamp.textContent = stampBase;
+  // The stamp also says when the picture has been lightened to keep the pace of play.
+  // and shows the frame rate whenever it is below the display's usual 60 (always with ?perf=1).
+  const query = new URLSearchParams(window.location.search);
+  const alwaysPerf = query.get("perf") === "1";
+  let qualityLabel = "";
+  const paintStamp = () => {
+    if (!stamp) return;
+    const fps = engine3d.frameMs > 0 ? Math.round(1000 / engine3d.frameMs) : 0;
+    let text = stampBase;
+    if (qualityLabel) text += ` · GRAPHICS ${qualityLabel}`;
+    if (fps > 0 && (alwaysPerf || fps < 50)) text += ` · ${fps} FPS`;
+    if (stamp.textContent !== text) stamp.textContent = text;
+  };
+  engine3d.onQualityChange = (level, label) => {
+    qualityLabel = level > 0 ? label : "";
+    paintStamp();
+  };
+  setInterval(paintStamp, 1000);
+  const gfx = query.get("gfx");
+  if (gfx === "high" || gfx === "low") engine3d.setQualityMode(gfx);
+  // The frame loop starts at once: menus, pads and the title screen do not wait for anything.
+  requestAnimationFrame(mainLoop);
+  // Season data is not needed to play a match. It loads alongside the engine and, if the
+  // API is slow or down, the game still starts (exhibition matches use the built-in squads).
+  refreshWorldOverview().catch((err) => {
+    console.warn("season data unavailable:", err);
+    const chip = document.getElementById("top-world-chip");
+    if (chip) chip.textContent = "SEASON DATA OFFLINE · EXHIBITION READY";
+  });
 
   const titlePill = document.getElementById("title-engine-pill");
   try {
-    const resp = await fetch("/wasm/psfc_wasm.wasm");
-    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-    const bytes = await resp.arrayBuffer();
+    const bytes = await fetchWasmBytes((frac) => {
+      titlePill.textContent = `LOADING MATCH ENGINE… ${Math.round(frac * 100)}%`;
+    });
+    titlePill.textContent = "STARTING MATCH ENGINE…";
     const { instance } = await WebAssembly.instantiate(bytes, {});
     wasm = instance.exports;
     titlePill.textContent = "3D FLOODLIT STADIUM · 60HZ ENGINE READY";
@@ -5221,8 +5356,6 @@ async function bootGame() {
   } catch (err) {
     titlePill.textContent = `ENGINE LOAD ERROR: ${err.message}`;
   }
-
-  requestAnimationFrame(mainLoop);
 }
 
 window.__psfcDiagnostics = {

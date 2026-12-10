@@ -44,6 +44,17 @@ fn charge_norm_for(button: u16, ticks: u16) -> Fp {
 const INPUT_BUFFER_TTL_TICKS: u8 = 15;
 /// Unified Right-Stick deflection threshold (`0.58`) for rising-edge directional switches, skill moves, and knock-ons.
 const RSTICK_FLICK_THRESH_MM: i64 = 580;
+/// "Air Balls" auto-switching: the height at which a free ball counts as an air ball. The only
+/// published figure is from a later title's controller-settings text ("8 feet in the air or
+/// higher"); FIFA 11 itself says only "high balls".
+const AIR_BALL_SWITCH_HEIGHT_MM: i64 = 2_400;
+/// When a free ball the opponents touched last stops being "their pass on its way" and becomes a
+/// loose ball. No figure is published for these; they are this sim's own: a pass older than 2 s
+/// or slower than a walk is going nowhere, and without a pass in flight anything faster than a
+/// firm pass (passes here leave the foot at 10 to 13 m/s) is a shot or a clearance.
+const THEIR_PASS_MAX_TICKS: u32 = 120;
+const THEIR_PASS_MIN_SPEED_MM_S: i64 = 2_500;
+const STRUCK_BALL_SPEED_MM_S: i64 = 9_000;
 /// Goal celebration length (ticks, 5 s): FIFA 11-13 interactive celebration window (report range
 /// 300-480 ticks), long enough for a beaten keeper's full dive cycle (at most 96 + 90 ticks).
 /// The match clock does not run during it. Hard timeout: the restart always follows.
@@ -3321,6 +3332,38 @@ impl MatchSimulation {
         }
     }
 
+    /// FIFA 11/12's shipped auto-switching ("Air Balls": "auto switching to occur only with high
+    /// balls"). The later in-game wording is the only description with detail: control "can be
+    /// switched by the game when the ball is 8 feet in the air or higher. This Auto Switch occurs
+    /// once ... An Auto Switch can also occur during a loose ball situation, such as when a
+    /// defender gets a touch on a pass." So, for `side` without the ball:
+    /// - nobody switches while any player has the ball;
+    /// - an air ball switches once, on the tick the free ball climbs through the height;
+    /// - a free ball `side` touched last (a deflection, a tackle, a save, a block) is loose;
+    /// - a free ball the opponents touched last is theirs while it is a pass on its way or was
+    ///   struck hard (a shot, a clearance), and loose once it is neither.
+    fn air_or_loose_ball_for(&self, side: TeamSide) -> bool {
+        let ball = &self.state.ball;
+        if ball.owner.is_some() {
+            return false;
+        }
+        let air = Fp::from_milli(AIR_BALL_SWITCH_HEIGHT_MM);
+        if ball.pos.z >= air {
+            return ball.prev_pos.z < air;
+        }
+        match ball.last_touch_team {
+            Some(team) if team != side => {
+                let speed = ball.vel.xy().len();
+                let their_pass_on_its_way = ball.pass_in_flight.as_ref().is_some_and(|pf| {
+                    pf.team != side
+                        && self.state.tick.saturating_sub(pf.launched_tick) <= THEIR_PASS_MAX_TICKS
+                }) && speed > Fp::from_milli(THEIR_PASS_MIN_SPEED_MM_S);
+                !their_pass_on_its_way && speed <= Fp::from_milli(STRUCK_BALL_SPEED_MM_S)
+            }
+            _ => true,
+        }
+    }
+
     fn auto_switch_player(&mut self, side: TeamSide, mode: AutoSwitchMode) {
         if mode == AutoSwitchMode::Manual {
             return;
@@ -3329,11 +3372,8 @@ impl MatchSimulation {
         if self.state.ball.owner.map(|(s, _)| s) == Some(side) {
             return;
         }
-        // In AirAndLoose mode, only auto-switch on loose balls or aerial balls (`z > 0.85m`)
-        if mode == AutoSwitchMode::AirAndLoose
-            && self.state.ball.owner.is_some()
-            && self.state.ball.pos.z <= Fp::from_milli(850)
-        {
+        // FIFA 11/12 "Air Balls": only an air ball or a loose ball moves control.
+        if mode == AutoSwitchMode::AirAndLoose && !self.air_or_loose_ball_for(side) {
             return;
         }
 
@@ -11643,8 +11683,8 @@ mod tests {
             "Manual auto-switch mode must not switch Away player without BTN_SWITCH"
         );
 
-        // 2. In `AirAndLoose` mode, Away controlled player (#1) holds selection while opponent dribbles on ground,
-        //    then auto-switches immediately when an aerial cross is launched toward #2!
+        // 2. In `AirAndLoose` mode ("Air Balls", FIFA 11/12's shipped setting) Away's controlled
+        //    player (#1) keeps control while the opponent dribbles on the ground...
         let mut away_air = InputFrame::IDLE;
         away_air.reserved = InputFrame::encode_auto_switch_mode(crate::input::AutoSwitchMode::AirAndLoose);
         sim.tick(&[InputFrame::IDLE, away_air]);
@@ -11654,16 +11694,77 @@ mod tests {
             "AirAndLoose mode must not auto-switch while opponent carries ball on ground"
         );
 
-        // Launch an aerial ball toward Away #2: `AirAndLoose` switches immediately!
+        // ...and while the opponent's ground pass is on its way past #2...
         sim.state.ball.owner = None;
+        sim.state.ball.last_touch_team = Some(TeamSide::Home);
+        sim.state.ball.pos = Vec3::from_milli(-6_200, 6_000, 110);
+        sim.state.ball.prev_pos = Vec3::from_milli(-6_000, 6_000, 110);
+        sim.state.ball.vel = Vec3::from_milli(-11_000, 0, 0);
+        sim.state.ball.pass_in_flight = Some(PassInFlight {
+            team: TeamSide::Home,
+            passer_idx: 4,
+            passer_id: String::new(),
+            passer_name: String::new(),
+            intended_receiver_idx: 3,
+            target_pos: Vec2::from_milli(-20_000, 6_000),
+            launched_tick: sim.state.tick,
+            receiver_was_offside: false,
+        });
+        sim.tick(&[InputFrame::IDLE, away_air]);
+        assert_eq!(
+            sim.state().controlled_idx[1],
+            1,
+            "AirAndLoose mode must not auto-switch on an opponent's pass in flight"
+        );
+
+        // ...and at hip height (a bouncing pass is not an air ball)...
         sim.state.ball.pos = Vec3::from_milli(-6_200, 6_000, 1_450);
+        sim.state.ball.prev_pos = Vec3::from_milli(-6_000, 6_000, 1_400);
+        sim.state.ball.vel = Vec3::from_milli(-11_000, 0, 1_200);
+        sim.state.ball.pass_in_flight.as_mut().expect("pass").launched_tick = sim.state.tick;
+        sim.tick(&[InputFrame::IDLE, away_air]);
+        assert_eq!(
+            sim.state().controlled_idx[1],
+            1,
+            "AirAndLoose mode must not auto-switch on a ball below the air-ball height"
+        );
+
+        // ...then switches once, on the tick the ball climbs through 2.4 m.
+        sim.state.ball.pos = Vec3::from_milli(-6_200, 6_000, 2_450);
+        sim.state.ball.prev_pos = Vec3::from_milli(-6_100, 6_000, 2_350);
         sim.state.ball.vel = Vec3::from_milli(-3_000, 0, 1_200);
         sim.tick(&[InputFrame::IDLE, away_air]);
         assert_eq!(
             sim.state().controlled_idx[1],
             2,
-            "AirAndLoose mode must auto-switch to nearest defender on an aerial ball"
+            "AirAndLoose mode must auto-switch to the best-placed defender on an air ball"
         );
+
+        // A loose ball (Away got a touch on it) also switches: #1 is back in control far away,
+        // the ball lies free at #2's feet.
+        sim.state.controlled_idx[1] = 1;
+        sim.state.switch_cooldown[1] = 0;
+        sim.state.manual_switch_lock[1] = 0;
+        sim.state.ball.owner = None;
+        sim.state.ball.pass_in_flight = None;
+        sim.state.ball.last_touch_team = Some(TeamSide::Away);
+        sim.state.ball.pos = Vec3::from_milli(-7_000, 2_000, 110);
+        sim.state.ball.prev_pos = Vec3::from_milli(-7_000, 2_000, 110);
+        sim.state.ball.vel = Vec3::ZERO;
+        sim.state.players[1][2].pos = Vec2::from_milli(-9_000, 2_000);
+        sim.state.players[0][4].pos = Vec2::from_milli(6_000, 8_000);
+        sim.tick(&[InputFrame::IDLE, away_air]);
+        assert_eq!(
+            sim.state().controlled_idx[1],
+            2,
+            "AirAndLoose mode must auto-switch to the nearest defender on a loose ball"
+        );
+        // Back to the starting picture for the steps below (Home's own control followed the loose ball).
+        sim.state.players[1][2].pos = Vec2::from_milli(-7_500, 6_000);
+        sim.state.players[0][4].pos = Vec2::from_milli(-5_000, 6_000);
+        sim.state.controlled_idx[0] = 4;
+        sim.state.switch_cooldown[0] = 0;
+        sim.state.ball.last_touch_team = Some(TeamSide::Home);
 
         // 3. Default `AssistedBall` mode tracks the ball carrier automatically on defense!
         sim.state.controlled_idx[1] = 1;

@@ -7718,6 +7718,24 @@ const PHASE_BANNER_TEXT = {
   12: "FULL-TIME",
 };
 
+// Render quality ladder, best first. `scale` multiplies the display's pixel ratio and `maxRatio`
+// caps the result; `post` is the anti-aliasing / bloom / vignette pass; `shadows` the shadow map.
+export const QUALITY_LEVELS = [
+  { label: "FULL", scale: 1, maxRatio: 2, post: true, shadows: true },
+  { label: "HIGH", scale: 1, maxRatio: 1.5, post: true, shadows: true },
+  { label: "MEDIUM", scale: 1, maxRatio: 1, post: true, shadows: true },
+  { label: "LIGHT", scale: 1, maxRatio: 1, post: false, shadows: true },
+  { label: "LOW", scale: 1, maxRatio: 1, post: false, shadows: false },
+  { label: "LOWER", scale: 0.75, maxRatio: 0.75, post: false, shadows: false },
+  { label: "LOWEST", scale: 0.5, maxRatio: 0.5, post: false, shadows: false },
+];
+const QUALITY_WINDOW_MS = 1000; // frames are averaged over about a second
+const QUALITY_DROP_MS = 24; // slower than ~42 frames a second: give up a rung
+const QUALITY_RAISE_MS = 17.6; // at the display's 60 Hz with nothing dropped: a rung up may be tried
+const QUALITY_SETTLE_MS = 700; // frames right after a change (shader rebuild) are not judged
+const QUALITY_RETRY_MS = 20000; // first wait before trying a rung up
+const QUALITY_PROBATION_MS = 6000; // a raise undone within this time lengthens the next wait
+
 export class ClassicFifa3DEngine {
   constructor(canvas) {
     this.canvas = canvas;
@@ -7778,6 +7796,24 @@ export class ClassicFifa3DEngine {
       this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
       this.renderer.toneMappingExposure = 1.04;
     }
+    // Render quality ladder (see QUALITY_LEVELS): the full pipeline is kept so a lower level can
+    // drop it and a later, faster stretch can bring it back.
+    this.fullComposer = this.composer;
+    this.qualityLevel = 0;
+    this.qualityMode = "auto";
+    this.qualityFrames = [];
+    this.qualityHoldUntil = 0;
+    this.qualityRetryAt = 0;
+    this.qualityRaisedAt = -1;
+    this.qualityBackoffMs = QUALITY_RETRY_MS;
+    this.frameMs = 0; // typical frame time over the last second, for the on-screen readout
+    this.qualityRaisedFrom = 0; // the rung a step up started from, to go back to if it fails
+    this.qualityDropStartMs = 0; // frame time when the current run of drops began (0: no run)
+    this.qualityDropFrom = 0; // the rung that run began on
+    this.qualityDropCount = 0;
+    this.qualityFutileMs = 0; // frame time at which lowering the picture was found to be no use
+    this.qualityBestMs = Infinity; // fastest second seen: the display's own frame time
+    this.onQualityChange = null;
 
     this.glowTex = createGlowSpriteTexture();
     this.maxAniso = this.renderer.capabilities.getMaxAnisotropy();
@@ -7928,11 +7964,148 @@ export class ClassicFifa3DEngine {
     const w = Math.max(320, window.innerWidth);
     const h = Math.max(240, window.innerHeight);
     this.renderer.setSize(w, h, false);
-    if (this.composer) {
-      this.composer.setSize(w, h);
+    if (this.fullComposer) {
+      this.fullComposer.setSize(w, h);
     }
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
+  }
+
+  /**
+   * Applies one rung of QUALITY_LEVELS. Lower rungs give up, in order: display sharpness above
+   * 1x, the post-processing pass (anti-aliasing, bloom, vignette), the shadow map, then resolution.
+   * The match itself (sim, input, animation, camera) is identical on every rung.
+   */
+  setQualityLevel(level) {
+    const lv = Math.max(0, Math.min(QUALITY_LEVELS.length - 1, level | 0));
+    const q = QUALITY_LEVELS[lv];
+    this.qualityLevel = lv;
+    const dpr = window.devicePixelRatio || 1;
+    this.renderer.setPixelRatio(Math.min(dpr * q.scale, q.maxRatio));
+    const wantPost = q.post && !!this.fullComposer;
+    if (wantPost) {
+      this.composer = this.fullComposer;
+      this.renderer.toneMapping = THREE.NoToneMapping;
+    } else {
+      this.composer = null;
+      this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      this.renderer.toneMappingExposure = 1.04;
+    }
+    if (this.keyLight) this.keyLight.castShadow = q.shadows;
+    this.resize();
+    if (typeof this.onQualityChange === "function") this.onQualityChange(lv, q.label);
+  }
+
+  /** "auto" follows the frame time; "high" and "low" pin the top and bottom rung. */
+  setQualityMode(mode) {
+    this.qualityMode = mode === "high" || mode === "low" ? mode : "auto";
+    this.qualityFrames.length = 0;
+    if (this.qualityMode === "high") this.setQualityLevel(0);
+    else if (this.qualityMode === "low") this.setQualityLevel(QUALITY_LEVELS.length - 1);
+  }
+
+  // What a rung amounts to on this display; rungs that come out the same (a 1x screen makes the
+  // first three identical) are skipped when stepping.
+  _qualityKey(level) {
+    const q = QUALITY_LEVELS[level];
+    const dpr = window.devicePixelRatio || 1;
+    return `${Math.min(dpr * q.scale, q.maxRatio)}|${q.post && !!this.fullComposer}|${q.shadows}`;
+  }
+
+  _qualityStep(from, dir, count) {
+    let lv = from;
+    for (let n = 0; n < count; n++) {
+      let next = lv + dir;
+      while (next >= 0 && next < QUALITY_LEVELS.length && this._qualityKey(next) === this._qualityKey(lv)) {
+        next += dir;
+      }
+      if (next < 0 || next >= QUALITY_LEVELS.length) break;
+      lv = next;
+    }
+    // Going up, land on the first of a group of identical rungs, so the label reads FULL when
+    // the picture is full.
+    if (dir < 0) while (lv > 0 && this._qualityKey(lv - 1) === this._qualityKey(lv)) lv--;
+    return lv;
+  }
+
+  /**
+   * Feed one frame's wall time (ms). When the typical frame over about a second is slower than
+   * QUALITY_DROP_MS the renderer drops a rung (two when it is under half speed), so a slow device
+   * loses image quality and keeps the pace of play. If three drops in a row buy less than 8% the
+   * drawing is not what is slow (a 30 Hz display, a busy CPU): the picture is put back and not
+   * lowered again unless frames get a quarter slower than that. After a long steady stretch it
+   * tries one rung up; a rung that cannot be held is given straight back and not retried for a
+   * growing interval, so the picture does not flip back and forth.
+   */
+  noteFrameTime(ms, nowMs) {
+    if (!(ms > 0) || ms > 1000) return;
+    const fr = this.qualityFrames;
+    fr.push(ms);
+    let sum = 0;
+    for (let i = 0; i < fr.length; i++) sum += fr[i];
+    if (sum < QUALITY_WINDOW_MS && fr.length < 240) return;
+    // The middle frame of the window, not the mean: one long frame (a shader build, a garbage
+    // collection, a tab switch) says nothing about how fast this device draws.
+    const sorted = fr.slice().sort((a, b) => a - b);
+    const typical = sorted[sorted.length >> 1];
+    fr.length = 0;
+    this.frameMs = typical;
+    if (this.qualityMode !== "auto" || nowMs < this.qualityHoldUntil) return;
+    if (typical < this.qualityBestMs) this.qualityBestMs = typical;
+    const settle = () => {
+      this.qualityHoldUntil = nowMs + QUALITY_SETTLE_MS;
+      this.qualityRetryAt = nowMs + this.qualityBackoffMs;
+    };
+    if (typical > QUALITY_DROP_MS) {
+      // A rung just tried cannot be held: straight back to the one that could, and wait longer.
+      if (this.qualityRaisedAt >= 0 && nowMs - this.qualityRaisedAt < QUALITY_PROBATION_MS) {
+        this.qualityBackoffMs = Math.min(this.qualityBackoffMs * 3, 600000);
+        this.qualityRaisedAt = -1;
+        this.qualityDropStartMs = 0;
+        this.qualityDropCount = 0;
+        this.setQualityLevel(this.qualityRaisedFrom);
+        settle();
+        return;
+      }
+      this.qualityRaisedAt = -1;
+      if (this.qualityFutileMs > 0 && typical <= this.qualityFutileMs * 1.25) return;
+      const helped = this.qualityDropStartMs > 0 && typical <= this.qualityDropStartMs * 0.92;
+      if (!(this.qualityDropStartMs > 0) || helped) {
+        // A new run of drops is measured from here; a later "no use" verdict comes back here.
+        this.qualityDropStartMs = typical;
+        this.qualityDropFrom = this.qualityLevel;
+        this.qualityDropCount = 0;
+      }
+      const to = this._qualityStep(this.qualityLevel, 1, typical > QUALITY_DROP_MS * 2 ? 2 : 1);
+      if (this.qualityDropCount >= 3 || (to === this.qualityLevel && this.qualityDropCount > 0)) {
+        this.qualityFutileMs = typical;
+        this.qualityDropStartMs = 0;
+        this.qualityDropCount = 0;
+        this.setQualityLevel(this.qualityDropFrom);
+        settle();
+        return;
+      }
+      if (to === this.qualityLevel) return;
+      this.qualityDropCount++;
+      this.setQualityLevel(to);
+      settle();
+      return;
+    }
+    // Fast enough: the run of drops, if any, is over.
+    this.qualityDropStartMs = 0;
+    this.qualityDropCount = 0;
+    if (this.qualityRaisedAt >= 0 && nowMs - this.qualityRaisedAt >= QUALITY_PROBATION_MS) this.qualityRaisedAt = -1;
+    // "At the display's own rate" is judged against the fastest second seen (a 50 Hz screen
+    // never shows a 16.7 ms frame).
+    const raiseMs = Math.max(QUALITY_RAISE_MS, Math.min(this.qualityBestMs * 1.06, QUALITY_DROP_MS - 2));
+    if (typical < raiseMs && this.qualityLevel > 0 && this.qualityRaisedAt < 0 && nowMs >= this.qualityRetryAt) {
+      const to = this._qualityStep(this.qualityLevel, -1, 1);
+      if (to === this.qualityLevel) return;
+      this.qualityRaisedFrom = this.qualityLevel;
+      this.setQualityLevel(to);
+      this.qualityRaisedAt = nowMs;
+      settle();
+    }
   }
 
   adjustZoom(delta) {

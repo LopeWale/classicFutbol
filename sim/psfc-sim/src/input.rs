@@ -108,7 +108,8 @@ pub enum AutoSwitchMode {
     /// FIFA-style ball-following auto-switch on defense, loose balls, rebounds, and air balls (default).
     #[default]
     AssistedBall = 0,
-    /// Auto-switch only on loose balls and aerial balls (`z > 0.85m`).
+    /// FIFA 11/12's shipped "Air Balls": auto-switch once on an air ball (2.4 m or higher) and on a
+    /// loose ball; never while a player has the ball or an opponent's pass or shot is on its way.
     AirAndLoose = 1,
     /// Full manual switching (`BTN_SWITCH`, Right Stick flick, or pass receiver only).
     Manual = 2,
