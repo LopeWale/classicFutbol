@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import secrets
 from pathlib import Path
+from urllib.parse import quote
 from typing import Any
 
 from fastapi import FastAPI, Header, HTTPException
-from fastapi.responses import FileResponse, HTMLResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -36,6 +38,53 @@ STATIC_DIR = WEB_DIR / "static"
 BUILT_WASM_PATH = (
     REPO_ROOT / "sim" / "target" / "wasm32-unknown-unknown" / "release" / "psfc_wasm.wasm"
 )
+
+# Web client files change with every release, so their URLs carry the build id and are cached for
+# good; the plain URLs are revalidated on every load. Without this the page (never cached) and the
+# engine (never cached) could run against script files a browser had kept from an earlier release.
+IMMUTABLE_CACHE = "public, max-age=31536000, immutable"
+REVALIDATE_CACHE = "no-cache"
+
+
+def _served_wasm_path() -> Path:
+    staged = STATIC_DIR / "wasm" / "psfc_wasm.wasm"
+    return staged if staged.is_file() else BUILT_WASM_PATH
+
+
+def compute_web_build_id() -> str:
+    """Ten hex digits over the content of every file the browser client loads."""
+    h = hashlib.sha256()
+    files: list[Path] = []
+    idx = WEB_DIR / "index.html"
+    if idx.is_file():
+        files.append(idx)
+    if STATIC_DIR.is_dir():
+        files.extend(
+            f
+            for f in sorted(STATIC_DIR.rglob("*"))
+            if f.is_file() and f.suffix in {".js", ".css", ".wasm"} and "tests" not in f.parts
+        )
+    wasm = _served_wasm_path()
+    if wasm.is_file() and wasm not in files:
+        files.append(wasm)
+    for f in files:
+        h.update(f.name.encode())
+        h.update(b"\0")
+        h.update(f.read_bytes())
+    return h.hexdigest()[:10]
+
+
+class CachedStaticFiles(StaticFiles):
+    """Static files with one fixed Cache-Control on every response."""
+
+    def __init__(self, *args: Any, cache_control: str, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._cache_control = cache_control
+
+    def file_response(self, *args: Any, **kwargs: Any) -> Response:
+        resp = super().file_response(*args, **kwargs)
+        resp.headers["Cache-Control"] = self._cache_control
+        return resp
 
 
 class ClubTakeoverRequest(BaseModel):
@@ -1017,26 +1066,62 @@ def create_app(
 
     # --- Browser / WASM 5v5 Match Client Routes ---
 
-    @app.get("/wasm/psfc_wasm.wasm")
-    def serve_wasm() -> Response:
-        staged = STATIC_DIR / "wasm" / "psfc_wasm.wasm"
-        target = staged if staged.is_file() else BUILT_WASM_PATH
+    build_id = compute_web_build_id()
+    app.state.web_build_id = build_id
+
+    def _wasm_response(cache_control: str) -> Response:
+        target = _served_wasm_path()
         if not target.is_file():
             raise HTTPException(status_code=404, detail="psfc_wasm.wasm not built yet")
         return FileResponse(
             target,
             media_type="application/wasm",
-            headers={"Cache-Control": "no-store"},
+            headers={"Cache-Control": cache_control},
         )
 
+    @app.get("/wasm/psfc_wasm.wasm")
+    def serve_wasm() -> Response:
+        return _wasm_response(REVALIDATE_CACHE)
+
+    @app.get("/wasm/b/{build}/psfc_wasm.wasm")
+    def serve_wasm_versioned(build: str) -> Response:
+        # Only the current build's URL is permanent; an old id still gets the file, revalidated.
+        return _wasm_response(IMMUTABLE_CACHE if build == build_id else REVALIDATE_CACHE)
+
+    @app.get("/api/build")
+    def web_build() -> dict[str, str]:
+        return {"build": build_id}
+
     if STATIC_DIR.is_dir():
-        app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+        app.mount(
+            f"/static/b/{build_id}",
+            CachedStaticFiles(directory=str(STATIC_DIR), cache_control=IMMUTABLE_CACHE),
+            name="static-versioned",
+        )
+
+        @app.get("/static/b/{build}/{path:path}")
+        def serve_static_other_build(build: str, path: str) -> Response:
+            # A page opened before a release asks for the previous build's URLs: send it to the
+            # plain URL (revalidated) instead of failing.
+            return RedirectResponse(f"/static/{quote(path)}", status_code=307)
+
+        app.mount(
+            "/static",
+            CachedStaticFiles(directory=str(STATIC_DIR), cache_control=REVALIDATE_CACHE),
+            name="static",
+        )
 
     @app.get("/", response_class=HTMLResponse)
     def serve_index() -> Response:
         idx = WEB_DIR / "index.html"
         if idx.is_file():
-            return FileResponse(idx, media_type="text/html", headers={"Cache-Control": "no-store"})
+            html = idx.read_text(encoding="utf-8")
+            html = html.replace('"/static/styles.css"', f'"/static/b/{build_id}/styles.css"')
+            html = html.replace('"/static/app.js"', f'"/static/b/{build_id}/app.js"')
+            html = html.replace(
+                "<head>", f'<head>\n  <meta name="psfc-build" content="{build_id}" />', 1
+            )
+            return HTMLResponse(html, headers={"Cache-Control": "no-store"})
         return HTMLResponse("<h1>Parallel Season FC Host Running</h1><p>API available at /api/health</p>")
 
     return app

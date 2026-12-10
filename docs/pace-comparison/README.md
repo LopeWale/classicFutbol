@@ -40,4 +40,5 @@ pass and speed figures are comparable between versions, its shot and goal counts
 The sim costs 0.3-0.6 ms a tick natively and about 2 ms in the browser against a budget of
 16.7 ms, and the drawing work per frame has not changed since #20, so none of this is the game
 running in slow motion. The browser loop does slow the whole match below about 10 frames a
-second (it runs at most six sim steps per frame); that cannot be measured from the build machine.
+second (it runs at most six sim steps per frame). That was later measured and fixed: see
+`docs/browser-pace/README.md` (0.19x real speed on a software renderer before, 1.00x after).

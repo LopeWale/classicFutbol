@@ -1,0 +1,104 @@
+// Real-time probe: plays a match in the browser with the page's own main loop running at wall-clock
+// pace and real key events, and records what a person at the keyboard would get.
+// Usage: node realtime_probe.cjs <port> <5v5|11v11> <outfile.json> [cpuThrottle=1] [dpr=1] [seconds=20]
+const { chromium } = require("playwright");
+const fs = require("fs");
+const [PORT, FMT, OUT, THR, DPR, SECS] = process.argv.slice(2);
+const throttle = Number(THR || 1), dpr = Number(DPR || 1), secs = Number(SECS || 20);
+
+async function open(browser) {
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: dpr });
+  const page = await ctx.newPage();
+  page.on("pageerror", (e) => console.log(`pageerror: ${e.message}`));
+  await page.addInitScript(() => localStorage.clear());
+  await page.goto(`http://127.0.0.1:${PORT}/`, { waitUntil: "load" });
+  await page.waitForFunction(() => !!window.__psfcDiagnostics && !!window.__psfcDiagnostics.getWasm(), null, { timeout: 60000 });
+  const cycle = async (val, next, want) => {
+    for (let i = 0; i < 8; i++) {
+      const t = (await page.textContent(val)).trim();
+      if (t.toUpperCase().includes(want.toUpperCase())) return t;
+      await page.evaluate((id) => document.getElementById(id).click(), next);
+    }
+    throw new Error(`could not select ${want} in ${val}`);
+  };
+  await cycle("#pm-side-val", "pm-side-next", "P1 HOME");
+  await cycle("#pm-fmt-val", "pm-fmt-next", FMT);
+  try { await cycle("#pm-diff-val", "pm-diff-next", "PROFESSIONAL"); } catch (e) { console.log("no PROFESSIONAL level: " + (await page.textContent("#pm-diff-val"))); }
+  await page.evaluate(() => {
+    window.__realNow = Date.now;
+    Date.now = () => 1764800000000;
+    document.getElementById("btn-pm-kickoff").click();
+  });
+  await page.waitForFunction(() => !document.getElementById("screen-match").hidden, null, { timeout: 30000 });
+  await page.evaluate(() => { Date.now = window.__realNow; });
+  return page;
+}
+
+(async () => {
+  const browser = await chromium.launch({ args: ["--enable-unsafe-swiftshader"] });
+  const page = await open(browser);
+  if (throttle > 1) {
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Emulation.setCPUThrottlingRate", { rate: throttle });
+  }
+  // Instrument: wrap renderFrame (called once per animation frame by the page's loop).
+  await page.evaluate(() => {
+    const e = window.__psfcDiagnostics.engine3d;
+    const rec = (window.__rec = { frames: [], keys: [] });
+    const orig = e.renderFrame.bind(e);
+    e.renderFrame = function (packed, ...rest) {
+      const t0 = performance.now();
+      const r = orig(packed, ...rest);
+      const t1 = performance.now();
+      if (packed && packed.length > 18) {
+        const pps = packed[6], ci = packed[7];
+        const b = 18 + ci * 10;
+        const info = e.renderer.info.render;
+        rec.frames.push([t0, t1 - t0, packed[0], packed[3], packed[b + 4], packed[b + 5], packed[b + 6], packed[b + 7], packed[9], packed[10], packed[15], packed[16], ci, info.calls, info.triangles, packed[b + 9] & 0xf]);
+      }
+      return r;
+    };
+    window.addEventListener("keydown", (ev) => rec.keys.push([performance.now(), "down", ev.code]), true);
+    window.addEventListener("keyup", (ev) => rec.keys.push([performance.now(), "up", ev.code]), true);
+  });
+  const wait = (ms) => page.waitForTimeout(ms);
+  // Kick off: press pass.
+  await wait(1500);
+  await page.keyboard.down("Space"); await wait(120); await page.keyboard.up("Space");
+  await wait(1200);
+  // Script: run right with sprint, stop, reverse, pass, shoot. Each step is marked by its key events.
+  const t0 = Date.now();
+  const seq = [
+    ["down", "KeyD", 0], ["down", "ShiftLeft", 0], ["up", "KeyD", 2500], ["up", "ShiftLeft", 0],
+    ["down", "KeyA", 800], ["up", "KeyA", 1500],
+    ["down", "KeyW", 600], ["up", "KeyW", 1200],
+    ["down", "Space", 500], ["up", "Space", 120],
+    ["down", "KeyD", 700], ["down", "ShiftLeft", 0], ["up", "KeyD", 2500], ["up", "ShiftLeft", 0],
+    ["down", "KeyL", 300], ["up", "KeyL", 250],
+  ];
+  for (const [kind, code, before] of seq) {
+    if (before) await wait(before);
+    if (kind === "down") await page.keyboard.down(code); else await page.keyboard.up(code);
+  }
+  const remain = secs * 1000 - (Date.now() - t0);
+  if (remain > 0) await wait(remain);
+  const stampText = await page.evaluate(() => { const el = document.getElementById("build-stamp"); return el ? el.textContent : "(no stamp)"; });
+  await page.screenshot({ path: OUT.replace(/\.json$/, ".jpg"), type: "jpeg", quality: 80 }).catch(() => {});
+  console.log("stamp: " + stampText);
+  const rec = await page.evaluate(() => window.__rec);
+  const ua = await page.evaluate(() => {
+    const c = document.createElement("canvas"); const gl = c.getContext("webgl2");
+    const ext = gl && gl.getExtension("WEBGL_debug_renderer_info");
+    return { renderer: ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : "?", dpr: window.devicePixelRatio };
+  });
+  fs.writeFileSync(OUT, JSON.stringify({ fmt: FMT, throttle, dpr, ua, rec }));
+  const f = rec.frames;
+  const span = (f[f.length - 1][0] - f[0][0]) / 1000;
+  const ticks = f[f.length - 1][2] - f[0][2];
+  const dts = []; for (let i = 1; i < f.length; i++) dts.push(f[i][0] - f[i - 1][0]);
+  dts.sort((a, b) => a - b);
+  const q = (p) => dts[Math.min(dts.length - 1, Math.floor(p * dts.length))];
+  const rms = f.map((x) => x[1]).sort((a, b) => a - b);
+  console.log(JSON.stringify({ fmt: FMT, throttle, dpr, gl: ua.renderer, wall_s: +span.toFixed(2), frames: f.length, fps: +(f.length / span).toFixed(1), sim_ticks: ticks, ticks_per_wall_s: +(ticks / span).toFixed(1), speed_vs_real: +(ticks / span / 60).toFixed(3), frame_ms_p50: +q(0.5).toFixed(1), frame_ms_p95: +q(0.95).toFixed(1), frame_ms_max: +dts[dts.length - 1].toFixed(1), render_js_ms_p50: +rms[Math.floor(rms.length / 2)].toFixed(2), render_js_ms_p95: +rms[Math.floor(rms.length * 0.95)].toFixed(2), draw_calls: f[f.length - 1][13], triangles: f[f.length - 1][14] }));
+  await browser.close();
+})().catch((e) => { console.error("PROBE FAILED", e); process.exit(1); });
