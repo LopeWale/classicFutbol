@@ -7560,7 +7560,8 @@ function buildStadiumWorld(snapshot, maxAnisotropy, glowTex) {
   // Two-Part Human Supporter Silhouettes: Muted Jacket Torsos + Natural Skin/Hair Heads (zero single-color Lego pegs!)
   const supTorsoGeo = new THREE.BoxGeometry(0.38, 0.42, 0.20);
   supTorsoGeo.translate(0, 0.18, 0);
-  const supHeadGeo = new THREE.SphereGeometry(0.088, 6, 5);
+  // 20 triangles a head (a 6x5 sphere was 48): 6,442 heads were 309k of the frame's 560k triangles.
+  const supHeadGeo = new THREE.IcosahedronGeometry(0.088, 0);
   supHeadGeo.translate(0, 0.47, 0);
 
   const crowdMat = new THREE.MeshLambertMaterial({ color: "#ffffff" });
@@ -7684,6 +7685,91 @@ function buildStadiumWorld(snapshot, maxAnisotropy, glowTex) {
     crowdHeadMesh,
     crowdPositions,
   };
+}
+
+/**
+ * Draw-call batching for the stadium. Every static mesh that shares a material with another one in
+ * the same visibility unit (the stadium, or the upper south stand that the gantry cameras hide) is
+ * merged into one mesh per material, so the stand steps, walls, roofs, masts and dugouts cost a
+ * handful of draw calls instead of hundreds (a 5v5 match drew about 500 a frame, 442 of them
+ * stadium). Anything handed to the rest of the renderer in `data` (goals, flags, jumbotron, pitch,
+ * grass, crowd, halos) keeps its own objects, as do transparent and hidden meshes. Returns the
+ * number of meshes merged away.
+ */
+function batchStaticStadium(data) {
+  const keep = new Set();
+  const markKeep = (o) => {
+    if (o && o.isObject3D) o.traverse((c) => keep.add(c));
+  };
+  for (const [k, v] of Object.entries(data)) {
+    if (k === "stadium" || k === "southStandUpper" || !v || typeof v !== "object") continue;
+    if (v.isObject3D) markKeep(v);
+    else if (Array.isArray(v)) v.forEach(markKeep);
+    else for (const w of Object.values(v)) (Array.isArray(w) ? w : [w]).forEach(markKeep);
+  }
+  const units = [data.stadium, data.southStandUpper].filter(Boolean);
+  data.stadium.updateMatrixWorld(true);
+  let removed = 0;
+  for (const unit of units) {
+    const toUnit = new THREE.Matrix4().copy(unit.matrixWorld).invert();
+    const buckets = new Map();
+    unit.traverse((o) => {
+      if (!o.isMesh || o.isInstancedMesh || o.isSkinnedMesh || keep.has(o)) return;
+      let u = o.parent;
+      while (u && !units.includes(u)) u = u.parent;
+      if (u !== unit) return;
+      for (let a = o; a && a !== unit; a = a.parent) if (!a.visible) return;
+      const m = o.material;
+      if (!m || Array.isArray(m) || m.transparent || o.morphTargetInfluences) return;
+      const g = o.geometry;
+      if (!g || !g.attributes.position || !g.attributes.normal) return;
+      const key = `${m.uuid}|${o.castShadow}|${o.receiveShadow}|${o.renderOrder}|${g.attributes.uv ? 1 : 0}`;
+      if (!buckets.has(key)) buckets.set(key, []);
+      buckets.get(key).push(o);
+    });
+    const mtx = new THREE.Matrix4();
+    for (const list of buckets.values()) {
+      if (list.length < 2) continue;
+      const withUv = !!list[0].geometry.attributes.uv;
+      const pos = [];
+      const nor = [];
+      const uv = [];
+      const idx = [];
+      for (const o of list) {
+        mtx.multiplyMatrices(toUnit, o.matrixWorld);
+        const g = o.geometry.clone().applyMatrix4(mtx);
+        const base = pos.length / 3;
+        const P = g.attributes.position;
+        const N = g.attributes.normal;
+        const U = g.attributes.uv;
+        for (let i = 0; i < P.count; i++) {
+          pos.push(P.getX(i), P.getY(i), P.getZ(i));
+          nor.push(N.getX(i), N.getY(i), N.getZ(i));
+          if (withUv) uv.push(U.getX(i), U.getY(i));
+        }
+        if (g.index) for (let i = 0; i < g.index.count; i++) idx.push(base + g.index.getX(i));
+        else for (let i = 0; i < P.count; i++) idx.push(base + i);
+        g.dispose();
+      }
+      const merged = new THREE.BufferGeometry();
+      merged.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+      merged.setAttribute("normal", new THREE.Float32BufferAttribute(nor, 3));
+      if (withUv) merged.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
+      merged.setIndex(pos.length / 3 > 65535 ? new THREE.Uint32BufferAttribute(idx, 1) : new THREE.Uint16BufferAttribute(idx, 1));
+      merged.computeBoundingSphere();
+      const mesh = new THREE.Mesh(merged, list[0].material);
+      mesh.castShadow = list[0].castShadow;
+      mesh.receiveShadow = list[0].receiveShadow;
+      mesh.renderOrder = list[0].renderOrder;
+      mesh.name = "batched-static";
+      unit.add(mesh);
+      for (const o of list) {
+        o.parent.remove(o);
+        removed++;
+      }
+    }
+  }
+  return removed;
 }
 
 // ============================================================================
@@ -8287,6 +8373,7 @@ export class ClassicFifa3DEngine {
     }
 
     this.stadiumData = buildStadiumWorld(snapshot, this.maxAniso, this.glowTex);
+    batchStaticStadium(this.stadiumData);
     this.scene.add(this.stadiumData.stadium);
     this.smoothPlayFocus.set(0, 0, 0);
 
