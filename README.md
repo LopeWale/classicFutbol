@@ -1,5 +1,27 @@
 # classicFutbol- a Parallel Season FC
 
+## Play it on your computer (no Vercel)
+
+macOS or Linux, from the repository folder:
+
+```
+scripts/play-local.sh
+```
+
+Windows (PowerShell):
+
+```
+powershell -ExecutionPolicy Bypass -File scripts\play-local.ps1
+```
+
+It installs what is missing (uv, which brings Python and the server's packages, into your user
+folder), starts the game server and opens the game in your browser. Ctrl+C stops it. Options:
+`--build` / `-Build` rebuilds the match engine from `sim/` first (installs Rust if missing; only
+needed when you change the Rust code), `--port 9000` / `-Port 9000`, `--no-open` / `-NoOpen`, and
+`--lan` / `-Lan` to play from another device on your network. Your local season is kept in
+`.local/psfc_world.db`.
+
+
 Complete product vision, gameplay requirements, profile-cartridge system, and technical architecture
 
 Parallel Season FC is a fully 3D, controller-driven football game inspired by the playing experience of classic FIFA titles from approximately 2009–2012, built around a shared season that you and your friends change by playing your clubs’ actual fixtures.
