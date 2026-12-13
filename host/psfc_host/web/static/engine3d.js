@@ -1,8 +1,8 @@
 // ClassicFutbol — EA FIFA 2010–2012 Broadcast Presentation, SkinnedMesh Athletes & Smooth IK Engine
 // Architecture:
-// 1. Continuous GPU Vertex-Skinned Athletes (THREE.SkinnedMesh + 16-bone THREE.Skeleton)
-//    with realistic 1 : 7.56 adult footballer proportions & FIFA 11 Personality+ somatotypes
-//    (eliminating rigid mannequin ball-joint seams at shoulders, elbows, hips, shorts & knees).
+// 1. One skinned mesh per athlete (footballer_body.js: lofted body, head, hair, kit and boots on an
+//    18-bone skeleton, one physically based material and one per-player texture atlas) with
+//    7.5-head adult proportions & FIFA 11 Personality+ somatotypes.
 // 2. Modern WebGL Stack:
 //    - maath/easing (damp, damp3, dampAngle, dampQ) for frame-rate-independent SmoothDamp
 //      camera framing and shortest-arc quaternion skeletal blending (zero pose popping).
@@ -30,6 +30,43 @@ import {
   dampAngle,
   dampQ,
 } from "./vendor/webgl-extras.module.js";
+import {
+  SOLE_HEIGHT,
+  LOWER_LEG_LEN,
+  UPPER_LEG_LEN,
+  UPPER_ARM_LEN,
+  LOWER_ARM_LEN,
+  HIPS_BIND_Y,
+  HIP_SOCKET_L,
+  HIP_SOCKET_R,
+  SH_SOCKET_L,
+  SH_SOCKET_R,
+  B_ROOT,
+  B_HIPS,
+  B_SPINE,
+  B_CHEST,
+  B_NECK,
+  B_HEAD,
+  B_SH_L,
+  B_EL_L,
+  B_SH_R,
+  B_EL_R,
+  B_HIP_L,
+  B_KNEE_L,
+  B_ANKLE_L,
+  B_HIP_R,
+  B_KNEE_R,
+  B_ANKLE_R,
+  B_WRIST_L,
+  B_WRIST_R,
+  B_GK_FINGER_L0,
+  B_GK_FINGER_R0,
+  GK_FINGER_BASE_Y,
+  GK_FINGER_FZ,
+  buildFootballerBodyGeometry,
+  createFootballerBodyMaterial,
+  paintFootballerAtlas,
+} from "./footballer_body.js";
 
 const KIT_CATALOGUE = {
   "man-utd": {
@@ -1163,6 +1200,10 @@ const GETUP_RETURN_TICKS = 18; // final return-to-ready blend inside GettingUp (
 // Locomotion / pose smoothing constants (see docs/animation-smoothness.md for the measurements).
 const YAW_SMOOTH_CTRL_S = 0.058; // user-controlled player: unchanged, responsive
 const YAW_SMOOTH_AI_S = 0.074; // AI players: ~38% lower peak yaw accel on sim facing steps
+// Turn-rate caps (rad/s): a footballer turns 180 deg in ~0.25-0.4 s, so the body rotates through a
+// turn over several frames at any frame rate instead of following one-tick facing jumps.
+const YAW_MAX_RATE_CTRL = 13.0;
+const YAW_MAX_RATE_AI = 10.0;
 const ACCEL_SMOOTH_S = 0.09; // was 0.075: per-tick sim accel is a staircase of +-30 m/s^2
 const LOCO_RELEASE_S = 0.16; // run -> idle release time (rise stays 0.05 s)
 const GETUP_RECOVER_S = 0.5; // dive / tumble get-up blend window
@@ -1432,60 +1473,11 @@ function extractSurname(fullName) {
 // 1. 18-BONE SKELETON TOPOLOGY, SECOND-ORDER SPRINGS & HINGE-CONSTRAINED 2-BONE IK
 // ============================================================================
 
-// 1 : 7.56 Real Adult Footballer Anthropometry (Total stature ~1.785m before somatotype scale)
-const SOLE_HEIGHT = 0.062;
-const LOWER_LEG_LEN = 0.425; // Ankle at y = 0.062 -> Knee at y = 0.487
-const UPPER_LEG_LEN = 0.435; // Knee at y = 0.487 -> Hip socket at y = 0.922
-// Round 5 proportions (ANSUR II 50th-percentile male via research_notes/.../presentation_models_and_kits.md):
-// shoulder-wrist ~0.60 m so hanging elbows sit at ~61.7% and knuckles at ~42% of stature (the old
-// 0.255 + 0.235 arm left idle hands floating at hip height), biacromial joint spacing ~0.41 m (23.6%).
-// The glenohumeral joint centre sits ~3.5 cm below the acromion (shoulder silhouette top ~1.47).
-const UPPER_ARM_LEN = 0.325; // Shoulder at y = 1.430 -> Elbow at y = 1.105
-const LOWER_ARM_LEN = 0.275; // Elbow at y = 1.105 -> Wrist at y = 0.830
-const HIPS_BIND_Y = 0.945;
-const HIP_SOCKET_L = new THREE.Vector3(0.089, -0.023, 0);
-const HIP_SOCKET_R = new THREE.Vector3(-0.089, -0.023, 0);
-const SH_SOCKET_L = new THREE.Vector3(0.205, 0.145, 0);
-const SH_SOCKET_R = new THREE.Vector3(-0.205, 0.145, 0);
-// Bind-pose arm landmarks (body space) and the pre-round-5 values the arm loft was authored against.
-const SH_BIND_Y = 1.285 + 0.145;
-const EL_BIND_Y = SH_BIND_Y - UPPER_ARM_LEN;
-const WR_BIND_Y = EL_BIND_Y - LOWER_ARM_LEN;
-const LEGACY_SH_Y = 1.41;
-const LEGACY_EL_Y = 1.155;
-const LEGACY_WR_Y = 0.92;
-const LEGACY_SH_X = 0.186;
-
-// Bone indices in the 18-bone wrist-articulated humanoid skeleton
+// Skeleton landmarks and bone indices live in footballer_body.js (shared with the body mesh).
 // Header contact whip duration (s): weight holds ~0.14s then releases over 0.10s.
 const HEADER_SNAP_SECONDS = 0.24;
 // Officials keep at least this far from the ball (live) and are hidden in replays inside it.
 const REF_MIN_BALL_DIST_M = 3.5;
-// Head assembly placement on the head bone (bind y 1.534): centre at ~1.638 so the chin lands at
-// ~1.52 (86-87% of stature) and the crown at ~1.755; breadth 0.179 -> 0.157 m (0.66 H), depth 0.203 m.
-const HEAD_RIG_OFFSET_Y = 0.104;
-const HEAD_RIG_OFFSET_Z = 0.012;
-const HEAD_RIG_SCALE_X = 0.875;
-const HEAD_RIG_SCALE_Z = 0.985;
-
-const B_ROOT = 0;
-const B_HIPS = 1;
-const B_SPINE = 2;
-const B_CHEST = 3;
-const B_NECK = 4;
-const B_HEAD = 5;
-const B_SH_L = 6;
-const B_EL_L = 7;
-const B_SH_R = 8;
-const B_EL_R = 9;
-const B_HIP_L = 10;
-const B_KNEE_L = 11;
-const B_ANKLE_L = 12;
-const B_HIP_R = 13;
-const B_KNEE_R = 14;
-const B_ANKLE_R = 15;
-const B_WRIST_L = 16;
-const B_WRIST_R = 17;
 
 // Reusable scratch math objects (zero GC churn per frame)
 const _vAxisX = new THREE.Vector3(1, 0, 0);
@@ -2020,739 +2012,6 @@ function dampBoneEuler(bone, rx, ry, rz, smoothTime, dt) {
   }
 }
 
-// ============================================================================
-// 2. PROCEDURAL SKINNED-MESH HUMAN ANATOMY BUILDERS (1 : 7.56 FIFA 10–12 RATIO)
-// ============================================================================
-
-/**
- * Continuous 12-ring lofted V-taper jersey torso with untucked lower hem drape (`y = 0.854 -> 1.482`)
- * bound smoothly across Hips, Spine, Chest & Shoulders.
- */
-function createSkinnedTorsoGeometry() {
-  const rings = [
-    [0.902, 0.134, 0.088, -0.001], // Subtle inner underside lip so untucked jersey hem has real thickness!
-    [0.906, 0.148, 0.098, -0.001], // Untucked jersey hem overhanging shorts waist (`IMG_0347`, `IMG_0354`)
-    [0.938, 0.145, 0.095, 0.0],
-    [0.975, 0.141, 0.092, 0.001], // Lean athletic waist taper
-    [1.038, 0.147, 0.097, 0.003],
-    [1.115, 0.158, 0.104, 0.006], // Oblique taper
-    [1.195, 0.173, 0.111, 0.009], // Lower latissimus flare
-    [1.275, 0.186, 0.117, 0.011], // Pectoral fullness
-    [1.345, 0.193, 0.113, 0.006], // Broad athletic chest/shoulder line
-    [1.400, 0.188, 0.102, 0.0],
-    [1.428, 0.160, 0.092, -0.002], // Trapezius slope falling from the neck to the acromion
-    [1.452, 0.112, 0.076, -0.005],
-    [1.470, 0.070, 0.064, -0.008], // Neck collar opening ~0.36 head heights below the chin
-  ];
-
-  const radialSegs = 28;
-  const positions = [];
-  const uvs = [];
-  const skinIndices = [];
-  const skinWeights = [];
-  const frontIndices = [];
-  const backIndices = [];
-
-  for (let r = 0; r < rings.length; r++) {
-    const [y, rx, rz, zShift] = rings[r];
-    const vCoord = Math.min(1, Math.max(0, (y - 0.904) / (1.470 - 0.904)));
-
-    // Smooth 3-bone spinal weighting (Hips -> Spine -> Chest)
-    let wHips = 0;
-    let wSpine = 0;
-    let wChest = 0;
-    if (y < 1.085) {
-      const t = smoothstep(0.885, 1.085, y);
-      wHips = 1 - t;
-      wSpine = t;
-    } else if (y < 1.29) {
-      const t = smoothstep(1.085, 1.29, y);
-      wSpine = 1 - t;
-      wChest = t;
-    } else {
-      wChest = 1.0;
-    }
-
-    for (let s = 0; s <= radialSegs; s++) {
-      const theta = (s / radialSegs) * Math.PI * 2;
-      const cosT = Math.cos(theta);
-      const sinT = Math.sin(theta);
-
-      const x = cosT * rx;
-      let z = sinT * rz + zShift;
-      if (sinT > 0.25 && y > 1.20 && y < 1.38) {
-        z += 0.007 * Math.sin(((y - 1.20) / 0.18) * Math.PI) * (Math.abs(cosT) < 0.82 ? 1 : 0.4);
-      }
-      positions.push(x, y, z);
-
-      const uFront = 0.5 + (x / 0.205) * 0.46;
-      const uBack = 0.5 - (x / 0.205) * 0.46;
-      uvs.push(sinT >= 0 ? uFront : uBack, vCoord);
-
-      // Blend lateral shoulder vertices subtly with ShoulderL/R so jersey moves with arm swing
-      let shIdx = 0;
-      let wSh = 0;
-      if (y > 1.30 && Math.abs(x) > 0.12) {
-        shIdx = x >= 0 ? B_SH_L : B_SH_R;
-        wSh = 0.22 * smoothstep(0.12, 0.195, Math.abs(x)) * smoothstep(1.30, 1.41, y);
-      }
-      const rem = 1.0 - wSh;
-      skinIndices.push(B_HIPS, B_SPINE, B_CHEST, shIdx);
-      skinWeights.push(wHips * rem, wSpine * rem, wChest * rem, wSh);
-    }
-  }
-
-  const stride = radialSegs + 1;
-  for (let r = 0; r < rings.length - 1; r++) {
-    for (let s = 0; s < radialSegs; s++) {
-      const a = r * stride + s;
-      const b = a + 1;
-      const c = (r + 1) * stride + s;
-      const d = c + 1;
-      const midTheta = ((s + 0.5) / radialSegs) * Math.PI * 2;
-      const targetArr = Math.sin(midTheta) >= 0 ? frontIndices : backIndices;
-      targetArr.push(a, d, b, a, c, d);
-    }
-  }
-
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
-  geo.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
-  geo.setAttribute("skinIndex", new THREE.Uint16BufferAttribute(skinIndices, 4));
-  geo.setAttribute("skinWeight", new THREE.Float32BufferAttribute(skinWeights, 4));
-  geo.setIndex([...frontIndices, ...backIndices]);
-  geo.clearGroups();
-  geo.addGroup(0, frontIndices.length, 0);
-  geo.addGroup(frontIndices.length, backIndices.length, 1);
-  geo.computeVertexNormals();
-  return geo;
-}
-
-/**
- * Helper to append a closed bottom-to-top skinned cylindrical limb loft with material groups.
- */
-function appendSkinnedTube(acc, rings, radialSegs, weightFn, uvMode = "wrap") {
-  const baseVertex = acc.positions.length / 3;
-  for (let r = 0; r < rings.length; r++) {
-    const { cx, y, cz, rx, rz } = rings[r];
-    const [bi0, bw0, bi1, bw1] = weightFn(y);
-    const isShortsUv =
-      uvMode === "shortsLeft" || uvMode === "shortsRight" || uvMode === "pelvis";
-    const vCoord = isShortsUv
-      ? Math.max(0, Math.min(1, (y - 0.556) / (0.926 - 0.556)))
-      : r / Math.max(1, rings.length - 1);
-    for (let s = 0; s <= radialSegs; s++) {
-      const f = s / radialSegs;
-      const theta = f * Math.PI * 2;
-      const x = cx + Math.cos(theta) * rx;
-      const z = cz + Math.sin(theta) * rz;
-      let u = f;
-      if (uvMode === "shortsLeft") {
-        // u = 0 strictly on outer +X hip seam; u = 1 on inner -X groin inseam (continuous, zero winding flip!)
-        u = 1.0 - Math.abs(f * 2.0 - 1.0);
-      } else if (uvMode === "shortsRight") {
-        // u = 0 strictly on outer -X hip seam; u = 1 on inner +X groin inseam!
-        u = Math.abs(f * 2.0 - 1.0);
-      } else if (uvMode === "pelvis") {
-        // Pure clean shorts fabric across the entire pelvis & crotch bridge (zero stripe bleed!)
-        u = 0.36 + 0.54 * (1.0 - Math.abs(f * 2.0 - 1.0));
-      }
-      acc.positions.push(x, y, z);
-      acc.uvs.push(u, vCoord);
-      acc.skinIndices.push(bi0, bi1, 0, 0);
-      acc.skinWeights.push(bw0, bw1, 0, 0);
-    }
-  }
-
-  const stride = radialSegs + 1;
-  for (let r = 0; r < rings.length - 1; r++) {
-    const matSlot = rings[r].mat;
-    const target = acc.groupIndices[matSlot];
-    for (let s = 0; s < radialSegs; s++) {
-      const a = baseVertex + r * stride + s;
-      const b = a + 1;
-      const c = baseVertex + (r + 1) * stride + s;
-      const d = c + 1;
-      // Bottom-to-top increasing y -> (a, d, b), (a, c, d) yields outward normals!
-      target.push(a, d, b, a, c, d);
-    }
-  }
-}
-
-function finalizeGroupedSkinnedGeometry(acc) {
-  const geo = new THREE.BufferGeometry();
-  const flatIndices = [];
-  geo.clearGroups();
-  for (let m = 0; m < acc.groupIndices.length; m++) {
-    const arr = acc.groupIndices[m];
-    if (arr.length > 0) {
-      geo.addGroup(flatIndices.length, arr.length, m);
-      for (let i = 0; i < arr.length; i++) flatIndices.push(arr[i]);
-    }
-  }
-  geo.setAttribute("position", new THREE.Float32BufferAttribute(acc.positions, 3));
-  geo.setAttribute("uv", new THREE.Float32BufferAttribute(acc.uvs, 2));
-  geo.setAttribute("skinIndex", new THREE.Uint16BufferAttribute(acc.skinIndices, 4));
-  geo.setAttribute("skinWeight", new THREE.Float32BufferAttribute(skinWeightsFromAcc(acc), 4));
-  geo.setIndex(flatIndices);
-  geo.computeVertexNormals();
-  return geo;
-}
-
-function skinWeightsFromAcc(acc) {
-  return acc.skinWeights;
-}
-
-/**
- * Continuous Skinned Arms (Left + Right) with sleeker athletic forearms and open sleeve cuff overhang.
- * Material groups: 0 = sleeveMat, 1 = trimMat (cuff), 2 = skinMat (or GK long sleeve).
- */
-function createSkinnedArmsGeometry(isGk) {
-  const acc = {
-    positions: [],
-    uvs: [],
-    skinIndices: [],
-    skinWeights: [],
-    groupIndices: [[], [], []],
-  };
-  const forearmMat = isGk ? 0 : 2;
-
-  // The loft below is authored against the legacy joint heights; remap each ring onto the round-5
-  // skeleton piecewise-linearly (forearm, upper arm, shoulder dome) and shift laterally to the new socket.
-  const remapArmY = (y) => {
-    if (y >= LEGACY_SH_Y) return SH_BIND_Y + (y - LEGACY_SH_Y) * 0.75; // flatter deltoid cap
-    if (y >= LEGACY_EL_Y) {
-      return EL_BIND_Y + ((y - LEGACY_EL_Y) / (LEGACY_SH_Y - LEGACY_EL_Y)) * (SH_BIND_Y - EL_BIND_Y);
-    }
-    return WR_BIND_Y + ((y - LEGACY_WR_Y) / (LEGACY_EL_Y - LEGACY_WR_Y)) * (EL_BIND_Y - WR_BIND_Y);
-  };
-  const unmapArmY = (y) => {
-    if (y >= SH_BIND_Y) return LEGACY_SH_Y + (y - SH_BIND_Y) / 0.75;
-    if (y >= EL_BIND_Y) {
-      return LEGACY_EL_Y + ((y - EL_BIND_Y) / (SH_BIND_Y - EL_BIND_Y)) * (LEGACY_SH_Y - LEGACY_EL_Y);
-    }
-    return LEGACY_WR_Y + ((y - WR_BIND_Y) / (EL_BIND_Y - WR_BIND_Y)) * (LEGACY_EL_Y - LEGACY_WR_Y);
-  };
-  const dX = SH_SOCKET_L.x - LEGACY_SH_X;
-
-  for (const sideSign of [1, -1]) {
-    const cx = sideSign * 0.186;
-    const bSh = sideSign > 0 ? B_SH_L : B_SH_R;
-    const bEl = sideSign > 0 ? B_EL_L : B_EL_R;
-    const bWr = sideSign > 0 ? B_WRIST_L : B_WRIST_R;
-
-    // Ordered strictly bottom-to-top (wrist y = 0.916 -> shoulder dome y = 1.454)
-    const rings = [
-      { cx, y: 0.914, cz: 0, rx: 0.002, rz: 0.002, mat: forearmMat },
-      { cx, y: 0.920, cz: 0, rx: 0.025, rz: 0.031, mat: forearmMat }, // Semi-pronated wrist matching medial-facing palm!
-      { cx, y: 1.015, cz: 0, rx: 0.036, rz: 0.039, mat: forearmMat },
-      { cx, y: 1.110, cz: 0, rx: 0.044, rz: 0.045, mat: forearmMat }, // Brachioradialis muscle taper
-      { cx, y: 1.155, cz: -0.002, rx: 0.046, rz: 0.045, mat: forearmMat }, // Seamless skinned elbow!
-      { cx, y: 1.192, cz: 0, rx: 0.047, rz: 0.046, mat: forearmMat },
-      { cx, y: 1.196, cz: 0, rx: 0.055, rz: 0.054, mat: 1 }, // Open jersey sleeve cuff overhang!
-      { cx, y: 1.218, cz: 0, rx: 0.058, rz: 0.057, mat: 0 },
-      { cx, y: 1.310, cz: 0, rx: 0.062, rz: 0.060, mat: 0 }, // Bicep / tricep sleeve
-      { cx: sideSign * 0.180, y: 1.395, cz: 0, rx: 0.060, rz: 0.062, mat: 0 }, // Deltoid contour (bideltoid <= ~0.52 m)
-      { cx: sideSign * 0.154, y: 1.442, cz: 0, rx: 0.050, rz: 0.050, mat: 0 }, // Acromion blend into chest!
-      { cx: sideSign * 0.140, y: 1.454, cz: 0, rx: 0.002, rz: 0.002, mat: 0 },
-    ];
-
-    for (const ring of rings) {
-      ring.y = remapArmY(ring.y);
-      ring.cx += sideSign * dX;
-    }
-    // Deltoid cap: keep it flush with the trapezius slope (no "balloon" sleeve tops above the shoulder line).
-    const nR = rings.length;
-    Object.assign(rings[nR - 3], { y: SH_BIND_Y - 0.024, cx: sideSign * 0.198 });
-    Object.assign(rings[nR - 2], { y: SH_BIND_Y + 0.004, cx: sideSign * 0.176, rx: 0.046, rz: 0.048 });
-    Object.assign(rings[nR - 1], { y: SH_BIND_Y + 0.014, cx: sideSign * 0.158 });
-
-    appendSkinnedTube(acc, rings, 14, (yNew) => {
-      const y = unmapArmY(yNew);
-      if (y < 1.075) {
-        // Radioulnar pronation/supination twist tapers smoothly from wrist (58%) up forearm (0%)
-        const wrTwist = (1.0 - smoothstep(0.920, 1.075, y)) * 0.58;
-        return [bEl, 1.0 - wrTwist, bWr, wrTwist];
-      }
-      if (y < 1.115) {
-        return [bEl, 1.0, bSh, 0.0];
-      }
-      if (y < 1.192) {
-        const t = smoothstep(1.115, 1.192, y);
-        return [bEl, 1.0 - t, bSh, t];
-      }
-      if (y < 1.355) {
-        return [bSh, 1.0, B_CHEST, 0.0];
-      }
-      const t = smoothstep(1.355, 1.454, y) * 0.72;
-      return [bSh, 1.0 - t, B_CHEST, t];
-    });
-  }
-
-  return finalizeGroupedSkinnedGeometry(acc);
-}
-
-/**
- * Continuous Skinned Lower Body: Trim Pelvis under Untucked Jersey + Tailored Shorts +
- * Toned Quadriceps + Seamless Skinned Knees + Sock Turnover Bands + Sculpted Calves & Achilles!
- * Material groups: 0 = shortsMat, 1 = skinMat, 2 = sockBandMat, 3 = sockMat.
- */
-function createSkinnedLowerBodyGeometry() {
-  const acc = {
-    positions: [],
-    uvs: [],
-    skinIndices: [],
-    skinWeights: [],
-    groupIndices: [[], [], [], []],
-  };
-
-  // 1. Tailored Pelvis & Crotch Inseam Block (`y = 0.812 -> 0.926`) tucked cleanly under waist hem!
-  const pelvisRings = [
-    { cx: 0, y: 0.810, cz: -0.003, rx: 0.002, rz: 0.002, mat: 0 },
-    { cx: 0, y: 0.816, cz: -0.003, rx: 0.114, rz: 0.078, mat: 0 },
-    { cx: 0, y: 0.860, cz: -0.003, rx: 0.128, rz: 0.086, mat: 0 },
-    { cx: 0, y: 0.902, cz: -0.002, rx: 0.132, rz: 0.089, mat: 0 },
-    { cx: 0, y: 0.920, cz: -0.002, rx: 0.128, rz: 0.086, mat: 0 },
-    { cx: 0, y: 0.926, cz: 0, rx: 0.002, rz: 0.002, mat: 0 },
-  ];
-  appendSkinnedTube(
-    acc,
-    pelvisRings,
-    20,
-    (y) => {
-      const t = smoothstep(0.89, 0.926, y) * 0.22;
-      return [B_HIPS, 1.0 - t, B_SPINE, t];
-    },
-    "pelvis"
-  );
-
-  // 2. Left & Right Continuous Skinned Legs (Ankle y = 0.062 -> Hip y = 0.922)
-  for (const sideSign of [1, -1]) {
-    const cx = sideSign * 0.089;
-    const bHip = sideSign > 0 ? B_HIP_L : B_HIP_R;
-    const bKnee = sideSign > 0 ? B_KNEE_L : B_KNEE_R;
-
-    // A. Continuous Skin + Sock Leg Tube (Ankle y = 0.062 -> Upper Thigh y = 0.775 inside shorts)
-    const legRings = [
-      { cx, y: 0.060, cz: 0, rx: 0.002, rz: 0.002, mat: 3 },
-      { cx, y: 0.065, cz: 0, rx: 0.041, rz: 0.045, mat: 3 }, // Sleek ankle collar into cleat
-      { cx, y: 0.145, cz: -0.003, rx: 0.040, rz: 0.044, mat: 3 }, // Tapered Achilles tendon
-      { cx, y: 0.240, cz: -0.006, rx: 0.053, rz: 0.057, mat: 3 },
-      { cx, y: 0.345, cz: -0.009, rx: 0.065, rz: 0.070, mat: 3 }, // High gastrocnemius calf belly
-      { cx, y: 0.415, cz: -0.004, rx: 0.059, rz: 0.062, mat: 2 }, // Sock turnover band
-      { cx, y: 0.452, cz: 0, rx: 0.057, rz: 0.060, mat: 1 }, // Below patella skin
-      { cx, y: 0.487, cz: 0.005, rx: 0.058, rz: 0.062, mat: 1 }, // Seamless skinned knee joint!
-      { cx, y: 0.540, cz: 0.004, rx: 0.064, rz: 0.068, mat: 1 }, // Vastus medialis teardrop
-      { cx, y: 0.630, cz: 0.004, rx: 0.075, rz: 0.079, mat: 1 }, // Sculpted quadriceps sweep
-      { cx, y: 0.735, cz: 0, rx: 0.080, rz: 0.084, mat: 1 },
-      { cx, y: 0.775, cz: 0, rx: 0.002, rz: 0.002, mat: 1 },
-    ];
-
-    appendSkinnedTube(acc, legRings, 16, (y) => {
-      if (y < 0.440) {
-        return [bKnee, 1.0, bHip, 0.0];
-      }
-      if (y < 0.535) {
-        const t = smoothstep(0.440, 0.535, y);
-        return [bKnee, 1.0 - t, bHip, t];
-      }
-      return [bHip, 1.0, B_HIPS, 0.0];
-    });
-
-    // B. Authentic FIFA 10–12 Knee-Length Loose Football Shorts (`y = 0.556 -> 0.922`, `IMG_0347` & `IMG_0363`!)
-    const shortLegRings = [
-      { cx, y: 0.560, cz: 0.004, rx: 0.002, rz: 0.002, mat: 0 },
-      { cx, y: 0.556, cz: 0.004, rx: 0.068, rz: 0.072, mat: 0 }, // Inner shadow hem tuck above kneecap
-      { cx, y: 0.560, cz: 0.004, rx: 0.095, rz: 0.100, mat: 0 }, // Loose flared athletic shorts opening!
-      { cx, y: 0.655, cz: 0.002, rx: 0.094, rz: 0.098, mat: 0 },
-      { cx, y: 0.785, cz: -0.001, rx: 0.092, rz: 0.095, mat: 0 },
-      { cx, y: 0.910, cz: -0.002, rx: 0.087, rz: 0.090, mat: 0 },
-      { cx, y: 0.922, cz: 0, rx: 0.002, rz: 0.002, mat: 0 },
-    ];
-
-    appendSkinnedTube(
-      acc,
-      shortLegRings,
-      16,
-      (y) => {
-        if (y < 0.605) {
-          const kneeFollow = (1.0 - smoothstep(0.556, 0.605, y)) * 0.16;
-          return [bHip, 1.0 - kneeFollow, bKnee, kneeFollow];
-        }
-        const pelvisBlend = smoothstep(0.83, 0.922, y) * 0.42;
-        return [bHip, 1.0 - pelvisBlend, B_HIPS, pelvisBlend];
-      },
-      sideSign > 0 ? "shortsLeft" : "shortsRight"
-    );
-  }
-
-  return finalizeGroupedSkinnedGeometry(acc);
-}
-
-/**
- * Merges an array of static sub-geometries into a single draw-call BufferGeometry.
- */
-function mergeStaticGeometries(geos) {
-  const positions = [];
-  const normals = [];
-  for (const g of geos) {
-    const nonIdx = g.index ? g.toNonIndexed() : g;
-    const p = nonIdx.attributes.position;
-    const n = nonIdx.attributes.normal;
-    for (let i = 0; i < p.count; i++) {
-      positions.push(p.getX(i), p.getY(i), p.getZ(i));
-      normals.push(n ? n.getX(i) : 0, n ? n.getY(i) : 1, n ? n.getZ(i) : 0);
-    }
-    if (nonIdx !== g) nonIdx.dispose();
-    g.dispose();
-  }
-  const out = new THREE.BufferGeometry();
-  out.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
-  out.setAttribute("normal", new THREE.Float32BufferAttribute(normals, 3));
-  return out;
-}
-
-/**
- * Sculpted Anatomical 3D Hand in Neutral Athletic Semi-Pronation:
- * - Palm faces medially inward (`-sideSign * X`) toward the torso so bending elbows forward
- *   naturally puts thumbs UP (`+Y`) and palms INWARD (`∓X`) instead of flat spatula paddles!
- * - Progressive finger curl from index (`+Z`) to little finger (`-Z`) + anterior opposable thumb.
- */
-function createSculptedHandGeometry(sideSign) {
-  const parts = [];
-  // 1. Sculpted metacarpal palm tapering from wrist (y = 0) to knuckles (y = -0.058)
-  const palm = new THREE.BoxGeometry(0.022, 0.058, 0.046, 2, 2, 2);
-  palm.translate(sideSign * 0.002, -0.029, 0.0);
-  parts.push(palm);
-
-  // Smooth rounded knuckle bridge across the 4 metacarpal heads (zero blocky box edge or finger gaps!)
-  const knuckles = new THREE.CapsuleGeometry(0.0112, 0.028, 4, 8);
-  knuckles.rotateX(Math.PI * 0.5);
-  knuckles.translate(0.0, -0.056, 0.0);
-  parts.push(knuckles);
-
-  // 2. Four contiguous progressively curled fingers (f = 0 index at +Z -> f = 3 pinky at -Z)
-  for (let f = 0; f < 4; f++) {
-    const fz = (1.5 - f) * 0.0102;
-    const lenScale = f === 1 ? 1.06 : f === 2 ? 1.01 : f === 0 ? 0.95 : 0.84;
-    const curlProx = 0.26 + f * 0.06;
-    const curlDist = 0.68 + f * 0.08;
-
-    const prox = new THREE.CapsuleGeometry(0.0059, 0.022 * lenScale, 3, 6);
-    prox.rotateZ(-sideSign * curlProx);
-    prox.translate(-sideSign * 0.005, -0.068, fz);
-    parts.push(prox);
-
-    const dist = new THREE.CapsuleGeometry(0.0051, 0.017 * lenScale, 3, 6);
-    dist.rotateZ(-sideSign * curlDist);
-    dist.translate(-sideSign * 0.016, -0.084 * lenScale, fz);
-    parts.push(dist);
-  }
-
-  // 3. Anterior opposable thumb + thenar eminence (`+Z` radial border)
-  const thenar = new THREE.SphereGeometry(0.0125, 6, 6);
-  thenar.scale(0.85, 1.25, 1.05);
-  thenar.translate(-sideSign * 0.004, -0.026, 0.019);
-  parts.push(thenar);
-
-  const thumb = new THREE.CapsuleGeometry(0.0066, 0.026, 3, 6);
-  thumb.rotateX(-0.44);
-  thumb.rotateZ(-sideSign * 0.28);
-  thumb.translate(-sideSign * 0.008, -0.038, 0.026);
-  parts.push(thumb);
-
-  const merged = mergeStaticGeometries(parts);
-  merged.computeVertexNormals();
-  return merged;
-}
-
-/**
- * Flush-sole 3D Football Cleat (Codex PR #6 fix: origin at ankle y = 0, sole resting at y = -SOLE_HEIGHT
- * so when ankle bone sits at y = SOLE_HEIGHT = 0.062, the cleat sole & studs rest flush at y = 0.000!).
- */
-function createSculptedCleatGeometry() {
-  const shape = new THREE.Shape();
-  shape.moveTo(-0.040, -0.076);
-  shape.quadraticCurveTo(-0.048, 0.02, -0.042, 0.108);
-  shape.quadraticCurveTo(-0.030, 0.174, 0.0, 0.184);
-  shape.quadraticCurveTo(0.030, 0.174, 0.042, 0.108);
-  shape.quadraticCurveTo(0.048, 0.02, 0.040, -0.076);
-  shape.quadraticCurveTo(0.0, -0.088, -0.040, -0.076);
-
-  const g = new THREE.ExtrudeGeometry(shape, {
-    depth: 0.046,
-    bevelEnabled: true,
-    bevelSegments: 3,
-    steps: 1,
-    bevelSize: 0.0085,
-    bevelThickness: 0.0095,
-  });
-  g.rotateX(Math.PI * 0.5);
-  const pos = g.attributes.position;
-  for (let i = 0; i < pos.count; i++) {
-    const y = pos.getY(i);
-    const z = pos.getZ(i);
-    if (y > -0.028 && z > 0.025) {
-      pos.setY(i, y - (z - 0.025) * 0.21);
-    }
-  }
-  g.translate(0, 0.003, 0.012);
-  g.computeVertexNormals();
-  return g;
-}
-
-/**
- * Proportionally scaled 1 : 7.56 Human Cranium, Cheekbones, Brow Ridge & Jawline.
- * Uses phiStart = -PI/2 so u = 0.5 maps directly to +Z (front face) and UV seam hides at -Z!
- */
-function createSculptedHeadGeometry() {
-  const g = new THREE.SphereGeometry(0.103, 30, 24, -Math.PI * 0.5, Math.PI * 2);
-  const pos = g.attributes.position;
-  for (let i = 0; i < pos.count; i++) {
-    let x = pos.getX(i);
-    let y = pos.getY(i);
-    let z = pos.getZ(i);
-
-    y *= 1.15; // Cranial height ~0.237m -> true 1 : 7.55 adult athlete ratio!
-    x *= 0.87;
-
-    if (y < 0) {
-      const t = Math.min(1, -y / 0.118);
-      x *= 1.0 - t * 0.22; // Athletic jawline taper (head rig narrows the whole skull to 0.66 H)
-      if (z > 0) {
-        z *= 1.0 - t * 0.12;
-        if (t > 0.65 && Math.abs(x) < 0.034) {
-          z += 0.009 * (t - 0.65); // Chin projection
-        }
-      } else {
-        z *= 1.0 - t * 0.28; // Sub-occipital nape tuck
-      }
-    }
-
-    // Smooth supraorbital brow ridge + zygomatic cheekbone fullness (zero faceted eye-socket dents!)
-    if (z > 0.042 && y > 0.014 && y < 0.044) {
-      z += 0.0062 * Math.cos(((y - 0.029) / 0.015) * Math.PI * 0.5);
-    }
-    if (z > 0.022 && y > -0.024 && y < 0.012 && Math.abs(x) > 0.032) {
-      x *= 1.028;
-      z += 0.0025;
-    }
-
-    pos.setXYZ(i, x, y, z);
-  }
-  g.computeVertexNormals();
-  return g;
-}
-
-function createFaceSkinTexture(skinHex, hairHex, hasBeard, faceSeed = 0, maxAnisotropy = 4) {
-  const W = 512;
-  const H = 512;
-  const c = document.createElement("canvas");
-  c.width = W;
-  c.height = H;
-  const ctx = c.getContext("2d");
-
-  ctx.fillStyle = skinHex;
-  ctx.fillRect(0, 0, W, H);
-
-  // Subsurface cheek/nose warmth + forehead highlight + jawline ambient contour (`IMG_0363`, `IMG_0365`)
-  const foreheadHi = ctx.createRadialGradient(256, 198, 8, 256, 198, 72);
-  foreheadHi.addColorStop(0, "rgba(255, 245, 235, 0.14)");
-  foreheadHi.addColorStop(1, "rgba(255, 245, 235, 0)");
-  ctx.fillStyle = foreheadHi;
-  ctx.fillRect(160, 130, 192, 110);
-
-  for (const cx of [214, 298]) {
-    const cheek = ctx.createRadialGradient(cx, 272, 4, cx, 272, 44);
-    cheek.addColorStop(0, "rgba(195, 72, 56, 0.12)");
-    cheek.addColorStop(1, "rgba(195, 72, 56, 0)");
-    ctx.fillStyle = cheek;
-    ctx.beginPath();
-    ctx.arc(cx, 272, 44, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  const jawShade = ctx.createLinearGradient(0, 332, 0, 512);
-  jawShade.addColorStop(0, "rgba(18, 10, 6, 0)");
-  jawShade.addColorStop(1, "rgba(18, 10, 6, 0.25)");
-  ctx.fillStyle = jawShade;
-  ctx.fillRect(0, 332, W, 180);
-
-  // Baked hairline / temple / nape fade so 3D hair blends organically into skin
-  ctx.fillStyle = hairHex;
-  ctx.globalAlpha = 0.30;
-  ctx.fillRect(0, 0, W, 152);
-  ctx.fillRect(0, 152, 146, 188);
-  ctx.fillRect(366, 152, 146, 188);
-  ctx.globalAlpha = 1.0;
-
-  // 4 Distinct Adult Pro Facial-Hair Styles (`IMG_0363`, `IMG_0365`)
-  const beardVariant = hasBeard ? 1 + (faceSeed % 3) : faceSeed % 4 === 0 ? 1 : 0; // 0=clean, 1=stubble, 2=goatee, 3=fullBeard
-  if (beardVariant > 0) {
-    ctx.save();
-    const beardAlpha = beardVariant === 1 ? 0.22 : beardVariant === 2 ? 0.44 : 0.56;
-    const beardRx = beardVariant === 2 ? 42 : 76;
-    const beardGrad = ctx.createRadialGradient(256, 346, 16, 256, 338, 90);
-    beardGrad.addColorStop(0, hairHex);
-    beardGrad.addColorStop(0.76, hairHex);
-    beardGrad.addColorStop(1, "rgba(0,0,0,0)");
-    ctx.globalAlpha = beardAlpha;
-    ctx.fillStyle = beardGrad;
-    ctx.beginPath();
-    ctx.ellipse(256, 340, beardRx, 64, 0, 0.04, Math.PI - 0.04);
-    ctx.fill();
-
-    // Mustache arch above upper lip
-    ctx.globalAlpha = beardVariant === 1 ? 0.26 : 0.58;
-    ctx.strokeStyle = hairHex;
-    ctx.lineWidth = beardVariant === 1 ? 6 : 9;
-    ctx.lineCap = "round";
-    ctx.beginPath();
-    ctx.moveTo(226, 299);
-    ctx.quadraticCurveTo(256, 291, 286, 299);
-    ctx.stroke();
-
-    // Chin soul-patch connector
-    if (beardVariant >= 2) {
-      ctx.fillStyle = hairHex;
-      ctx.beginPath();
-      ctx.roundRect(249, 318, 14, 18, 4);
-      ctx.fill();
-    }
-    ctx.restore();
-  }
-
-  // Crisp 512x512 Anatomical Eyes (`IMG_0363`, `IMG_0365`): Sclera + Colored Iris + Pupil + Catchlight + Lashes!
-  const irisColors = ["#2c1d11", "#3f2a18", "#233645", "#4c3822"];
-  const irisHex = irisColors[faceSeed % irisColors.length];
-  for (const [idx, ex] of [
-    [0, 225],
-    [1, 287],
-  ]) {
-    const sgn = idx === 0 ? -1 : 1; // -1 = viewer left, +1 = viewer right
-    // Subtle upper-orbital crease shadow (strictly ABOVE eye so sclera stays crisp!)
-    const browShadow = ctx.createRadialGradient(ex, 226, 2, ex, 228, 22);
-    browShadow.addColorStop(0, "rgba(26, 14, 10, 0.24)");
-    browShadow.addColorStop(1, "rgba(26, 14, 10, 0)");
-    ctx.fillStyle = browShadow;
-    ctx.beginPath();
-    ctx.arc(ex, 228, 22, Math.PI, Math.PI * 2);
-    ctx.fill();
-
-    // Almond sclera (`#eef2f6` with subtle corner shading)
-    ctx.fillStyle = "#eef2f6";
-    ctx.beginPath();
-    ctx.moveTo(ex - 13.5, 238);
-    ctx.quadraticCurveTo(ex, 229.2, ex + 13.5, 238);
-    ctx.quadraticCurveTo(ex, 245.4, ex - 13.5, 238);
-    ctx.closePath();
-    ctx.fill();
-
-    // Colored iris + limbal ring
-    ctx.fillStyle = irisHex;
-    ctx.beginPath();
-    ctx.arc(ex, 237.4, 5.9, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = "rgba(10, 12, 18, 0.65)";
-    ctx.lineWidth = 1.2;
-    ctx.stroke();
-
-    // Deep pupil
-    ctx.fillStyle = "#060911";
-    ctx.beginPath();
-    ctx.arc(ex, 237.4, 3.1, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Specular stadium floodlight catchlight dot
-    ctx.fillStyle = "rgba(255, 255, 255, 0.85)";
-    ctx.beginPath();
-    ctx.arc(ex - 1.8, 235.6, 1.45, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Crisp upper eyelid lash arch + subtle lower tear-line
-    ctx.strokeStyle = "rgba(14, 10, 9, 0.88)";
-    ctx.lineWidth = 3.0;
-    ctx.lineCap = "round";
-    ctx.beginPath();
-    ctx.moveTo(ex - 14.2, 238.4);
-    ctx.quadraticCurveTo(ex, 228.4, ex + 14.2, 238.4);
-    ctx.stroke();
-
-    ctx.strokeStyle = "rgba(56, 30, 22, 0.36)";
-    ctx.lineWidth = 1.4;
-    ctx.beginPath();
-    ctx.moveTo(ex - 11.5, 240.0);
-    ctx.quadraticCurveTo(ex, 245.5, ex + 11.5, 240.0);
-    ctx.stroke();
-
-    // Expressive competitive arched eyebrows (`IMG_0363`, `IMG_0365`)
-    ctx.fillStyle = hairHex;
-    ctx.globalAlpha = 0.90;
-    ctx.beginPath();
-    ctx.moveTo(ex - sgn * 16, 219);
-    ctx.quadraticCurveTo(ex + sgn * 2, 211, ex + sgn * 18, 217);
-    ctx.lineTo(ex + sgn * 17, 222);
-    ctx.quadraticCurveTo(ex + sgn * 2, 217, ex - sgn * 15, 224);
-    ctx.closePath();
-    ctx.fill();
-    ctx.globalAlpha = 1.0;
-  }
-
-  // Defined nasal bridge side-contours + nostril wings (`cy = 278`)
-  ctx.strokeStyle = "rgba(38, 18, 12, 0.18)";
-  ctx.lineWidth = 2.6;
-  ctx.beginPath();
-  ctx.moveTo(246, 236);
-  ctx.quadraticCurveTo(243, 260, 241, 276);
-  ctx.moveTo(266, 236);
-  ctx.quadraticCurveTo(269, 260, 271, 276);
-  ctx.stroke();
-
-  ctx.fillStyle = "rgba(26, 12, 9, 0.34)";
-  ctx.beginPath();
-  ctx.ellipse(247, 279, 4.6, 2.5, -0.25, 0, Math.PI * 2);
-  ctx.ellipse(265, 279, 4.6, 2.5, 0.25, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Nasolabial athletic creases + two-tone sculpted lips (`cy = 308`)
-  ctx.strokeStyle = "rgba(42, 20, 14, 0.14)";
-  ctx.lineWidth = 2.0;
-  ctx.beginPath();
-  ctx.moveTo(236, 278);
-  ctx.quadraticCurveTo(226, 296, 230, 313);
-  ctx.moveTo(276, 278);
-  ctx.quadraticCurveTo(286, 296, 282, 313);
-  ctx.stroke();
-
-  // Upper lip (richer shadow vermilion) & lower lip (subtle sheen)
-  ctx.fillStyle = "rgba(126, 54, 48, 0.52)";
-  ctx.beginPath();
-  ctx.moveTo(234, 308);
-  ctx.quadraticCurveTo(248, 301, 256, 303.5);
-  ctx.quadraticCurveTo(264, 301, 278, 308);
-  ctx.quadraticCurveTo(256, 310, 234, 308);
-  ctx.fill();
-
-  ctx.fillStyle = "rgba(154, 72, 64, 0.40)";
-  ctx.beginPath();
-  ctx.moveTo(236, 309);
-  ctx.quadraticCurveTo(256, 318.5, 276, 309);
-  ctx.closePath();
-  ctx.fill();
-
-  ctx.strokeStyle = "rgba(44, 16, 14, 0.68)";
-  ctx.lineWidth = 2.4;
-  ctx.beginPath();
-  ctx.moveTo(234, 308.5);
-  ctx.quadraticCurveTo(256, 311.2, 278, 308.5);
-  ctx.stroke();
-
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = maxAnisotropy;
-  return tex;
-}
-
 /**
  * Procedural 5-blade manicured 3D stadium grass micro-tuft geometry (`2.4cm` height, `IMG_0351`, `IMG_0364`).
  */
@@ -2804,93 +2063,9 @@ function createGrassTuftGeometry() {
   return geo;
 }
 
-/**
- * Singleton Tangent-Space Cloth Weave & Tension Wrinkle Normal Map (`256x256`)
- * Gives SkinnedMesh jerseys, sleeves & shorts realistic EA FIFA 10–12 fabric folds under floodlights!
- */
-const SHARED_CLOTH_NORMAL = (() => {
-  const S = 256;
-  const data = new Uint8Array(S * S * 4);
-  const heightAt = (u, v) => {
-    // Diagonal athletic chest/underarm & waist tension creases + fine polyester piqué weave
-    const fold1 = Math.sin((u * 3.2 + v * 5.8) * Math.PI * 2) * Math.exp(-Math.pow((v - 0.38) * 3.4, 2)) * 0.45;
-    const fold2 = Math.sin((u * -3.0 + v * 6.2) * Math.PI * 2) * Math.exp(-Math.pow((v - 0.68) * 3.6, 2)) * 0.42;
-    const hemFold = Math.sin(u * 9.0 * Math.PI * 2) * Math.exp(-Math.pow((v - 0.88) * 6.0, 2)) * 0.32;
-    const weave = (Math.sin(u * 64 * Math.PI * 2) * Math.cos(v * 64 * Math.PI * 2)) * 0.08;
-    const organic = seededNoise2D(u * 10.5 + 3.1, v * 12.5 - 1.7) * 0.22;
-    return fold1 + fold2 + hemFold + weave + organic;
-  };
-  const eps = 1 / S;
-  const strength = 2.1;
-  for (let y = 0; y < S; y++) {
-    const v = y / S;
-    for (let x = 0; x < S; x++) {
-      const u = x / S;
-      const dhdu = (heightAt(u + eps, v) - heightAt(u - eps, v)) * strength;
-      const dhdv = (heightAt(u, v + eps) - heightAt(u, v - eps)) * strength;
-      let nx = -dhdu;
-      let ny = -dhdv;
-      let nz = 1.0;
-      const invL = 1.0 / Math.hypot(nx, ny, nz);
-      nx *= invL;
-      ny *= invL;
-      nz *= invL;
-      const idx = (y * S + x) * 4;
-      data[idx] = Math.round((nx * 0.5 + 0.5) * 255);
-      data[idx + 1] = Math.round((ny * 0.5 + 0.5) * 255);
-      data[idx + 2] = Math.round((nz * 0.5 + 0.5) * 255);
-      data[idx + 3] = 255;
-    }
-  }
-  const tex = new THREE.DataTexture(data, S, S, THREE.RGBAFormat);
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.needsUpdate = true;
-  return retainGpu(tex);
-})();
-
 // --- Singleton Shared Geometries ---
 
 const SHARED_GEO = (() => {
-  const skinnedTorso = retainGpu(createSkinnedTorsoGeometry());
-  const skinnedArmsOutfield = retainGpu(createSkinnedArmsGeometry(false));
-  const skinnedArmsGk = retainGpu(createSkinnedArmsGeometry(true));
-  const skinnedLowerBody = retainGpu(createSkinnedLowerBodyGeometry());
-
-  const cleat = retainGpu(createSculptedCleatGeometry());
-  const solePlate = retainGpu(new THREE.BoxGeometry(0.068, 0.008, 0.222));
-  const bootStripe = retainGpu(new THREE.BoxGeometry(0.088, 0.020, 0.080));
-  const stud = retainGpu(new THREE.CylinderGeometry(0.0065, 0.0045, 0.014, 6));
-
-  const handL = retainGpu(createSculptedHandGeometry(1));
-  const handR = retainGpu(createSculptedHandGeometry(-1));
-  const wristTape = retainGpu(new THREE.CylinderGeometry(0.031, 0.030, 0.030, 12));
-  const gkGlove = retainGpu(new THREE.SphereGeometry(0.052, 12, 10));
-  gkGlove.scale(0.46, 1.18, 0.98);
-  const gkFinger = retainGpu(new THREE.CapsuleGeometry(0.0105, 0.042, 4, 6));
-  const gkCuff = retainGpu(new THREE.CylinderGeometry(0.042, 0.039, 0.044, 12));
-
-  // Short, thick neck (diameter ~0.8 of head breadth, ~0.12 m) flaring into the trapezius at its base.
-  const neck = retainGpu(new THREE.CylinderGeometry(0.056, 0.066, 0.16, 14, 2));
-  const collar = retainGpu(new THREE.TorusGeometry(0.068, 0.012, 8, 20));
-  collar.rotateX(Math.PI * 0.5);
-  collar.scale(1.04, 1, 0.94);
-  const head = retainGpu(createSculptedHeadGeometry());
-  const nose = retainGpu(new THREE.SphereGeometry(0.0145, 8, 8));
-  nose.scale(0.74, 1.08, 1.12);
-  const ear = retainGpu(new THREE.SphereGeometry(0.019, 8, 6));
-  ear.scale(0.42, 1.04, 0.66);
-
-  const hairTopPad = retainGpu(new THREE.SphereGeometry(0.068, 12, 8));
-  const hairCurl = retainGpu(new THREE.SphereGeometry(0.021, 7, 6));
-  const hairWave = retainGpu(new THREE.SphereGeometry(0.056, 12, 10));
-  const hairBun = retainGpu(new THREE.SphereGeometry(0.034, 10, 10));
-  const headband = retainGpu(new THREE.TorusGeometry(0.096, 0.0095, 8, 24));
-  headband.rotateX(Math.PI * 0.46);
-  headband.scale(0.92, 1.03, 1.0);
-  const gkHeadgear = retainGpu(createTailoredHairCapGeometry(-0.068, 0.012));
-  const sNumPlane = retainGpu(new THREE.PlaneGeometry(0.054, 0.050));
-
   // Sleek FIFA 10–12 Proportioned Pitch Indicators (`IMG_0350.webp`)
   const ring = retainGpu(new THREE.RingGeometry(0.35, 0.45, 36));
   ring.rotateX(-Math.PI * 0.5);
@@ -2913,32 +2088,6 @@ const SHARED_GEO = (() => {
   const grassTuft = retainGpu(createGrassTuftGeometry());
 
   return {
-    skinnedTorso,
-    skinnedArmsOutfield,
-    skinnedArmsGk,
-    skinnedLowerBody,
-    cleat,
-    solePlate,
-    bootStripe,
-    stud,
-    handL,
-    handR,
-    wristTape,
-    gkGlove,
-    gkFinger,
-    gkCuff,
-    neck,
-    collar,
-    head,
-    nose,
-    ear,
-    hairTopPad,
-    hairCurl,
-    hairWave,
-    hairBun,
-    headband,
-    gkHeadgear,
-    sNumPlane,
     ring,
     nextRing,
     chargeArc,
@@ -3521,218 +2670,6 @@ function createGlowSpriteTexture() {
   return retainGpu(new THREE.CanvasTexture(c));
 }
 
-function createShortsTexture(kit) {
-  const c = document.createElement("canvas");
-  c.width = 128;
-  c.height = 128;
-  const ctx = c.getContext("2d");
-  ctx.fillStyle = kit.shorts || "#ffffff";
-  ctx.fillRect(0, 0, 128, 128);
-
-  // Lateral contrast piping strictly at u = 0 (`shortsLeft` / `shortsRight` maps u = 0 to outer lateral hip ONLY; u = 1 is clean inner groin!)
-  ctx.fillStyle = kit.shortsStripe || kit.trim || "#ef4444";
-  ctx.fillRect(0, 0, 6, 128);
-  ctx.fillRect(9, 0, 4, 128);
-
-  // Subtle ambient-occlusion drop shadow at the top of the shorts (`v -> 1`, canvas y = 0..24) cast by untucked jersey hem!
-  const hemAo = ctx.createLinearGradient(0, 0, 0, 26);
-  hemAo.addColorStop(0, "rgba(8, 12, 22, 0.30)");
-  hemAo.addColorStop(0.55, "rgba(8, 12, 22, 0.11)");
-  hemAo.addColorStop(1, "rgba(8, 12, 22, 0)");
-  ctx.fillStyle = hemAo;
-  ctx.fillRect(0, 0, 128, 26);
-
-  // Subtle bottom shorts hem stitch (`v -> 0`, canvas y = 122..128)
-  ctx.fillStyle = "rgba(15, 23, 42, 0.12)";
-  ctx.fillRect(0, 123, 128, 5);
-
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
-}
-
-function createShortsNumberTexture(kit, shirtNumber) {
-  const c = document.createElement("canvas");
-  c.width = 64;
-  c.height = 64;
-  const ctx = c.getContext("2d");
-  ctx.clearRect(0, 0, 64, 64);
-  const numStr = String(shirtNumber || "");
-  if (numStr) {
-    ctx.font = "900 42px 'Arial Narrow', Impact, sans-serif";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.lineWidth = 4;
-    ctx.strokeStyle = kit.shorts || "#ffffff";
-    ctx.strokeText(numStr, 32, 34);
-    ctx.fillStyle = kit.shortsStripe || kit.numberOutline || "#0f172a";
-    ctx.fillText(numStr, 32, 34);
-  }
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
-}
-
-function createGkGloveTexture(accentHex, side = 0) {
-  const c = document.createElement("canvas");
-  c.width = 256;
-  c.height = 256;
-  const ctx = c.getContext("2d");
-  // High-visibility Neon-Volt/Obsidian (`IMG_0364`, `IMG_0366`) & Crisp White/Obsidian (`IMG_0358`, `IMG_0365`) pro latex GK gloves!
-  const hiVis = side === 0 ? "#d9f99d" : "#f8fafc";
-  const punchAccent = side === 0 ? "#eab308" : accentHex || "#38bdf8";
-
-  ctx.fillStyle = hiVis;
-  ctx.fillRect(0, 0, 256, 256);
-
-  // Obsidian segmented backhand punch-zone ribs & wrist strap (`IMG_0358`, `IMG_0364`)
-  ctx.fillStyle = "#0f172a";
-  ctx.fillRect(0, 0, 256, 44); // Wrap-around neoprene wrist strap
-  ctx.fillRect(18, 64, 220, 24);
-  ctx.fillRect(24, 102, 208, 20);
-  ctx.fillStyle = punchAccent;
-  ctx.fillRect(0, 44, 256, 12);
-  ctx.fillRect(28, 130, 200, 14);
-
-  // Bright grip-latex palm zone
-  ctx.fillStyle = "#ffffff";
-  ctx.fillRect(22, 156, 212, 86);
-
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
-}
-
-function createJerseyTextures(kit, shirtNumber, surname, clubShort) {
-  const makeSide = (isBack) => {
-    const c = document.createElement("canvas");
-    c.width = 256;
-    c.height = 256;
-    const ctx = c.getContext("2d");
-
-    ctx.fillStyle = kit.shirt;
-    ctx.fillRect(0, 0, 256, 256);
-
-    if (kit.pattern === "pinstripes") {
-      ctx.fillStyle = "rgba(148, 163, 184, 0.18)";
-      for (let x = 20; x < 240; x += 24) ctx.fillRect(x, 0, 3.5, 256);
-    } else if (kit.pattern === "vertical_stripes") {
-      ctx.fillStyle = kit.trim || "#ffffff";
-      for (let x = 16; x < 240; x += 44) {
-        ctx.fillRect(x, 0, 20, 256);
-      }
-      if (isBack) {
-        ctx.fillStyle = kit.shirt;
-        ctx.fillRect(46, 56, 164, 152);
-      }
-    } else if (kit.pattern === "quarters" && !isBack) {
-      ctx.fillStyle = kit.trim || "#047857";
-      ctx.globalAlpha = 0.88;
-      ctx.fillRect(0, 0, 128, 128);
-      ctx.fillRect(128, 128, 128, 128);
-      ctx.globalAlpha = 1.0;
-    } else if (kit.pattern === "shoulder_stripes") {
-      ctx.fillStyle = kit.trim;
-      for (let s = 0; s < 3; s++) {
-        ctx.fillRect(22 + s * 11, 0, 6, 48);
-        ctx.fillRect(206 + s * 11, 0, 6, 48);
-      }
-    } else if (kit.pattern === "chevron_subtle") {
-      ctx.strokeStyle = "rgba(15, 23, 42, 0.14)";
-      ctx.lineWidth = 14;
-      for (let y = 40; y < 240; y += 44) {
-        ctx.beginPath();
-        ctx.moveTo(20, y);
-        ctx.lineTo(128, y + 28);
-        ctx.lineTo(236, y);
-        ctx.stroke();
-      }
-    }
-
-    const shade = ctx.createLinearGradient(0, 0, 256, 0);
-    shade.addColorStop(0, "rgba(0,0,0,0.22)");
-    shade.addColorStop(0.18, "rgba(0,0,0,0)");
-    shade.addColorStop(0.5, "rgba(255,255,255,0.07)");
-    shade.addColorStop(0.82, "rgba(0,0,0,0)");
-    shade.addColorStop(1, "rgba(0,0,0,0.22)");
-    ctx.fillStyle = shade;
-    ctx.fillRect(0, 0, 256, 256);
-
-    // Crisp bottom untucked jersey hem stitch & subtle underside fold shadow (`v = 0` -> canvas y = 246..256)
-    ctx.fillStyle = "rgba(10, 15, 28, 0.24)";
-    ctx.fillRect(0, 248, 256, 8);
-    ctx.fillStyle = kit.trim || "#ffffff";
-    ctx.globalAlpha = 0.45;
-    ctx.fillRect(0, 245, 256, 3);
-    ctx.globalAlpha = 1.0;
-
-    ctx.fillStyle = kit.trim;
-    if (!isBack) {
-      ctx.beginPath();
-      ctx.moveTo(86, 0);
-      ctx.lineTo(128, 36);
-      ctx.lineTo(170, 0);
-      ctx.lineTo(156, 0);
-      ctx.lineTo(128, 22);
-      ctx.lineTo(100, 0);
-      ctx.closePath();
-      ctx.fill();
-
-      ctx.beginPath();
-      ctx.arc(166, 70, 15, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = kit.shirt;
-      ctx.font = "900 10px Arial, sans-serif";
-      ctx.textAlign = "center";
-      ctx.fillText((clubShort || "FC").slice(0, 3), 166, 74);
-
-      ctx.fillStyle = kit.trim;
-      ctx.fillRect(76, 65, 18, 8);
-
-      ctx.fillStyle = kit.numberColor;
-      ctx.font = "900 22px 'Arial Narrow', Impact, sans-serif";
-      ctx.textAlign = "center";
-      ctx.fillText("PARALLEL", 128, 128);
-      ctx.font = "700 12px Arial, sans-serif";
-      ctx.fillText("SEASON FC", 128, 145);
-    } else {
-      const cleanName = (surname || "").slice(0, 11);
-      if (cleanName) {
-        ctx.font = "900 26px 'Arial Narrow', Impact, sans-serif";
-        ctx.textAlign = "center";
-        ctx.lineWidth = 5;
-        ctx.strokeStyle = kit.numberOutline;
-        ctx.strokeText(cleanName, 128, 62);
-        ctx.fillStyle = kit.numberColor;
-        ctx.fillText(cleanName, 128, 62);
-      }
-
-      // Print what we were given; fall back to 9 only when no number was passed at all (never for
-      // the referee's "" / 0, which used to paint a light-blue official as a phantom "number 9").
-      const numStr =
-        shirtNumber === undefined || shirtNumber === null ? "9" : shirtNumber === 0 ? "" : String(shirtNumber);
-      if (numStr) {
-        ctx.font = "900 112px 'Arial Narrow', Impact, sans-serif";
-        ctx.textAlign = "center";
-        ctx.lineWidth = 8;
-        ctx.strokeStyle = kit.numberOutline;
-        ctx.strokeText(numStr, 128, 174);
-        ctx.fillStyle = kit.numberColor;
-        ctx.fillText(numStr, 128, 174);
-      }
-    }
-
-    const tex = new THREE.CanvasTexture(c);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    return tex;
-  };
-
-  return {
-    front: makeSide(false),
-    back: makeSide(true),
-  };
-}
-
 function createNameplateSpriteTexture(surname, shirtNumber, isControlled, side) {
   const c = document.createElement("canvas");
   c.width = 256;
@@ -3764,139 +2701,6 @@ function createNameplateSpriteTexture(surname, shirtNumber, isControlled, side) 
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
-}
-
-/**
- * Builds an anatomically contoured cranial hair shell that sits cleanly above the brows in front (`z > 0.03`),
- * arches around the ears at the sides, and wraps ALL the way down to the occipital nape (`y = napeDrop`) in back!
- */
-function createTailoredHairCapGeometry(napeDrop = -0.078, crownBoost = 0.008) {
-  const g = new THREE.SphereGeometry(0.1065, 24, 18);
-  const pos = g.attributes.position;
-  for (let i = 0; i < pos.count; i++) {
-    let x = pos.getX(i);
-    let y = pos.getY(i);
-    let z = pos.getZ(i);
-
-    y = y * 1.15 + (y > 0.02 ? crownBoost * (y / 0.12) : 0);
-    x *= 0.885;
-    if (y < 0) {
-      const t = Math.min(1, -y / 0.118);
-      x *= 1.0 - t * 0.27;
-      if (z < 0) z *= 1.0 - t * 0.24;
-    }
-
-    // Anatomical hairline contour from forehead (+Z) -> temple/ear arch -> occipital nape (-Z)
-    let minHairY;
-    if (z > 0.036) {
-      minHairY = 0.045; // Clean forehead hairline above eyebrows
-    } else if (z > -0.022) {
-      // Ear arch & sideburn contour
-      const earArch = Math.abs(z + 0.004) < 0.022 ? 0.022 : 0.008;
-      const frontBlend = smoothstep(-0.022, 0.036, z);
-      minHairY = earArch * (1 - frontBlend) + 0.045 * frontBlend;
-    } else {
-      const backBlend = smoothstep(-0.022, -0.062, z);
-      minHairY = 0.018 * (1 - backBlend) + napeDrop * backBlend;
-    }
-
-    if (y < minHairY) {
-      // Tuck sub-hairline cap vertices cleanly inside the opaque skull so only the sculpted hairline shows!
-      y = minHairY;
-      x *= 0.68;
-      z *= 0.68;
-    }
-
-    pos.setXYZ(i, x, y, z);
-  }
-  g.computeVertexNormals();
-  return g;
-}
-
-const HAIR_CAP_FULL = retainGpu(createTailoredHairCapGeometry(-0.078, 0.009));
-const HAIR_CAP_FADE = retainGpu(createTailoredHairCapGeometry(-0.044, 0.005));
-
-function buildHairMesh(style, hairColorHex, accentHex = "#f8fafc") {
-  const mat = new THREE.MeshStandardMaterial({
-    color: hairColorHex,
-    roughness: 0.84,
-    metalness: 0.02,
-  });
-  const group = new THREE.Group();
-
-  if (style === "headgear") {
-    // Iconic Petr Cech padded GK scrum-cap headgear (`IMG_0364.jpeg`, `IMG_0366.webp`)
-    const gearMat = new THREE.MeshStandardMaterial({
-      color: "#111827",
-      roughness: 0.52,
-      metalness: 0.08,
-    });
-    const shell = new THREE.Mesh(SHARED_GEO.gkHeadgear, gearMat);
-    shell.scale.set(1.035, 1.025, 1.035);
-    group.add(shell);
-    const browPad = new THREE.Mesh(SHARED_GEO.headband, gearMat);
-    browPad.position.set(0, 0.044, 0.004);
-    browPad.scale.set(1.04, 1.04, 1.35);
-    group.add(browPad);
-    return group;
-  }
-
-  if (style === "buzz" || style === "fade") {
-    group.add(new THREE.Mesh(HAIR_CAP_FADE, mat));
-    if (style === "fade") {
-      const topPad = new THREE.Mesh(SHARED_GEO.hairTopPad, mat);
-      topPad.scale.set(0.95, 0.44, 1.08);
-      topPad.position.set(0, 0.106, 0.006);
-      group.add(topPad);
-    }
-  } else if (style === "curls") {
-    group.add(new THREE.Mesh(HAIR_CAP_FULL, mat));
-    const rings = [
-      { r: 0.032, y: 0.116, n: 6, zOff: 0.006 },
-      { r: 0.064, y: 0.096, n: 10, zOff: -0.004 },
-      { r: 0.078, y: 0.062, n: 8, zOff: -0.018, backOnly: true },
-    ];
-    for (const row of rings) {
-      for (let i = 0; i < row.n; i++) {
-        const ang = (i / row.n) * Math.PI * 2 + row.y * 7.0;
-        const cz = Math.sin(ang) * row.r + row.zOff;
-        if (row.backOnly && cz > 0.028) continue;
-        const puff = new THREE.Mesh(SHARED_GEO.hairCurl, mat);
-        puff.position.set(
-          Math.cos(ang) * row.r * 0.92,
-          row.y + ((i % 2) - 0.5) * 0.006,
-          cz
-        );
-        group.add(puff);
-      }
-    }
-  } else if (style === "swept" || style === "headband") {
-    group.add(new THREE.Mesh(HAIR_CAP_FULL, mat));
-    const wave = new THREE.Mesh(SHARED_GEO.hairWave, mat);
-    wave.scale.set(1.18, 0.46, 1.02);
-    wave.position.set(0.008, 0.108, 0.020);
-    wave.rotation.x = -0.14;
-    wave.rotation.z = -0.08;
-    group.add(wave);
-    if (style === "headband") {
-      // Athletic footballer hairband (`IMG_0365.jpeg` #3)
-      const bandMat = new THREE.MeshStandardMaterial({
-        color: accentHex || "#f8fafc",
-        roughness: 0.48,
-      });
-      const band = new THREE.Mesh(SHARED_GEO.headband, bandMat);
-      band.position.set(0, 0.052, 0.003);
-      group.add(band);
-    }
-  } else if (style === "bun") {
-    group.add(new THREE.Mesh(HAIR_CAP_FULL, mat));
-    const bun = new THREE.Mesh(SHARED_GEO.hairBun, mat);
-    bun.position.set(0, 0.054, -0.106);
-    group.add(bun);
-  } else {
-    group.add(new THREE.Mesh(HAIR_CAP_FULL, mat));
-  }
-  return group;
 }
 
 function resolveLikeness(footballerId, fallbackSeed, isGk) {
@@ -3947,115 +2751,70 @@ function createFootballerActor(spec) {
   const gkH = isGk ? 1.045 : 1.0;
   const gkW = isGk ? 1.03 : 1.0;
 
-  const clothNormScale = new THREE.Vector2(0.46, 0.46);
-  const skinMat = new THREE.MeshStandardMaterial({ color: likeness.skinHex, roughness: 0.60 });
-  const faceTex = createFaceSkinTexture(likeness.skinHex, likeness.hairHex, likeness.beard, faceSeed, 4);
-  const headFaceMat = new THREE.MeshStandardMaterial({ map: faceTex, roughness: 0.62 });
-
-  const sleeveMat = new THREE.MeshStandardMaterial({
-    color: kit.sleeves,
-    normalMap: SHARED_CLOTH_NORMAL,
-    normalScale: clothNormScale,
-    roughness: 0.58,
-  });
-  const trimMat = new THREE.MeshStandardMaterial({ color: kit.trim, roughness: 0.52 });
-  const shortsTex = createShortsTexture(kit);
-  const shortsMat = new THREE.MeshStandardMaterial({
-    color: "#ffffff",
-    map: shortsTex,
-    normalMap: SHARED_CLOTH_NORMAL,
-    normalScale: clothNormScale,
-    roughness: 0.62,
-  });
-  const sockMat = new THREE.MeshStandardMaterial({ color: kit.socks, roughness: 0.68 });
-  const sockBandMat = new THREE.MeshStandardMaterial({ color: kit.sockBand, roughness: 0.62 });
-
-  // Authentic 2010–2012 Pro Football Boot Colorways (`IMG_0363.jpeg`, `IMG_0347.jpeg` — F50 Volt, Predator Black/Crimson, Vapor Blue/White, Total90 White/Red!)
+  // Authentic 2010–2012 pro boot colourways (pearl/crimson, volt/obsidian, vapor blue, black/gold, crimson).
   const bootPalette = isReferee
     ? { upper: "#111827", accent: "#f8fafc" }
     : [
-        { upper: "#f8fafc", accent: "#dc2626" }, // Classic Pearl White / Crimson (`IMG_0347`)
-        { upper: "#eab308", accent: "#0f172a" }, // Electric Volt Yellow / Obsidian (`IMG_0363`)
-        { upper: "#1d4ed8", accent: "#f8fafc" }, // Royal Vapor Blue / Silver (`IMG_0363`)
-        { upper: "#111827", accent: "#facc15" }, // Predator Black / Gold
-        { upper: "#dc2626", accent: "#f8fafc" }, // Crimson / White
+        { upper: "#f8fafc", accent: "#dc2626" },
+        { upper: "#eab308", accent: "#0f172a" },
+        { upper: "#1d4ed8", accent: "#f8fafc" },
+        { upper: "#111827", accent: "#facc15" },
+        { upper: "#dc2626", accent: "#f8fafc" },
       ][faceSeed % 5];
+  const wristTape =
+    !isGk && !isReferee && (shirtNumber === 7 || shirtNumber === 10 || shirtNumber === 5 || shirtNumber % 3 === 1);
 
-  const bootCanvas = document.createElement("canvas");
-  bootCanvas.width = 128;
-  bootCanvas.height = 128;
-  const bCtx = bootCanvas.getContext("2d");
-  bCtx.fillStyle = bootPalette.upper;
-  bCtx.fillRect(0, 0, 128, 128);
-  // Dark carbon outsole rim & heel counter
-  bCtx.fillStyle = "#0f172a";
-  bCtx.fillRect(0, 0, 128, 28);
-  bCtx.fillStyle = bootPalette.accent;
-  bCtx.fillRect(0, 28, 128, 11);
-  // Central tongue & speed-lace panel
-  bCtx.fillStyle = "#0f172a";
-  bCtx.fillRect(48, 40, 32, 52);
-  bCtx.strokeStyle = bootPalette.accent;
-  bCtx.lineWidth = 3.5;
-  for (let ly = 46; ly <= 84; ly += 9) {
-    bCtx.beginPath();
-    bCtx.moveTo(46, ly);
-    bCtx.lineTo(82, ly);
-    bCtx.stroke();
-  }
-  const bootTex = new THREE.CanvasTexture(bootCanvas);
-  bootTex.colorSpace = THREE.SRGBColorSpace;
-
-  const bootMat = new THREE.MeshStandardMaterial({ map: bootTex, roughness: 0.26, metalness: 0.14 });
-  const bootAccentMat = new THREE.MeshStandardMaterial({ color: bootPalette.accent, roughness: 0.30 });
-  const soleMat = new THREE.MeshStandardMaterial({ color: "#090d16", roughness: 0.24, metalness: 0.36 });
-  const studMat = new THREE.MeshStandardMaterial({ color: "#e2e8f0", metalness: 0.64, roughness: 0.22 });
-
-  const jerseyTex = createJerseyTextures(
+  // One canvas atlas per athlete (kit, number, name, face, skin, hair, boots) on one shared UV layout.
+  const atlasCanvas = paintFootballerAtlas({
     kit,
-    isReferee ? "" : shirtNumber,
-    isReferee ? "" : surname,
-    isReferee ? "REF" : clubShort
-  );
-  const torsoMats = [
-    new THREE.MeshStandardMaterial({
-      map: jerseyTex.front,
-      normalMap: SHARED_CLOTH_NORMAL,
-      normalScale: clothNormScale,
-      roughness: 0.58,
-    }),
-    new THREE.MeshStandardMaterial({
-      map: jerseyTex.back,
-      normalMap: SHARED_CLOTH_NORMAL,
-      normalScale: clothNormScale,
-      roughness: 0.58,
-    }),
-  ];
+    shirtNumber: isReferee ? "" : shirtNumber,
+    surname: isReferee ? "" : surname,
+    clubShort: isReferee ? "REF" : clubShort,
+    isGk,
+    isReferee,
+    side,
+    skinHex: likeness.skinHex,
+    hairHex: likeness.hairHex,
+    hairStyle: likeness.style,
+    beard: likeness.beard,
+    faceSeed,
+    bootUpper: bootPalette.upper,
+    bootAccent: bootPalette.accent,
+    wristTape,
+  });
+  const atlasTex = new THREE.CanvasTexture(atlasCanvas);
+  atlasTex.colorSpace = THREE.SRGBColorSpace;
+  atlasTex.anisotropy = 4;
+  const bodyMat = createFootballerBodyMaterial(atlasTex, isGk);
+  // The normal and surface-mask maps are shared by every player (one UV layout): keep them alive
+  // when an actor is disposed (substitution, new match).
+  retainGpu(bodyMat.normalMap);
+  retainGpu(bodyMat.roughnessMap);
 
   const root = new THREE.Group();
   const bodyScaleGroup = new THREE.Group();
   root.add(bodyScaleGroup);
 
-  // --- Construct 18-Bone Hierarchical Skeleton in Bind Pose ---
-  const bones = Array.from({ length: 18 }, () => new THREE.Bone());
+  // --- 18-bone skeleton in bind pose (+ 8 glove finger bones for keepers) ---
+  const bones = Array.from({ length: isGk ? 26 : 18 }, () => new THREE.Bone());
   bones[B_ROOT].position.set(0, 0, 0);
   bones[B_HIPS].position.set(0, HIPS_BIND_Y, 0);
   bones[B_SPINE].position.set(0, 0.14, 0); // y = 1.085
   bones[B_CHEST].position.set(0, 0.20, 0); // y = 1.285
   bones[B_NECK].position.set(0, 0.195, 0); // y = 1.480
-  bones[B_HEAD].position.set(0, 0.054, 0); // Athletic neck height (eliminates giraffe-neck!)
+  bones[B_HEAD].position.set(0, 0.054, 0); // y = 1.534
 
-  bones[B_SH_L].position.copy(SH_SOCKET_L); // (+0.186, 1.410, 0)
-  bones[B_EL_L].position.set(0, -UPPER_ARM_LEN, 0); // y = 1.155
-  bones[B_WRIST_L].position.set(0, -LOWER_ARM_LEN, 0); // y = 0.920
-  bones[B_SH_R].position.copy(SH_SOCKET_R); // (-0.186, 1.410, 0)
+  bones[B_SH_L].position.copy(SH_SOCKET_L);
+  bones[B_EL_L].position.set(0, -UPPER_ARM_LEN, 0);
+  bones[B_WRIST_L].position.set(0, -LOWER_ARM_LEN, 0);
+  bones[B_SH_R].position.copy(SH_SOCKET_R);
   bones[B_EL_R].position.set(0, -UPPER_ARM_LEN, 0);
   bones[B_WRIST_R].position.set(0, -LOWER_ARM_LEN, 0);
 
-  bones[B_HIP_L].position.copy(HIP_SOCKET_L); // (+0.089, 0.922, 0)
-  bones[B_KNEE_L].position.set(0, -UPPER_LEG_LEN, 0); // y = 0.487
-  bones[B_ANKLE_L].position.set(0, -LOWER_LEG_LEN, 0); // y = 0.062
-  bones[B_HIP_R].position.copy(HIP_SOCKET_R); // (-0.089, 0.922, 0)
+  bones[B_HIP_L].position.copy(HIP_SOCKET_L);
+  bones[B_KNEE_L].position.set(0, -UPPER_LEG_LEN, 0);
+  bones[B_ANKLE_L].position.set(0, -LOWER_LEG_LEN, 0);
+  bones[B_HIP_R].position.copy(HIP_SOCKET_R);
   bones[B_KNEE_R].position.set(0, -UPPER_LEG_LEN, 0);
   bones[B_ANKLE_R].position.set(0, -LOWER_LEG_LEN, 0);
 
@@ -4073,184 +2832,46 @@ function createFootballerActor(spec) {
   bones[B_HIP_R].add(bones[B_KNEE_R]);
   bones[B_KNEE_R].add(bones[B_ANKLE_R]);
 
-  bodyScaleGroup.add(bones[B_ROOT]);
-  bodyScaleGroup.updateMatrixWorld(true);
-
-  const skeleton = new THREE.Skeleton(bones);
-  const identityBind = new THREE.Matrix4();
-
-  // 1. Continuous Skinned Jersey Torso (with untucked hem & cloth tension normalMap)
-  const torsoMesh = new THREE.SkinnedMesh(SHARED_GEO.skinnedTorso, torsoMats);
-  torsoMesh.castShadow = true;
-  torsoMesh.receiveShadow = true;
-  torsoMesh.frustumCulled = false;
-  torsoMesh.bind(skeleton, identityBind);
-  bodyScaleGroup.add(torsoMesh);
-
-  // 2. Continuous Skinned Sleeves + Arms (with radioulnar forearm twist onto B_WRIST_L/R!)
-  const armsMesh = new THREE.SkinnedMesh(
-    isGk ? SHARED_GEO.skinnedArmsGk : SHARED_GEO.skinnedArmsOutfield,
-    [sleeveMat, trimMat, skinMat]
-  );
-  armsMesh.castShadow = true;
-  armsMesh.frustumCulled = false;
-  armsMesh.bind(skeleton, identityBind);
-  bodyScaleGroup.add(armsMesh);
-
-  // 3. Continuous Skinned Shorts + Quads + Knees + Calves
-  const lowerBodyMesh = new THREE.SkinnedMesh(SHARED_GEO.skinnedLowerBody, [
-    shortsMat,
-    skinMat,
-    sockBandMat,
-    sockMat,
-  ]);
-  lowerBodyMesh.castShadow = true;
-  lowerBodyMesh.receiveShadow = true;
-  lowerBodyMesh.frustumCulled = false;
-  lowerBodyMesh.bind(skeleton, identityBind);
-  bodyScaleGroup.add(lowerBodyMesh);
-
-  // Crisp Upright Front-Left Thigh Squad Number Patch (`IMG_0347.jpeg`, `IMG_0363.jpeg`!)
-  if (!isReferee && shirtNumber) {
-    const sNumTex = createShortsNumberTexture(kit, shirtNumber);
-    const sNumPatch = new THREE.Mesh(
-      SHARED_GEO.sNumPlane,
-      new THREE.MeshStandardMaterial({
-        map: sNumTex,
-        transparent: true,
-        alphaTest: 0.08,
-        roughness: 0.62,
-        depthWrite: false,
-      })
-    );
-    sNumPatch.position.set(0.012, -0.258, 0.098);
-    sNumPatch.rotation.x = -0.05;
-    sNumPatch.rotation.y = 0.14;
-    bones[B_HIP_L].add(sNumPatch);
-  }
-
-  // Apply FIFA 11 Personality+ Somatotype & Format Scale AFTER skeleton bind!
-  bodyScaleGroup.scale.set(soma.w * scale * gkW, soma.h * scale * gkH, soma.d * scale * gkW);
-
-  // Collar, Neck & Head (round 5: ANSUR II / Loomis proportions). The jersey collar rides the chest,
-  // the neck is a short thick cylinder tilted ~11 deg forward (enters the skull higher at the back),
-  // and the head assembly is an ellipsoid 0.66 H wide x 0.86 H deep (H = 0.236 m) whose chin sits
-  // ~0.36 H above the shoulder line instead of resting on the collar.
-  const collar = new THREE.Mesh(SHARED_GEO.collar, trimMat);
-  collar.position.set(0, 0.187, -0.008);
-  bones[B_CHEST].add(collar);
-
-  const neckMesh = new THREE.Mesh(SHARED_GEO.neck, skinMat);
-  neckMesh.position.set(0, 0.035, 0.004);
-  neckMesh.rotation.x = 0.19;
-  bones[B_NECK].add(neckMesh);
-
-  const headRig = new THREE.Group();
-  headRig.position.set(0, HEAD_RIG_OFFSET_Y, HEAD_RIG_OFFSET_Z);
-  headRig.scale.set(HEAD_RIG_SCALE_X, 1.0, HEAD_RIG_SCALE_Z);
-  bones[B_HEAD].add(headRig);
-
-  const headMesh = new THREE.Mesh(SHARED_GEO.head, headFaceMat);
-  headMesh.castShadow = true;
-  headRig.add(headMesh);
-
-  const nose = new THREE.Mesh(SHARED_GEO.nose, skinMat);
-  nose.position.set(0, -0.004, 0.098);
-  nose.scale.set(1 / HEAD_RIG_SCALE_X, 1, 1);
-  headRig.add(nose);
-
-  for (const sgn of [-1, 1]) {
-    const ear = new THREE.Mesh(SHARED_GEO.ear, skinMat);
-    ear.position.set(sgn * 0.090, -0.002, -0.004);
-    headRig.add(ear);
-  }
-
-  const hair = buildHairMesh(likeness.style, likeness.hairHex, kit.trim);
-  headRig.add(hair);
-
-  // Wrist-Articulated Semi-Pronated Hands & Spread/Curl-Capable GK Latex Gloves (`IMG_0358`, `IMG_0364`, `IMG_0366`)
-  const gloveTex = isGk ? createGkGloveTexture(kit.bootAccent || "#facc15", side) : null;
-  const gloveMat = isGk ? new THREE.MeshStandardMaterial({ map: gloveTex, roughness: 0.34 }) : null;
-  const tapeMat =
-    !isGk && !isReferee && (shirtNumber === 7 || shirtNumber === 10 || shirtNumber === 5 || shirtNumber % 3 === 1)
-      ? new THREE.MeshStandardMaterial({ color: "#f8fafc", roughness: 0.58 })
-      : null;
-
   const gkFingersL = [];
   const gkFingersR = [];
-
-  for (const [armIdx, wrBone] of [
-    [1, bones[B_WRIST_L]],
-    [-1, bones[B_WRIST_R]],
-  ]) {
-    if (isGk) {
-      const gloveGroup = new THREE.Group();
-      gloveGroup.position.set(0, -0.002, 0.0);
-      gloveGroup.scale.setScalar(1.12);
-      const cuff = new THREE.Mesh(SHARED_GEO.gkCuff, gloveMat);
-      cuff.position.set(0, 0.026, 0);
-      gloveGroup.add(cuff);
-      const palm = new THREE.Mesh(SHARED_GEO.gkGlove, gloveMat);
-      palm.position.set(0, -0.026, 0);
-      palm.castShadow = true;
-      gloveGroup.add(palm);
-      const fingerArr = armIdx > 0 ? gkFingersL : gkFingersR;
-      for (let f = 0; f < 4; f++) {
-        const fz = (1.5 - f) * 0.019;
-        const finger = new THREE.Mesh(SHARED_GEO.gkFinger, gloveMat);
-        finger.position.set(-armIdx * 0.004, -0.076, fz);
-        finger.rotation.x = -(1.5 - f) * 0.14; // Spread-finger shot-stopper fan (`IMG_0358`, `IMG_0364`)!
-        finger.rotation.z = -armIdx * 0.12; // Palm-ward cup modulated dynamically on catches!
-        gloveGroup.add(finger);
-        fingerArr.push(finger);
-      }
-      const thumb = new THREE.Mesh(SHARED_GEO.gkFinger, gloveMat);
-      thumb.position.set(-armIdx * 0.008, -0.030, 0.036);
-      thumb.rotation.x = -0.54;
-      thumb.rotation.z = -armIdx * 0.26;
-      gloveGroup.add(thumb);
-      wrBone.add(gloveGroup);
-    } else {
-      if (tapeMat) {
-        const tape = new THREE.Mesh(SHARED_GEO.wristTape, tapeMat);
-        tape.position.set(0, 0.016, 0);
-        wrBone.add(tape);
-      }
-      const handMesh = new THREE.Mesh(armIdx > 0 ? SHARED_GEO.handL : SHARED_GEO.handR, skinMat);
-      handMesh.position.set(0, 0, 0);
-      handMesh.castShadow = true;
-      wrBone.add(handMesh);
+  if (isGk) {
+    for (let f = 0; f < 4; f++) {
+      const fl = bones[B_GK_FINGER_L0 + f];
+      fl.position.set(-0.002, GK_FINGER_BASE_Y, GK_FINGER_FZ[f]);
+      bones[B_WRIST_L].add(fl);
+      gkFingersL.push(fl);
+      const fr = bones[B_GK_FINGER_R0 + f];
+      fr.position.set(0.002, GK_FINGER_BASE_Y, GK_FINGER_FZ[f]);
+      bones[B_WRIST_R].add(fr);
+      gkFingersR.push(fr);
     }
   }
 
-  // Flush-Sole 3D Cleats with Carbon Soleplate & 6 Metallic Studs (`IMG_0345`, `IMG_0354`, `IMG_0363`)
-  for (const ankleBone of [bones[B_ANKLE_L], bones[B_ANKLE_R]]) {
-    const cleat = new THREE.Mesh(SHARED_GEO.cleat, bootMat);
-    cleat.position.set(0, 0, 0.018);
-    cleat.castShadow = true;
-    ankleBone.add(cleat);
+  bodyScaleGroup.add(bones[B_ROOT]);
+  bodyScaleGroup.updateMatrixWorld(true);
+  const skeleton = new THREE.Skeleton(bones);
 
-    const sole = new THREE.Mesh(SHARED_GEO.solePlate, soleMat);
-    sole.position.set(0, -0.050, 0.036);
-    ankleBone.add(sole);
+  // The whole athlete is one skinned mesh with one material: one draw call (+1 shadow pass).
+  const bodyGeo = retainGpu(buildFootballerBodyGeometry({ isGk, hairStyle: likeness.style }));
+  const bodyMesh = new THREE.SkinnedMesh(bodyGeo, bodyMat);
+  bodyMesh.castShadow = true;
+  bodyMesh.receiveShadow = true;
+  bodyMesh.bind(skeleton, new THREE.Matrix4());
+  // Generous fixed bounds (dives, slides, raised arms) so off-screen players are culled without
+  // re-skinning every vertex on the CPU for a bounding sphere.
+  bodyMesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.9, 0), 2.1);
+  bodyScaleGroup.add(bodyMesh);
 
-    const stripe = new THREE.Mesh(SHARED_GEO.bootStripe, bootAccentMat);
-    stripe.position.set(0, -0.025, 0.03);
-    ankleBone.add(stripe);
-
-    for (const [sx, sz] of [
-      [-0.022, -0.048],
-      [0.022, -0.048],
-      [-0.024, 0.042],
-      [0.024, 0.042],
-      [-0.020, 0.106],
-      [0.020, 0.106],
-    ]) {
-      const st = new THREE.Mesh(SHARED_GEO.stud, studMat);
-      st.position.set(sx, -0.055, sz);
-      ankleBone.add(st);
+  if (isGk) {
+    // Spread-finger shot-stopper fan; the animator drives the curl (rotation.z) every frame.
+    for (let f = 0; f < 4; f++) {
+      gkFingersL[f].rotation.set(-(1.5 - f) * 0.14, 0, -0.12);
+      gkFingersR[f].rotation.set(-(1.5 - f) * 0.14, 0, 0.12);
     }
   }
+
+  // Apply FIFA 11 Personality+ somatotype & format scale AFTER the skeleton bind.
+  bodyScaleGroup.scale.set(soma.w * scale * gkW, soma.h * scale * gkH, soma.d * scale * gkW);
 
   // Ground Contact Shadow & Minimalist EA FIFA 10–12 Broadcast Floor Indicators (`IMG_0350.webp`)
   const contactShadow = new THREE.Mesh(
@@ -4332,10 +2953,8 @@ function createFootballerActor(spec) {
     bones,
     gkFingersL,
     gkFingersR,
-    skinMat,
-    shortsMat,
-    sockMat,
-    baseSocksColor: new THREE.Color(kit.socks),
+    bodyMesh,
+    bodyUniforms: bodyMat.userData.bodyUniforms,
     dirtLevel: 0,
     sweatLevel: 0,
     ctrlRing,
@@ -4398,8 +3017,6 @@ const _dynPoleL = new THREE.Vector3();
 const _dynPoleR = new THREE.Vector3();
 const _elPoleL = new THREE.Vector3();
 const _elPoleR = new THREE.Vector3();
-const _mudTint = new THREE.Color("#5c5332");
-const _whiteTint = new THREE.Color("#ffffff");
 
 const _tmpFootL = new THREE.Vector3();
 const _tmpFootR = new THREE.Vector3();
@@ -4425,6 +3042,26 @@ const _pinLocalTmp = new THREE.Vector3();
 const _auxVecA = new THREE.Vector3();
 const _auxVecB = new THREE.Vector3();
 
+// Gait timing. One stride cycle (2*pi of stridePhase) is two steps. Cycle length grows with speed
+// (walk ~1.4 m @ 1.2 m/s, jog ~2 m @ 3 m/s, run ~2.6 m @ 5 m/s, sprint ~3.3 m @ 7.5 m/s: 0.9 /
+// 1.5 / 1.9 / 2.25 cycles per second, i.e. 4.5 steps/s at a sprint), and the stance share of the
+// cycle (duty factor) drops from 0.5 when walking to 0.3 at a sprint, so long running strides do
+// not need the planted foot to reach far in front of / behind the hips. The stance foot travels
+// exactly duty * cycleLength relative to the body, which is what the body covers while it is down.
+function gaitCycleLength(speed, backBlend, strafeRatio) {
+  return (0.8 + 0.42 * speed - 0.011 * speed * speed) * (1 - 0.22 * backBlend - 0.26 * strafeRatio);
+}
+function gaitDutyFactor(speed, backBlend, strafeRatio) {
+  return 0.5 - 0.2 * smoothstep(1.8, 6.5, speed) * (1 - backBlend) * (1 - strafeRatio * 0.8);
+}
+// Warps a stride phase so stance [0, 2*pi*duty) maps to [0, pi) and swing to [pi, 2*pi): sin/cos of
+// the result keep their walking meaning (cos = 1 at heel strike, -1 at toe-off) for any duty factor.
+function gaitWarpPhase(phase, duty) {
+  const p = ((phase % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+  const st = Math.PI * 2 * duty;
+  return p < st ? (p / st) * Math.PI : Math.PI + ((p - st) / (Math.PI * 2 - st)) * Math.PI;
+}
+
 /**
  * 4-Way Velocity-Decomposed Football Gait Trajectory:
  * Blends forward walk/jog/sprint, retro backpedal (`vFwd < 0`), and wide-base lateral
@@ -4441,7 +3078,8 @@ function evaluateDirectionalFootTarget(
   isGk,
   pivotWeight,
   outVec,
-  locoFloor = 0
+  locoFloor = 0,
+  bodyScale = 1
 ) {
   const locoWeight = Math.max(pivotWeight * 0.55, smoothstep(0.04, 0.68, speed), locoFloor);
   const strafeRatio = speed > 0.12 ? Math.abs(vLat) / speed : 0;
@@ -4456,15 +3094,18 @@ function evaluateDirectionalFootTarget(
     return idlePitch;
   }
 
-  const p = ((phase % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+  const duty = gaitDutyFactor(speed, backBlend, strafeRatio);
+  const p = gaitWarpPhase(phase, duty);
   const dirZ = speed > 0.12 ? vFwd / speed : 0;
   const dirX = speed > 0.12 ? vLat / speed : 0;
 
   const baseWidth =
     sideSign *
     ((isGk ? 0.142 + gkAlert * 0.025 : 0.095) + strafeRatio * (isGk ? 0.055 : 0.045));
+  // Stance travel matches the ground covered while the foot is down (duty * cycle length), in
+  // body units (the body group is scaled by the somatotype).
   const halfSpan =
-    Math.min(0.56, (0.13 + speed * (0.062 - backBlend * 0.016 - strafeRatio * 0.014))) *
+    Math.min(0.5, (0.5 * duty * gaitCycleLength(Math.max(0.2, speed), backBlend, strafeRatio)) / Math.max(0.5, bodyScale)) *
     locoWeight;
   const spanZ = dirZ * halfSpan;
   const spanX = dirX * halfSpan * 0.74;
@@ -4561,7 +3202,7 @@ function applyWorldFootPin(
     pin.active = false;
     return 0;
   }
-  const p = ((phase % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+  const p = gaitWarpPhase(phase, actor.gaitDuty || 0.5);
   const stanceStart = 0.05 * Math.PI;
   const stanceEnd = 0.80 * Math.PI;
   if (p < stanceStart || p > stanceEnd) {
@@ -4675,7 +3316,14 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
     // SmoothDamp (critically damped, velocity-continuous). Peak angular acceleration on a facing
     // step scales with 1/smoothTime^2, so off-ball AI players use a slightly longer time than the
     // user-controlled player (who keeps the snappier 0.058 s response).
-    dampAngle(actor, "smoothYaw", targetYaw, isControlled ? YAW_SMOOTH_CTRL_S : YAW_SMOOTH_AI_S, dt);
+    dampAngle(
+      actor,
+      "smoothYaw",
+      targetYaw,
+      isControlled ? YAW_SMOOTH_CTRL_S : YAW_SMOOTH_AI_S,
+      dt,
+      isControlled ? YAW_MAX_RATE_CTRL : YAW_MAX_RATE_AI
+    );
   }
   const yawRate = discontinuousMove
     ? 0
@@ -4837,12 +3485,11 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
   if (!actor.isReferee) {
     if (speed > 3.2 && actor.sweatLevel < 1.0) {
       actor.sweatLevel = Math.min(1.0, actor.sweatLevel + dt * 0.015);
-      actor.skinMat.roughness = 0.60 - actor.sweatLevel * 0.16;
+      actor.bodyUniforms.uSweat.value = actor.sweatLevel;
     }
     if ((action === 3 || action === 5 || action === 4) && actor.dirtLevel < 0.36) {
       actor.dirtLevel = Math.min(0.36, actor.dirtLevel + dt * 0.28);
-      actor.shortsMat.color.copy(_whiteTint).lerp(_mudTint, actor.dirtLevel);
-      actor.sockMat.color.copy(actor.baseSocksColor).lerp(_mudTint, actor.dirtLevel * 0.75);
+      actor.bodyUniforms.uDirt.value = actor.dirtLevel;
     }
   }
 
@@ -5012,8 +3659,8 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
 
   // Distance-Locked Stride Phase Integration + Stationary Turn-in-Place Cleat Pivot Stepping!
   const pivotWeight = speed < 0.35 ? smoothstep(1.1, 3.8, Math.abs(yawRate)) : 0;
-  const dirStrideLen =
-    (1.04 + speed * 0.22) * (1 - 0.22 * backBlend - 0.26 * strafeRatio);
+  const dirStrideLen = gaitCycleLength(speed, backBlend, strafeRatio);
+  actor.gaitDuty = gaitDutyFactor(speed, backBlend, strafeRatio);
   if (speed > 0.04) {
     actor.stridePhase =
       (actor.stridePhase + ((speed * dt) / Math.max(0.55, dirStrideLen)) * Math.PI * 2) %
@@ -5023,10 +3670,14 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
   } else if (locoWeight > 0.05) {
     // Decel settle: finish the current step in place while the run pose releases, instead of
     // freezing the feet mid-swing when the root stops.
-    actor.stridePhase = (actor.stridePhase + Math.PI * 2 * 1.7 * locoWeight * dt) % (Math.PI * 2);
+    actor.stridePhase = (actor.stridePhase + Math.PI * 2 * 1.3 * locoWeight * dt) % (Math.PI * 2);
   }
 
-  const s = Math.sin(actor.stridePhase);
+  // s / gc: sine / cosine of the duty-warped left-leg phase (gc = +1 left heel strike, left foot
+  // forward; -1 left toe-off, left foot back; s = +1 left mid-stance).
+  const gaitPhaseW = gaitWarpPhase(actor.stridePhase, actor.gaitDuty);
+  const s = Math.sin(gaitPhaseW);
+  const gc = Math.cos(gaitPhaseW);
   const gkAlert = actor.isGk ? 1.0 - smoothstep(9.0, 26.0, ballDistHoriz) : 0;
   const gkHoldingBall =
     actor.isGk && (gkHoldTicks > 0 || (isBallCarrier && ballZ > 0.42 && action === 0));
@@ -5349,8 +4000,9 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
       baseHipY -= 0.028 * Math.max(chargeCockBlend, whipArc);
     }
 
+    const bounceRun = smoothstep(1.6, 3.6, speed);
     const runBounce =
-      -Math.cos(actor.stridePhase * 2) *
+      -Math.cos(gaitPhaseW * 2) * (1 - 2 * bounceRun) *
       0.034 *
       locoWeight *
       (1 - strafeRatio * 0.35) *
@@ -5363,7 +4015,7 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
     const pelvisYaw =
       action === 2
         ? 0.26
-        : -s * 0.13 * locoWeight * (1 - strafeRatio * 0.45) * Math.min(1, speedNorm + 0.22);
+        : -gc * 0.13 * locoWeight * (1 - strafeRatio * 0.45) * Math.min(1, speedNorm + 0.22);
     const pelvisHipDrop = s * 0.048 * locoWeight * Math.min(1, speedNorm + 0.2);
     const kickBank =
       -actor.activeKickFoot *
@@ -5378,7 +4030,7 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
     spineRx =
       springPitch * 0.42 +
       (actor.isGk ? 0.13 * gkAlert * (1 - locoWeight * 0.5) : inWall ? 0.08 : 0.045);
-    spineRy = s * 0.12 * locoWeight * Math.min(1, speedNorm + 0.25);
+    spineRy = gc * 0.12 * locoWeight * Math.min(1, speedNorm + 0.25);
     spineRz = -pelvisHipDrop * 0.45 + kickBank * 0.5;
 
     let airChestRx = null;
@@ -5705,7 +4357,8 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
       actor.isGk,
       pivotWeight,
       _tmpFootL,
-      actor.smoothLoco || 0
+      actor.smoothLoco || 0,
+      actor.bodyScaleGroup.scale.y
     );
     pitchR = evaluateDirectionalFootTarget(
       actor.stridePhase + Math.PI,
@@ -5718,7 +4371,8 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
       actor.isGk,
       pivotWeight,
       _tmpFootR,
-      actor.smoothLoco || 0
+      actor.smoothLoco || 0,
+      actor.bodyScaleGroup.scale.y
     );
 
     // Map gait foot targets onto the banked world turf plane before foot-pinning & overrides
@@ -6211,10 +4865,10 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
       const readyY = 0.94 + gkAlert * 0.045 + idleBreathe * 1.5;
       const readyZ = 0.23 + gkAlert * 0.095;
 
-      const swingZ_L = -s * 0.26 * runCarrier;
-      const swingZ_R = s * 0.26 * runCarrier;
-      const swingY_L = Math.max(0, -s) * 0.11 * runCarrier;
-      const swingY_R = Math.max(0, s) * 0.11 * runCarrier;
+      const swingZ_L = -gc * 0.26 * runCarrier;
+      const swingZ_R = gc * 0.26 * runCarrier;
+      const swingY_L = Math.max(0, -gc) * 0.11 * runCarrier;
+      const swingY_R = Math.max(0, gc) * 0.11 * runCarrier;
 
       _tmpHandL.set(
         readyX * (1 - runCarrier * 0.2),
@@ -6249,9 +4903,9 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
     );
     const amp = (0.14 + speedNorm * 0.22) * locoWeight * (1 - backBlend * 0.25);
 
-    // Note: Left leg forward (`s > 0`) -> Right arm swings forward (`+Z`), Left arm swings back (`-Z`)!
-    const fwdSwingL = -s;
-    const fwdSwingR = s;
+    // Left foot forward (`gc > 0`) -> right arm swings forward (`+Z`), left arm back (`-Z`).
+    const fwdSwingL = -gc;
+    const fwdSwingR = gc;
 
     // Idle: ~6-8 deg shoulder abduction so the hands clear the shorts; run carriage stays near the ribs.
     const baseHandX = 0.215 + cutFlare + (1 - locoWeight) * 0.022;

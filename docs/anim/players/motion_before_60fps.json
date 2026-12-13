@@ -1,0 +1,81 @@
+{
+ "frames": 1800,
+ "teleports": 0,
+ "yawStepDeg": {
+  "mean": 1.701,
+  "p95": 9.994,
+  "p99": 15.543,
+  "max": 21.56,
+  "maxAt": [
+   1136,
+   9
+  ]
+ },
+ "yawStepMovingDeg": {
+  "p95": 11.35,
+  "p99": 15.909
+ },
+ "framesYawGt45": 0,
+ "framesYawGt30": 0,
+ "framesYawGt20": 5,
+ "perActorMaxYawStepDeg": {
+  "0": 17.6,
+  "1": 16.6,
+  "2": 17.3,
+  "3": 16.1,
+  "4": 21.4,
+  "5": 0.3,
+  "6": 18.1,
+  "7": 18.4,
+  "8": 18.1,
+  "9": 21.6
+ },
+ "yawAccRadS2": {
+  "p95": 129.769,
+  "p99": 200.642
+ },
+ "plantedFootSlipMs": {
+  "mean": 0.512,
+  "p50": 0.048,
+  "p95": 2.943
+ },
+ "plantedFootSlipMovingMs": {
+  "mean": 1.18,
+  "p95": 4.266
+ },
+ "plantedSlideDistM": 140.54,
+ "plantedSlideDistMovingM": 122.26,
+ "plantedFootFrames": 16484,
+ "plantedSlideMmPerPlantedFrame": 8.53,
+ "skateRatioMoving": {
+  "mean": 0.309,
+  "p95": 1.183
+ },
+ "standingFootChurnMs": {
+  "mean": 0.168,
+  "p95": 0.895,
+  "frames": 2884
+ },
+ "strideHzBySpeed": {
+  "0.5-2": 1.183,
+  "2-4": 1.91,
+  "4-6": 2.514,
+  "6+": 2.999
+ },
+ "armLegSagittalCorr": {
+  "left": 0.611,
+  "right": 0.613,
+  "n": 8993
+ },
+ "torsoBoneAccRadS2": {
+  "p95": 40.406,
+  "p99": 52.281,
+  "popsGt900": 0
+ },
+ "kneeAccRadS2": {
+  "p95": 697.132,
+  "p99": 1200.087
+ },
+ "consoleErrors": [],
+ "consoleErrorCount": 0
+}
