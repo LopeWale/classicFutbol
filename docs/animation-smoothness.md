@@ -155,3 +155,57 @@ reversals (19/1000) are what remains in the yaw pop count after the damping chan
   in attract mode, so it is not covered by the harness); a short fade on switch would help.
 - Knee angular acceleration remains the noisiest bone signal (~950 rad/s^2 p95 at 60 fps); a
   dedicated pass on the swing-phase heel fold curve would be the next step.
+
+## Player model and gait (renderer only)
+
+### Body
+
+`host/psfc_host/web/static/footballer_body.js` builds each athlete as **one skinned mesh with one
+material** on the existing 18-bone skeleton (keepers add 8 glove finger bones, driven through
+`gkFingersL/R` as before). Every part (shirt with rolled collar and folded hem, set-in sleeves or
+keeper long sleeves, arms with curled hands and thumbs or padded gloves, shorts whose two legs meet
+on the mid-plane above the crotch, thighs / knees / calves with muscle shape, socks with a
+turned-down band, lofted boots with six studs, neck, sculpted head with nose / brow / lips / chin,
+ears, hair as a shell with per-style thickness) is lofted from spline-interpolated cross-sections at
+bind pose. Normals are accumulated over coincident positions, so they stay smooth across UV seams.
+All parts share one UV layout: one 1024x512 canvas per player (kit, number, name, crest, face,
+skin tone, facial hair, hair colour, boots) plus shared normal and surface-mask maps (fabric weave
+and folds, sock ribbing, hair strands; roughness, metal, dirt and sweat masks). The material is a
+`MeshPhysicalMaterial` with a tinted sheen (fabric / skin rim) and two uniforms for dirt and sweat.
+Kit colours, numbers, names, boot colourways and wrist-tape rules are unchanged.
+
+Budget: 11.5-12.1k triangles per player (checked for every variant by
+`tests/footballer_body.test.mjs`), 1 draw call + 1 shadow pass per player (was 33-59 meshes).
+
+5v5 match, TELE camera, same frame, `renderer.info.render` over the whole frame (shadow pass
+included; the stadium is most of it): **577 -> 135 draw calls** (frame 300), **693 -> 152**
+(frame 900); triangles 620k -> 674k and 644k -> 699k (players are ~11.7k each, were ~9.5-11.5k).
+
+### Gait and turning (`engine3d.js`)
+
+- Stride timing: cycle length `0.8 + 0.42 v - 0.011 v^2` m (was `1.04 + 0.22 v`), and a duty
+  factor falling from 0.5 (walk) to 0.3 (sprint). The stance foot now travels exactly
+  `duty * cycleLength` relative to the body, i.e. the ground covered while it is planted
+  (`gaitCycleLength`, `gaitDutyFactor`, `gaitWarpPhase`). Cadence at 6+ m/s 3.0 -> 2.4 cycles/s.
+- Arms and pelvis follow the leg's fore-aft position (`cos` of the warped phase) instead of
+  `sin(stridePhase)`, which was a quarter cycle off: arms now swing opposite to the same-side leg.
+- Hip bob: high at mid-stance when walking, low at mid-stance when running.
+- Facing: SmoothDamp with a turn-rate cap (10 rad/s AI, 13 rad/s controlled player).
+
+Measured on the same recorded 5v5 exhibition match (virtual clock, seeded, 30 s, 10 players;
+`docs/anim/players/motion_*.json`):
+
+| metric | 60 fps before | 60 fps after | 30 fps before | 30 fps after |
+|---|---|---|---|---|
+| largest frame-to-frame root yaw change (deg) | 21.6 | **10.9** | 42.1 | **19.3** |
+| frames with yaw change > 45 / > 30 / > 20 deg | 0 / 0 / 5 | 0 / 0 / **0** | 0 / 108 / 439 | 0 / **0** / **0** |
+| planted-foot slip while moving, mean / p95 (m/s) | 1.18 / 4.27 | **0.81 / 3.00** | 0.83 / 3.19 | **0.65 / 2.67** |
+| planted-foot slide per planted frame (mm) | 8.5 | **5.7** | 11.4 | **8.8** |
+| same-side arm vs thigh swing correlation (L / R) | +0.61 / +0.61 | **-0.75 / -0.66** | +0.60 / +0.60 | **-0.75 / -0.68** |
+| stride cycles/s at 2-4 / 4-6 / 6+ m/s | 1.91 / 2.51 / 3.00 | 1.67 / 2.05 / 2.44 | same | same |
+| torso bone accel p95 / p99 (rad/s^2) | 40.4 / 52.3 | 37.2 / 46.7 | 38.3 / 44.3 | 33.4 / 41.8 |
+| knee accel p95 (rad/s^2) | 697 | 639 | 617 | 502 |
+
+Attract match, `tests/anim/anim_harness.js` (60 / 40 fps): yaw accel p95 140.6 -> 108.7 /
+132.8 -> 98.9 rad/s^2, planted-foot skate mean 1.1 -> 0.8 / 0.9 -> 0.6 m/s, skate pops
+1191 -> 440 / 549 -> 224, yaw pops 8 -> 5 / 3 -> 0, 0 console errors.
