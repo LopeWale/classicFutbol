@@ -564,6 +564,23 @@ pub struct AiMoveIntent {
     pub trigger_dive: Option<DiveTrigger>,
 }
 
+/// The control touch: ticks a carrier needs on the ball before he plays a pass he is not forced
+/// into. FIFA 11's first fix was "ping-pong passing" (EA, "Personality goes a long way"): with Pro
+/// Passing "you won't get many chances at first-time passing ... taking a slight touch by stopping
+/// the ball should give a better outcome" (PlayStation LifeStyle review) and players "take the ball
+/// into their stride before getting another pass away" (Footy Boots review). In 4v4 free play the
+/// second touch follows the first after 0.93 s on average and 0.35 s at the quickest, with 2.39
+/// touches per possession (J. Human Kinetics 2025, touch restrictions in small-sided games); 3v3
+/// players keep the ball about 2 s over three touches (Christopher et al. 2016). The quickest
+/// measured touch (0.35 s) is the best dribbler's; 0.5 s at Dribbling 70, 0.65 s at 40.
+/// An opponent this close can tackle before the control touch is finished: one 0.6 m step plus the
+/// standing tackle's boot reach (`sim::STAND_TACKLE_BOOT_REACH_MM`, 0.59 m).
+const FIRST_TIME_TACKLE_MM: i64 = 1_200;
+
+pub fn control_touch_ticks(attrs: &crate::PlayerAttributes) -> u16 {
+    (21 + (99 - i64::from(attrs.dribbling)).max(0) * 3 / 10) as u16
+}
+
 /// Power-bar curve of a pass (`execute_kick`'s `pref_dist`): an empty bar aims 4.5 m, a full bar
 /// 33 m. The footballer's leg, the same in every format (the former 5v5 curve was 3.8 + 22.5 m).
 pub const PASS_POWER_BASE_MM: i64 = 4_500;
@@ -2266,6 +2283,25 @@ pub fn best_ball_intercept_for_player(
     best_intercept_from_waypoints(p, &waypoints, idx == 0)
 }
 
+/// Ticks for `p` to meet a ball an opponent is carrying, on the carrier's present heading: the
+/// earliest look-ahead at which he reaches the ball's predicted place in time. A pursuit, so the
+/// defender in the carrier's path is quick and the one he has just beaten, chasing from behind, is
+/// slow: the cover steps out when the first defender is beaten (FIFA Training Centre futsal
+/// manual, diamond defence: "If player 2 is beaten in the 1v1, player 4 will be ready to defend").
+/// With a standing carrier this is the plain time to the ball.
+pub fn carried_ball_intercept_ticks(state: &MatchState, p: &crate::state::PlayerState) -> u32 {
+    const STEP: u32 = 6;
+    const HORIZON: u32 = 90;
+    let mut t = STEP;
+    loop {
+        let need = estimate_ticks_to_point(p, predict_ball_xy_at_ticks(state, t));
+        if need <= t || t >= HORIZON {
+            return need.max(t.min(need + STEP));
+        }
+        t += STEP;
+    }
+}
+
 /// A declined chance is shot after all when no pass recycles it and an opponent is this close.
 const DECLINED_SHOT_PRESS_MM: i64 = 2_500;
 /// Use it or lose it: a pressed carrier with no pass shoots a below-gate chance at least this good
@@ -3486,6 +3522,8 @@ fn virtual_user_frame(
         // The shot a declined chance would have been: taken after all when the chance cannot be
         // recycled by a pass (`declined_shot` below), never carried closer to goal.
         let mut declined_frame: Option<InputFrame> = None;
+        // How close an opponent must be before that shot is taken after all.
+        let mut declined_press_mm = DECLINED_SHOT_PRESS_MM;
         // Shooting patience (FIFA's Chance Creation: Shooting "Little"): having passed up a chance,
         // the team keeps the ball and takes only a sure chance until the ball has gone back out of
         // range or `SHOT_PATIENCE_BEATS` of the virtual user's decision beats have gone by. Every
@@ -3556,7 +3594,11 @@ fn virtual_user_frame(
                     && dist_to_goal <= Fp::from_milli(PRESSED_SHOT_MAX_MM)
                     && nearest_opp_dist < Fp::from_milli(DECLINED_SHOT_PRESS_MM)
                 {
+                    // Kept in hand until the tackle is about to land: with a defender near but not
+                    // on him he recycles it or works a better chance (in 5v5 this branch took 53 of
+                    // 75 shots, from 12-16 m with a man within 2.5 m: half of all possessions).
                     declined_frame = Some(shot_frame);
+                    declined_press_mm = FIRST_TIME_TACKLE_MM;
                 }
                 if !(through_traffic && q_raw < q_sure) {
                     let will = if q_raw >= q_sure {
@@ -3696,6 +3738,14 @@ fn virtual_user_frame(
             let in_own_half = prog_x < Fp::ZERO;
             let offside_zone_mm = crate::referee::RulesProfile::of(state).offside_zone_mm(&state.format);
             let onside_limit_proj = compute_onside_limit_x(state, side).to_milli() * attack_sign;
+            // The opponents' last line: their deepest outfielder (with or without the offside law).
+            let last_line_proj = state.players[side.opponent().index()]
+                .iter()
+                .skip(1)
+                .filter(|o| !o.sent_off)
+                .map(|o| o.pos.x.to_milli() * attack_sign)
+                .max()
+                .unwrap_or(i64::MAX / 4);
             let recent_passer_id = state
                 .ball
                 .assist_candidate
@@ -3705,7 +3755,8 @@ fn virtual_user_frame(
 
             let tti_safety_ticks: i32 = lp.pass_safety_ticks;
 
-            let mut best_pass: Option<(Vec2, Fp, u16, usize)> = None;
+            // (aim, score, button, receiver, progress part of the score, safe released-runner ball)
+            let mut best_pass: Option<(Vec2, Fp, u16, usize, bool)> = None;
             // The safest square or backward ground pass (recycling a declined chance).
             let mut best_back: Option<(Vec2, i32, usize)> = None;
             // Committed runners (round 4): evaluated at their post-release look-ahead, so the pass
@@ -3774,7 +3825,20 @@ fn virtual_user_frame(
                     || mate_proj <= offside_zone_mm
                     || mate_proj <= my_proj + 100
                     || mate_proj <= onside_limit_proj + 100;
+                // A through ball is played into space for a team-mate to run on to: only to one on a
+                // committed run or already running forward (> THROUGH_RUNNER_MM_S toward goal). It
+                // was offered to every team-mate, a standing one assumed to run forward, and as the
+                // point 5.2 m ahead of him out-scored his feet, 46% of CPU passes went into empty
+                // space ahead of players who were not running (5v5, 32 matches).
+                // A committed run (the run arbiter's run in behind) qualifies as it stands; any other
+                // forward mover only when the lead point is level with or beyond the opponents'
+                // deepest outfielder. A forward run in front of the defence is served to feet.
+                let forward_speed = mate.vel.x.mul(Fp::from_int(attack_sign as i32));
+                let in_behind = raw_through.x.to_milli() * attack_sign >= last_line_proj - THROUGH_BEHIND_SLACK_MM;
+                let running_in_behind = committed_end.is_some()
+                    || (forward_speed > Fp::from_milli(THROUGH_RUNNER_MM_S) && in_behind);
                 let can_try_through = m_idx != 0
+                    && running_in_behind
                     && sees_option(state, side, lp, me.attributes.vision(), m_idx, 3)
                     && through_in_bounds
                     && through_onside
@@ -3905,14 +3969,13 @@ fn virtual_user_frame(
                     };
 
                     let runner_bonus = if runner_safe && runner_pass_ok { RUNNER_KILLER_BONUS } else { Fp::ZERO };
-                    let score = forward_gain.mul(Fp::from_milli(880))
-                        + x_threat_gain
-                        + space_bonus
-                        + tti_bonus
-                        + through_bonus
-                        + runner_bonus
+                    // Progress: what the pass gains toward goal. The receiver's space and the race
+                    // margin rank the options but are no reason to pass by themselves.
+                    let score = forward_gain.mul(Fp::from_milli(880)) + x_threat_gain + through_bonus + runner_bonus
                         - return_pen
-                        - gk_pen;
+                        - gk_pen
+                        + space_bonus
+                        + tti_bonus;
 
                     let btn = if can_loft_switch {
                         BTN_LOB
@@ -3922,8 +3985,8 @@ fn virtual_user_frame(
                         BTN_PASS
                     };
 
-                    if best_pass.is_none_or(|(_, bs, _, _)| score > bs) {
-                        best_pass = Some((lane_dir, score, btn, m_idx));
+                    if best_pass.is_none_or(|(_, bs, _, _, _)| score > bs) {
+                        best_pass = Some((lane_dir, score, btn, m_idx, runner_safe && runner_pass_ok));
                     }
                     if ground_safe
                         && !is_through_cand
@@ -3947,10 +4010,22 @@ fn virtual_user_frame(
             let open_carry_lane =
                 free_space_ahead >= Fp::from_milli(7_400) && nearest_opp_dist >= Fp::from_milli(3_400);
 
-            if let Some((aim_dir, score, btn, target_idx)) = best_pass {
-                let killer_ball = score > Fp::from_milli(if open_carry_lane { 8_200 } else { 4_600 });
-                let pressured_progression = moderate_pressure && score > Fp::from_milli(2_200);
-                let safe_recycle = (tight_pressure || declined_shot) && score > Fp::from_milli(-1_800);
+            // The control touch (`control_touch_ticks`): a carrier takes the ball into his stride
+            // before the next pass. Only a closing opponent or a released runner's through ball is
+            // played first time.
+            let settled = state.ball.owner_ticks >= control_touch_ticks(&me.attributes);
+            if let Some((aim_dir, score, btn, target_idx, runner_ball)) = best_pass {
+                let killer_ball = (settled || runner_ball)
+                    && score > Fp::from_milli(if open_carry_lane { 8_200 } else { 4_600 });
+                // Pressure alone does not play it first time: he takes his touch (away from the
+                // man, section 4) unless a tackle is about to land, an opponent one step plus a
+                // boot's reach away (`STAND_TACKLE_BOOT_REACH_MM`).
+                let imminent = nearest_opp_dist < Fp::from_milli(FIRST_TIME_TACKLE_MM);
+                let pressured_progression =
+                    moderate_pressure && (settled || imminent) && score > Fp::from_milli(2_200);
+                // A chance kept in hand (declined, or pressed below the gate) is recycled first.
+                let safe_recycle = ((tight_pressure && (settled || imminent)) || declined_shot || declined_frame.is_some())
+                    && score > Fp::from_milli(-1_800);
                 if killer_ball || pressured_progression || safe_recycle {
                     if matches!(run_roles.get(target_idx).copied(), Some(RUN_PENETRATE | RUN_CALLED)) {
                         // The decision that selects a committed runner releases him.
@@ -3967,7 +4042,7 @@ fn virtual_user_frame(
             // it. With space the carrier goes on, and a good chance (about 12-13 m out) is always
             // taken, so he never carries it into the six-yard box.
             if let Some(f) = declined_frame {
-                if nearest_opp_dist < Fp::from_milli(DECLINED_SHOT_PRESS_MM) {
+                if nearest_opp_dist < Fp::from_milli(declined_press_mm) {
                     *patience_op = RESERVED_PATIENCE_END;
                     return f;
                 }
@@ -4179,11 +4254,19 @@ fn cpu_engage_move(
     let sprint_close_dist = Fp::from_milli(level_profile(difficulty).sprint_close_mm);
     // Sprint/jockey hysteresis: a player already at sprint speed keeps sprinting until well inside.
     let at_sprint_speed = me.vel.len() > Fp::from_milli(6_000);
+    // Jockeying is how a defender who is between the ball and his goal holds the attacker up; one
+    // who is still behind or level with the carrier keeps sprinting to get in front of him first.
+    // Jockeying from behind matched the carrier's pace at his shoulder, out of tackle angle, and
+    // escorted him 27 m to the box while no one else engaged (the plan leaves the carrier to the
+    // engaged player).
+    let to_goal = (Vec2::new(own_goal_x, Fp::ZERO) - ball_xy).normalize_or_zero();
+    let goal_side = (me.pos - ball_xy).dot(to_goal) > Fp::from_milli(JOCKEY_GOAL_SIDE_MM);
     if arrive_brake {
         // No sprint and no jockey: a plain run at the braking throttle.
     } else if my_dist > sprint_close_dist
         || state.ball.owner.is_none()
         || (at_sprint_speed && my_dist > sprint_close_dist.mul(Fp::from_milli(700)))
+        || (!goal_side && !still_carrier)
     {
         buttons |= BTN_SPRINT;
     } else if !still_carrier {
@@ -4192,6 +4275,9 @@ fn cpu_engage_move(
     (move_dir, buttons)
 }
 
+/// A defender at least this far (mm) on his own goal's side of the ball counts as goal-side and
+/// may jockey (`cpu_engage_move`).
+const JOCKEY_GOAL_SIDE_MM: i64 = 300;
 /// A carrier slower than this (mm/s) is standing on the ball (`cpu_engage_move`).
 const STILL_CARRIER_MM_S: i64 = 800;
 /// The CPU's presser steps in to this far goal-side of a standing carrier's ball (mm): his boot
@@ -4819,6 +4905,12 @@ fn defend_block(ctx: &ShapeCtx, state: &MatchState, ref_ball: Vec2, retreat: boo
         line -= f.along(4_500);
     }
     line = line.min(ball_p - 1_500).clamp(min_line, max_line);
+    // The block's shortest length is the room its players need: with ten outfielders the reference
+    // 26 m, with fewer proportionally less, so a small team's front line comes back to the ball
+    // instead of standing a full block length ahead of it (5v5: two of four outfielders were
+    // goal-side of the ball on average while defending their own half).
+    let outfield = state.players[ctx.side.index()].iter().skip(1).filter(|p| !p.sent_off).count() as i64;
+    let len_min = len_min * outfield.min(10) / 10;
     let len = len_def.min((ball_p + front_ahead - line).max(len_min));
     Block {
         line,
@@ -5097,6 +5189,13 @@ fn assign_slots(ctx: &ShapeCtx, state: &MatchState, mem: &mut TeamAiMemory, anch
     }
     mem.slot_of[0] = AI_NONE;
 }
+
+/// Forward speed (mm/s) at which a team-mate counts as making a run for a through ball: above a
+/// jog (FIFA-style off-ball "runs" are at running pace or faster).
+const THROUGH_RUNNER_MM_S: i64 = 3_500;
+/// A through ball's lead point may fall this far (mm) short of the opponents' last line and still
+/// count as played in behind (the runner arrives there as the ball does).
+const THROUGH_BEHIND_SLACK_MM: i64 = 2_000;
 
 /// Updates the side's team plan once per tick: reaction-delayed ball reference, phase
 /// (attack / defend / counter-press / retreat / counter-attack), slots, presser + cover, marks.
@@ -5383,13 +5482,17 @@ fn update_team_plan(state: &MatchState, side: TeamSide) {
         } else {
             sample_ball_3d_waypoints(state)
         };
-        let owned_pt = predict_ball_xy_at_ticks(state, 8);
-        let eval = |i: usize| -> u32 {
-            let p = &players[i];
+        // Ranking the AI pressers among themselves uses the plain time to the ball (stable from tick
+        // to tick); whether one steps out ahead of the controlled player compares pursuit times
+        // against a carried ball (`step_eval`), so the defender in the carrier's path, not the one
+        // he has just beaten, is the one who engages. Ranking by pursuit time changed the presser
+        // too often as the carrier turned (11v11 shape test: 3.5-3.7 changes per defending minute).
+        let eval = |i: usize| -> u32 { best_intercept_from_waypoints(&players[i], &waypoints, false).1 };
+        let step_eval = |i: usize| -> u32 {
             if state.ball.owner.is_some() {
-                estimate_ticks_to_point(p, owned_pt)
+                carried_ball_intercept_ticks(state, &players[i])
             } else {
-                best_intercept_from_waypoints(p, &waypoints, false).1
+                eval(i)
             }
         };
         // Press radius: an absolute football distance (16 m, 20 m while counter-pressing).
@@ -5424,7 +5527,7 @@ fn update_team_plan(state: &MatchState, side: TeamSide) {
             c.max(0) as u32
         };
         let ctrl_ticks = if controlled > 0 && controlled < n && !players[controlled].sent_off {
-            eval(controlled)
+            step_eval(controlled)
         } else {
             u32::MAX / 4
         };
@@ -5464,7 +5567,7 @@ fn update_team_plan(state: &MatchState, side: TeamSide) {
             } else {
                 best_i
             };
-            let chosen_ticks = eval(chosen);
+            let chosen_ticks = step_eval(chosen);
             let ctrl_margin = if cur_valid && chosen == cur { 2 } else { 5 };
             if chosen_ticks + ctrl_margin < ctrl_ticks || (cur_valid && chosen == cur && chosen_ticks < ctrl_ticks + 3) {
                 new_presser = chosen as u8;
@@ -5482,7 +5585,11 @@ fn update_team_plan(state: &MatchState, side: TeamSide) {
             };
             if phase == AI_PHASE_COUNTER_PRESS && opp_owns && contain.is_none() {
                 // Two lane-closers (the rest-defence back line never joins the counter-press).
-                let mut closers = ranked.iter().filter(|&&(c, i)| c < 70 && free(i)).map(|&(_, i)| i);
+                // One closer per five outfielders on the pitch (two of ten, one of four): the rest
+                // of the team keeps its shape behind the press.
+                let outfield_n = players.iter().skip(1).filter(|p| !p.sent_off).count();
+                let mut closers =
+                    ranked.iter().filter(|&&(c, i)| c < 70 && free(i)).map(|&(_, i)| i).take((outfield_n + 2) / 5);
                 new_second = closers.next().map_or(AI_NONE, |i| i as u8);
                 new_third = closers.next().map_or(AI_NONE, |i| i as u8);
             } else if mem.press_trigger_ticks > 0 && opp_owns && contain.is_none() {
@@ -5835,6 +5942,12 @@ const CHASE_RELEASE_TICKS: u32 = 30;
 const USER_CHASE_PREF_TICKS: u32 = 6;
 /// Off-ball cruise speed of an uninvolved (class 3) player: 70% of top (sprint) speed.
 const CRUISE_TOP_SPEED_PM: i64 = 700;
+/// Off-ball jog: 48% of the sprint top speed (about 4.3 m/s, the futsal high-intensity threshold of
+/// 15.5 km/h, Castagna et al. 2009) to a target within [`JOG_NEAR_MM`], rising to the cruise for a
+/// target [`JOG_FAR_MM`] away.
+const JOG_SPEED_PM: i64 = 480;
+const JOG_NEAR_MM: i64 = 6_000;
+const JOG_FAR_MM: i64 = 16_000;
 
 /// The keeper is committed to a loose ball (Collect / CrossClaim / Sweep, or a human-held rush).
 pub fn keeper_committed(state: &MatchState, side: TeamSide) -> bool {
@@ -7474,6 +7587,7 @@ pub(crate) fn runner_release_point(p: &PlayerState, end: Vec2) -> Vec2 {
     p.pos + to.normalize_or_zero().scale(to.len().min(reach))
 }
 
+
 /// Shape, role behaviours and committed movement for an AI outfielder in open play.
 fn outfield_shape_intent(state: &MatchState, side: TeamSide, idx: usize) -> AiMoveIntent {
     update_team_plan(state, side);
@@ -7549,6 +7663,8 @@ fn outfield_shape_intent(state: &MatchState, side: TeamSide, idx: usize) -> AiMo
     let mut force_sprint = false;
     let mut counter_run = false;
     let mut reserved_run = false;
+    // Showing for the ball beside the carrier: a priority move (class 2) at a run, never a sprint.
+    let mut near_support = false;
     let mut yielding = false;
     let mut alpha_pm = 120 + style.discipline / 5;
     // A committed runner holding at the onside limit (stutter, never reversing while onside).
@@ -7905,7 +8021,7 @@ fn outfield_shape_intent(state: &MatchState, side: TeamSide, idx: usize) -> AiMo
             um.set_kind(SUP_NEAR, state.tick);
             um.sup_pt = att_target;
             scored = true;
-            reserved_run = true;
+            near_support = true;
         } else if !rest_role {
             if let Some(t) = support_candidate_target(
                 state,
@@ -8146,6 +8262,18 @@ fn outfield_shape_intent(state: &MatchState, side: TeamSide, idx: usize) -> AiMo
     // for an average player; a hard 0.4 m floor left yielders short of the yield radius).
     let delta = target - p.pos;
     let dist = delta.len();
+    // Routine repositioning: no trigger asks this player to hurry (he is not pressing, chasing,
+    // covering, closing a lane, on a run or recovering).
+    let routine = !press_role
+        && me != chaser
+        && me != cover
+        && me != second
+        && me != third
+        && !reserved_run
+        && !counter_run
+        && !force_sprint
+        && !high_band
+        && p.run_boost_ticks == 0;
     let dead = Fp::from_milli(160 + (1_000 - style.discipline) * 35 / 100);
     let speed_now = p.vel.len();
     let mut move_vec = if press_role {
@@ -8164,14 +8292,6 @@ fn outfield_shape_intent(state: &MatchState, side: TeamSide, idx: usize) -> AiMo
         // speed from which a comfortable ~5 m/s^2 stop ends there, v = 0.75 * sqrt(2 * 5 * d)
         // (3 m away: 4.1 m/s instead of 5.5 m/s). Off-ball players jog into position and sprint
         // when a trigger asks for it [estimate].
-        let routine = !press_role
-            && me != chaser
-            && me != cover
-            && me != second
-            && me != third
-            && !reserved_run
-            && !counter_run
-            && p.run_boost_ticks == 0;
         let stop_x2 = if routine { ROUTINE_ARRIVE_STOP_X2 } else { ARRIVE_STOP_X2 };
         let v_ok = (dist - dead).mul(Fp::from_int(stop_x2)).sqrt().mul(Fp::from_milli(750));
         delta.normalize_or_zero().scale(v_ok.div(Fp::from_int(7)).min(Fp::ONE))
@@ -8234,6 +8354,13 @@ fn outfield_shape_intent(state: &MatchState, side: TeamSide, idx: usize) -> AiMo
     // their slot was measured to slow the re-forming (11v11, 8 seeds: line_x_std 7.45 vs 6.67 m,
     // behind-ball at 6 s -1.5 pt), so far-from-target players keep sprinting (`dist_sprint`, the
     // pre-round-4 rule); the band is used after a capped recovery burst and by the lane-closers.
+    // In possession, distance alone sprints only a player with a task (a run, cover, a lane to
+    // close); a routine mover and a near supporter get there at a run. Out of possession a player
+    // far from his place sprints back to it whoever he is: capping defenders at a jog was measured
+    // to concede more (5v5, 32 matches: goals 2.88 -> 2.67 per team per 10 min with the cap removed).
+    let defending = is_defensive_phase(phase) && !we_own;
+    let tasked = defending || (!near_support && !routine);
+    let dist_sprint = dist_sprint && tasked;
     let mut sprint = (p.run_boost_ticks > 0 && !opp_owns) || force_sprint || press_sprint || counter_sprint || dist_sprint;
     let was_jockey = (prev_flags & FLAG_JOCKEY) != 0 && continuous;
     let jockey_r = Fp::from_milli(if was_jockey { 3_200 } else { 2_600 });
@@ -8248,6 +8375,7 @@ fn outfield_shape_intent(state: &MatchState, side: TeamSide, idx: usize) -> AiMo
         || high_band
         || counter_run
         || reserved_run
+        || near_support
         || p.run_boost_ticks > 0
         || (mark != AI_NONE && is_defensive_phase(phase))
         // Holding the defensive line is a tactical task, not idle cruising.
@@ -8260,10 +8388,16 @@ fn outfield_shape_intent(state: &MatchState, side: TeamSide, idx: usize) -> AiMo
     } else {
         3
     };
-    if class == 3 {
+    if class == 3 || (!defending && routine && !sprint) || near_support {
+        // Off-ball pace in possession by distance: a jog to a point nearby, the 70% cruise only for
+        // a long way (futsal players spend about 5% of the time above 5.1 m/s and 12% above
+        // 4.3 m/s, Castagna et al. 2009; FIFA 10-12 teammates jog into shape and sprint on a
+        // trigger). An uninvolved defender keeps the 70% cruise.
         sprint = false;
         let sprint_mult = 1_000 + crate::avoidance::MAX_SPRINT_BONUS_PM;
-        move_vec = move_vec.clamp_len(Fp::from_milli(CRUISE_TOP_SPEED_PM * sprint_mult / 1_000));
+        let far = ((dist.to_milli() - JOG_NEAR_MM) * 1_000 / (JOG_FAR_MM - JOG_NEAR_MM)).clamp(0, 1_000);
+        let top_pm = if near_support || defending { CRUISE_TOP_SPEED_PM } else { JOG_SPEED_PM + (CRUISE_TOP_SPEED_PM - JOG_SPEED_PM) * far / 1_000 };
+        move_vec = move_vec.clamp_len(Fp::from_milli(top_pm * sprint_mult / 1_000));
     } else if high_band && !force_sprint && !press_sprint {
         // High-speed band: sprint gait capped at a real 7 m/s (x 0.8 after a high-intensity peak),
         // relative to the stamina-scaled sprint top speed of sim.rs step_all_players, so a tired

@@ -457,6 +457,13 @@ pub struct BallState {
     /// Countdown ticks between discrete stride touches while dribbling.
     #[serde(default)]
     pub dribble_touch_cd: u8,
+    /// Time on the ball: consecutive ticks the current owner has had it (`0` with no owner and on
+    /// the tick he takes it). Counted once per tick in `MatchSimulation::tick` before any decision.
+    #[serde(default)]
+    pub owner_ticks: u16,
+    /// The owner [`BallState::owner_ticks`] counts for.
+    #[serde(default)]
+    pub owner_ticks_of: Option<(TeamSide, usize)>,
     pub last_touch_team: Option<TeamSide>,
     pub last_touch_player: Option<(TeamSide, usize)>,
     /// Substitution-safe `(TeamSide, footballer_id, name)` of the last player who touched the ball.
