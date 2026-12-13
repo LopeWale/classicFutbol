@@ -48,3 +48,6 @@ Thumbs.db
 
 # Claude Code agent worktrees (harness scratch; never commit)
 /.claude/
+
+# Local play (scripts/play-local.sh): database
+/.local/
