@@ -360,6 +360,8 @@ impl MatchSimulation {
                     vel: Vec3::ZERO,
                     spin_side: Fp::ZERO,
                     spin_top: Fp::ZERO,
+                    owner_ticks: 0,
+                    owner_ticks_of: None,
                     owner: None,
                     gk_hold_ticks: 0,
                     dribble_touch_cd: 0,
@@ -492,6 +494,14 @@ impl MatchSimulation {
         }
 
         self.state.tick = self.state.tick.saturating_add(1);
+
+        // Time on the ball, counted before any decision of this tick reads it.
+        if self.state.ball.owner.is_some() && self.state.ball.owner == self.state.ball.owner_ticks_of {
+            self.state.ball.owner_ticks = self.state.ball.owner_ticks.saturating_add(1);
+        } else {
+            self.state.ball.owner_ticks_of = self.state.ball.owner;
+            self.state.ball.owner_ticks = 0;
+        }
 
         // Execute any deterministic substitution or FIFA ControlSettings sync encoded in `external_inputs[s].reserved`
         for side in [TeamSide::Home, TeamSide::Away] {
@@ -1354,6 +1364,8 @@ impl MatchSimulation {
             vel: Vec3::ZERO,
             spin_side: Fp::ZERO,
             spin_top: Fp::ZERO,
+            owner_ticks: 0,
+            owner_ticks_of: None,
             owner: None,
             gk_hold_ticks: 0,
             dribble_touch_cd: 0,
@@ -1535,6 +1547,8 @@ impl MatchSimulation {
             vel: Vec3::ZERO,
             spin_side: Fp::ZERO,
             spin_top: Fp::ZERO,
+            owner_ticks: 0,
+            owner_ticks_of: None,
             owner: Some((team, taker_idx)),
             gk_hold_ticks: 0,
             dribble_touch_cd: 0,
@@ -3221,7 +3235,13 @@ impl MatchSimulation {
         let own_goal_x = Fp::from_milli(-attack_sign * self.state.format.half_length().to_milli());
         let to_own_goal = (Vec2::new(own_goal_x, Fp::ZERO) - ball_xy).normalize_or_zero();
 
-        let (_, intercept_ticks) = best_ball_intercept_for_player(&self.state, side, idx);
+        // Against a carried ball the time is a pursuit of the carrier's heading, so the defender
+        // in his path outranks the one he has just beaten.
+        let intercept_ticks = if self.state.ball.owner.is_some() {
+            crate::ai::carried_ball_intercept_ticks(&self.state, p)
+        } else {
+            best_ball_intercept_for_player(&self.state, side, idx).1
+        };
         let dist_ball_mm = p.pos.dist(ball_xy).to_milli();
 
         let air_land_pen =
@@ -4506,8 +4526,13 @@ impl MatchSimulation {
                         top_speed = top_speed.mul(Fp::from_milli(sprint_mult));
                     }
                     if has_ball {
-                        let drib_keep = 885 + (p.attributes.dribbling as i64);
-                        top_speed = top_speed.mul(Fp::from_milli(drib_keep.min(975)));
+                        // Running with the ball costs speed: professionals are 8 % (forwards,
+                        // wide midfielders) to 12 % (centre-backs) slower over 20 m with the
+                        // ball and lose 6 % of top speed (52 professionals, 30 m sprints with
+                        // and without the ball, J. Hum. Kinet. 2025), so the carrier keeps
+                        // 88-94 % by Dribbling and a defender he has beaten can run him down.
+                        let drib_keep = 840 + (p.attributes.dribbling as i64);
+                        top_speed = top_speed.mul(Fp::from_milli(drib_keep.min(940)));
                         if p.run_boost_ticks > 0 {
                             top_speed = top_speed.mul(Fp::from_milli(1_065));
                         }

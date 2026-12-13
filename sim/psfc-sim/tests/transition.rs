@@ -89,6 +89,10 @@ fn staged_turnover(settle: u32) -> MatchSimulation {
             .unwrap();
         st.players[AWAY][ai].pos = ball + Vec2::from_milli(-800, 0);
         st.players[AWAY][ai].facing_bam = 32_768;
+        // He wins it standing with the ball under control (his control touch is done), so the
+        // counter starts at once, as these tests assume: a fresh receiver would first take his
+        // touch, and the momentum of his run to the staging point is not part of the scenario.
+        st.players[AWAY][ai].vel = Vec2::ZERO;
         st.players[HOME][2].pos = ball + Vec2::from_milli(600, 1_200);
         st.ball.pos = Vec3::new(st.players[AWAY][ai].pos.x - Fp::from_milli(400), ball.y, Fp::ZERO);
         st.ball.vel = Vec3::ZERO;
@@ -96,6 +100,8 @@ fn staged_turnover(settle: u32) -> MatchSimulation {
         // A turnover ends any pass the home side had in flight during the settle (one-body round:
         // the quicker settle can leave one, which made a forward a stale "intended receiver").
         st.ball.pass_in_flight = None;
+        st.ball.owner_ticks = 60;
+        st.ball.owner_ticks_of = st.ball.owner;
         st.controlled_idx[AWAY] = ai;
     });
     sim
