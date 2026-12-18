@@ -647,7 +647,7 @@ impl MatchSimulation {
             };
             let super_cancel = !is_cpu
                 && side_in.pressed(BTN_SPRINT)
-                && (side_in.pressed(BTN_PACE_CONTROL) || side_in.pressed(BTN_JOCKEY));
+                && is_pace_control_pressed(side_in, dual_map);
             if super_cancel {
                 self.state.input_buffer[s_idx] = None;
                 continue;
@@ -1168,7 +1168,7 @@ impl MatchSimulation {
             }
             let run_rising = inp.pressed(BTN_CALL_RUN) && (prev & BTN_CALL_RUN) == 0;
             if run_rising && in_attack_ctx
-                && (inp.buttons & CHARGE_MASK == 0 || self.state.ball.owner.is_none())
+                && inp.buttons & CHARGE_MASK == 0
                 && !matches!(self.state.players[s_idx][self.state.controlled_idx[s_idx]].action, PlayerActionState::Charging { .. })
             {
                 self.trigger_teammate_run(side);
@@ -3584,11 +3584,7 @@ impl MatchSimulation {
             };
             let super_cancel_now = !side_is_cpu
                 && side_input.pressed(BTN_SPRINT)
-                && (side_input.pressed(BTN_PACE_CONTROL) || side_input.pressed(BTN_JOCKEY));
-            let super_cancel_prev = !side_is_cpu
-                && (prev_btns & BTN_SPRINT) != 0
-                && (prev_btns & (BTN_PACE_CONTROL | BTN_JOCKEY)) != 0;
-            let super_cancel_rising = super_cancel_now && !super_cancel_prev;
+                && is_pace_control_pressed(side_input, side_dual_map);
             let us_fastest_ticks = self.state.fastest_outfield_intercept_ticks(side);
             let opp_fastest_ticks = self.state.fastest_outfield_intercept_ticks(side.opponent());
             let side_in_attack_ctx = self.side_in_attack_or_buffer(side, side_input, prev_btns);
@@ -3907,7 +3903,7 @@ impl MatchSimulation {
                                 && (button & (BTN_SHOOT | BTN_LOB)) != 0
                                 && side_input.pressed(BTN_PASS)
                                 && (prev_btns & BTN_PASS) == 0;
-                            if !has_ball || (is_controlled && super_cancel_rising) {
+                            if !has_ball || (is_controlled && super_cancel_now) {
                                 p.action = PlayerActionState::Normal;
                                 new_cpu_charge = Some(0);
                             } else if is_controlled && fake_shot_cancel {
@@ -4047,7 +4043,7 @@ impl MatchSimulation {
                                         && rstick_vec.len() > Fp::from_milli(RSTICK_FLICK_THRESH_MM);
                                     let rstick_flick_rising =
                                         rstick_flick && !self.state.prev_rstick_active[s_idx];
-                                    if kick_rising {
+                                    if kick_rising && !super_cancel_now {
                                         let single_btn = start_kick(side_input);
                                         let init_finesse =
                                             is_finesse_pressed(side_input, side_dual_map);
@@ -13312,9 +13308,15 @@ mod tests {
         assert_eq!(sim.state().teammate_contain_idx[0], None);
         assert_eq!(sim.state().input_buffer[0].map(|b| b.finesse), Some(true));
         assert!(
-            sim.state().players[0][1..].iter().any(|p| p.run_boost_ticks > 0),
-            "LB/L1 (BTN_CALL_RUN | BTN_SWITCH) during own pass in flight must trigger teammate run instead of switching"
+            sim.state().players[0][1..].iter().all(|p| p.run_boost_ticks == 0),
+            "LB modifies a buffered pass without sending a second runner"
         );
+
+        // A separate LB tap during the same flight still triggers a run.
+        sim.tick(&[InputFrame::IDLE; 2]);
+        sim.tick(&[hold(BTN_CALL_RUN | BTN_SWITCH, 127, 0), InputFrame::IDLE]);
+        assert_eq!(sim.state().controlled_idx[0], 3);
+        assert!(sim.state().players[0][1..].iter().any(|p| p.run_boost_ticks > 0));
 
         // 2. Codex P2 (`IMG_0479`): Classic `Y / Triangle` (`BTN_THROUGH | BTN_GK_RUSH`) held while
         //    receiving a teammate's pass within `penalty_box_depth + 4.5m` (`-16.0m` vs Home goal `-28.0m`,
@@ -14171,6 +14173,77 @@ mod tests {
             s.tick(&[InputFrame::IDLE; 2]);
         }
         assert!(s.state.players[0][2].vel.x < Fp::ZERO);
+    }
+
+    #[test]
+    fn negative_call_short_near_offside_line_does_not_hold_or_target_a_forward_run() {
+        let mut s = combination_lab();
+        s.state.rules.offsides_enabled = true;
+        place(&mut s, 0, 2, 22_500, 0);
+        for buttons in [0, 0, BTN_FINESSE, 0] {
+            s.tick(&[hold(buttons, 127, 0), InputFrame::IDLE]);
+        }
+        let gap = crate::ai::compute_onside_limit_x(&s.state, TeamSide::Home)
+            - s.state.players[0][2].pos.x;
+        assert!(gap > Fp::ZERO && gap < Fp::from_milli(2_500));
+        for _ in 0..16 {
+            s.tick(&[InputFrame::IDLE; 2]);
+        }
+        assert!(s.state.players[0][2].pos.x < Fp::from_milli(22_300),
+            "support runner froze at the offside line");
+        assert!(crate::ai::released_runner_target(&s.state, TeamSide::Home, 1,
+            s.state.players[0][1].pos, Vec2::new(Fp::ONE, Fp::ZERO), Fp::ZERO).is_none());
+    }
+
+    #[test]
+    fn negative_super_cancel_blocks_new_kicks_until_released() {
+        for button in [BTN_PASS, BTN_THROUGH | BTN_CALL_RUN, BTN_SHOOT | BTN_CALL_RUN | BTN_FINESSE] {
+            let mut s = combination_lab();
+            let cancel = BTN_PACE_CONTROL | BTN_SPRINT;
+            for buttons in [cancel, cancel | button, cancel, 0] {
+                s.tick(&[hold(buttons, 127, 0), InputFrame::IDLE]);
+                assert!(matches!(s.state.players[0][1].action, PlayerActionState::Normal));
+                assert_eq!(s.state.ball.owner, Some((TeamSide::Home, 1)));
+            }
+        }
+    }
+
+    #[test]
+    fn negative_defensive_jockey_binding_cannot_cancel_a_sprinting_pass() {
+        let mut s = combination_lab();
+        for buttons in [BTN_PASS, BTN_PASS | BTN_SPRINT | BTN_JOCKEY, 0] {
+            let mut input = hold(buttons, 127, 0);
+            input.reserved = InputFrame::encode_gameplay_reserved(AutoSwitchMode::Manual, 127);
+            s.tick(&[input, InputFrame::IDLE]);
+        }
+        assert!(s.state.ball.pass_in_flight.is_some());
+    }
+
+    #[test]
+    fn negative_turnover_discards_preloaded_command() {
+        let mut s = combination_lab();
+        s.state.ball.owner = None;
+        s.state.ball.pos = Vec3::from_milli(-2_900, 0, 0);
+        s.state.ball.vel = Vec3::from_milli(9_000, 0, 0);
+        s.state.ball.last_touch_team = Some(TeamSide::Home);
+        s.tick(&[hold(BTN_THROUGH | BTN_CALL_RUN, 127, 0), InputFrame::IDLE]);
+        assert!(s.state.input_buffer[0].is_some());
+        s.state.ball.owner = Some((TeamSide::Away, 1));
+        s.tick(&[InputFrame::IDLE; 2]);
+        assert!(s.state.input_buffer[0].is_none());
+    }
+
+    #[test]
+    fn negative_buffered_chip_does_not_send_a_teammate_forward() {
+        let mut s = combination_lab();
+        s.state.ball.owner = None;
+        s.state.ball.pos = Vec3::from_milli(-2_900, 0, 0);
+        s.state.ball.vel = Vec3::from_milli(9_000, 0, 0);
+        s.state.ball.last_touch_team = Some(TeamSide::Home);
+        s.state.ball.last_touch_player = Some((TeamSide::Home, 2));
+        s.tick(&[hold(BTN_SHOOT | BTN_CALL_RUN, 127, 0), InputFrame::IDLE]);
+        assert_eq!(s.state.input_buffer[0].map(|b| b.button), Some(BTN_SHOOT | BTN_LOB));
+        assert!(s.state.players[0].iter().all(|p| p.run_boost_ticks == 0));
     }
 
     #[test]

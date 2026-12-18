@@ -6842,6 +6842,9 @@ pub const RUN_BOX: u8 = 3;
 pub const RUN_DECOY: u8 = 4;
 /// A run called by the human carrier (`BTN_CALL_RUN`).
 pub const RUN_CALLED: u8 = 5;
+/// A call for support owns its destination but must never wait at the
+/// offside line or take priority as a forward through-ball target.
+pub const RUN_SHORT: u8 = 6;
 
 /// The through ball to a committed runner is safe when the runner's control of the landing point
 /// (he is moving toward it at the release) exceeds this [estimate].
@@ -7044,7 +7047,7 @@ fn update_run_arbiter(state: &MatchState, side: TeamSide) {
             continue;
         }
         let age = stamp.wrapping_sub(m.run_since[j]);
-        let limit = if role == RUN_CALLED { RUN_CALLED_TICKS } else { RUN_MAX_TICKS };
+        let limit = if matches!(role, RUN_CALLED | RUN_SHORT) { RUN_CALLED_TICKS } else { RUN_MAX_TICKS };
         // A loose ball (no owner, no pass of ours in flight) ends every run but a box run: the
         // pass to the runner failed or the carrier lost it; the chase and shape take over.
         let loose = state.ball.owner.is_none() && our_pass_to.is_none();
@@ -7128,7 +7131,7 @@ fn update_run_arbiter(state: &MatchState, side: TeamSide) {
     let mut scored: Vec<(Fp, usize, Vec2)> = Vec::new();
     if trigger {
         for (j, p) in players.iter().enumerate().skip(1) {
-            if j == ci || p.sent_off || matches!(m.run_role[j], RUN_BOX | RUN_CALLED | RUN_DECOY) {
+            if j == ci || p.sent_off || matches!(m.run_role[j], RUN_BOX | RUN_CALLED | RUN_SHORT | RUN_DECOY) {
                 continue;
             }
             let (rest, runner) = attack_roles(&ctx, m.slot_of.get(j).copied().unwrap_or(AI_NONE), p);
@@ -7280,15 +7283,15 @@ pub(crate) fn call_short(state: &MatchState, side: TeamSide, stick: Vec2) {
         }
     }
     if let Some((_, i, end)) = best {
-        commit_manual_run(state, side, i, end);
+        commit_manual_run(state, side, i, RUN_SHORT, end);
     }
 }
 
-fn commit_manual_run(state: &MatchState, side: TeamSide, idx: usize, end: Vec2) {
+fn commit_manual_run(state: &MatchState, side: TeamSide, idx: usize, role: u8, end: Vec2) {
     let mut mems = state.ai_memory.borrow_mut();
     let m = &mut mems[side.index()];
     m.ensure_len(state.players[side.index()].len());
-    m.run_role[idx] = RUN_CALLED;
+    m.run_role[idx] = role;
     m.run_since[idx] = state.tick.wrapping_add(1);
     m.run_end[idx] = end;
 }
@@ -7301,7 +7304,7 @@ pub(crate) fn start_return_run(state: &MatchState, side: TeamSide, passer: usize
     let sign = side.attack_sign(state.second_half_swapped());
     let limit = state.format.half_length() - Fp::from_int(1);
     let x = (pos.x + Fp::from_milli(sign * state.format.along(12_000))).clamp(-limit, limit);
-    commit_manual_run(state, side, passer, Vec2::new(x, pos.y));
+    commit_manual_run(state, side, passer, RUN_CALLED, Vec2::new(x, pos.y));
 }
 
 /// `BTN_CALL_RUN` (round 4): among the outfielders other than the keeper and the controlled

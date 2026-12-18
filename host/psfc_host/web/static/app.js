@@ -1464,7 +1464,14 @@ function latchPadPresses() {
     if (active && !state.active) state.flick = { rx: phys.rx, ry: phys.ry };
     state.active = active;
     for (const key of Object.keys(phys.buttons)) {
-      if (key !== "start" && phys.buttons[key] && !state.previous[key]) state.pending.add(key);
+      if (key !== "start" && phys.buttons[key] && !state.previous[key]) {
+        // Preserve only overlapping edges. A released LB followed by Shoot
+        // must not become a chip, and held buttons must release immediately.
+        for (const old of state.pending) {
+          if (!phys.buttons[old]) state.pending.delete(old);
+        }
+        state.pending.add(key);
+      }
     }
     state.previous = phys.buttons;
   }
@@ -2047,7 +2054,19 @@ window.addEventListener("keydown", (ev) => {
     return;
   }
   GameAudio.ensureCtx();
-  if (!keysDown.has(ev.code)) keysUnsampled.add(ev.code);
+  if (!keysDown.has(ev.code)) {
+    // A separate action supersedes a released tap on this seat only.
+    const seat = keyboardActionSeat(ev.code);
+    if (seat) {
+      for (const code of keysReleasePending) {
+        if (keyboardActionSeat(code) !== seat) continue;
+        keysDown.delete(code);
+        keysReleasePending.delete(code);
+        keysUnsampled.delete(code);
+      }
+    }
+    keysUnsampled.add(ev.code);
+  }
   keysDown.add(ev.code);
   // Pressed again before the tap's buffered release ran: the key is held now, so it stays down.
   keysReleasePending.delete(ev.code);
@@ -2178,6 +2197,11 @@ window.addEventListener(
 
 // A key released before any sim step has read it stays down for that one step, so a quick tap is
 // not lost on a slow frame.
+function keyboardActionSeat(code) {
+  if (/^(Space|Enter|Key[JLKUCQEFZ])$/.test(code)) return 1;
+  if (/^(Numpad[0123479]|Comma|Period|Slash)$/.test(code)) return 2;
+  return 0;
+}
 const keysUnsampled = new Set();
 const keysReleasePending = new Set();
 function releaseSampledKeys() {
@@ -2648,6 +2672,7 @@ function resolvePreMatchControllers() {
 function setupLiveMatchHud(snapshot, contextLabel) {
   ++matchSessionSeq;
   currentSnapshot = snapshot;
+  releaseSampledKeys();
   padEdges.length = 0;
   isAttractMatch = false;
   paused = false;
@@ -3202,6 +3227,8 @@ function cycleMatchCamera() {
 }
 
 function togglePauseModal() {
+  releaseSampledKeys();
+  padEdges.length = 0;
   paused = !paused;
   const modal = document.getElementById("pause-modal");
   modal.hidden = !paused;
@@ -3422,6 +3449,8 @@ function toggleInstantReplay() {
     exitInstantReplay();
     return;
   }
+  releaseSampledKeys();
+  padEdges.length = 0;
   paused = true;
   document.getElementById("pause-modal").hidden = true;
   replayActive = true;

@@ -170,7 +170,7 @@ function splineTable(keys, rows) {
 // Geometry accumulator
 // ---------------------------------------------------------------------------
 function newAcc() {
-  return { pos: [], uv: [], si: [], sw: [], idx: [], distant: [], broadcast: [] };
+  return { pos: [], uv: [], si: [], sw: [], idx: [], distant: [], broadcast: [], small: [] };
 }
 
 function pushVertex(acc, x, y, z, uv, infl) {
@@ -234,6 +234,9 @@ function addGrid(acc, rows, cols, fn, opts = {}) {
     if (cols >= 8) {
       const stride = cols >= 32 ? 6 : 3;
       connect(acc.broadcast, rows < 5 ? 1 : stride, cols < 12 ? 2 : stride);
+      // At low software resolution keep at least four sides around each
+      // limb, with the same seams, skinning and end rings.
+      connect(acc.small, rows < 3 ? 1 : Math.min(6, rows - 1), Math.max(2, Math.floor(cols / 4)));
     }
   }
 }
@@ -252,7 +255,7 @@ function mirrorAccRange(acc, startVertex, startIndex, boneMap) {
     }
   }
   // All grids for this limb are contiguous and use only its own vertices.
-  for (const far of [acc.distant, acc.broadcast]) {
+  for (const far of [acc.distant, acc.broadcast, acc.small]) {
     const end = far.length;
     let start = end;
     while (start >= 3 && far[start - 3] >= startVertex) start -= 3;
@@ -1558,6 +1561,7 @@ export function buildFootballerBodyGeometry(variant) {
   for (const [name, attr] of Object.entries(geo.attributes)) distant.setAttribute(name, attr);
   distant.setIndex(acc.distant);
   distant.userData.broadcastIndex = new Uint16Array(acc.broadcast);
+  distant.userData.smallIndex = new Uint16Array(acc.small);
   distant.boundingSphere = geo.boundingSphere;
   geo.userData.distant = distant;
   BODY_GEO_CACHE.set(key, geo);

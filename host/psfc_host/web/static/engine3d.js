@@ -6562,6 +6562,7 @@ export class ClassicFifa3DEngine {
     this.qualityLevel = 0;
     this.qualityMode = "auto";
     this.qualityFrames = [];
+    this.broadcastCostMs = 0;
     this.qualityHoldUntil = 0;
     this.qualityRetryAt = 0;
     this.qualityRaisedAt = -1;
@@ -6817,6 +6818,9 @@ export class ClassicFifa3DEngine {
     const typical = sorted.length >= 20 && slow > 25 ? slow : median;
     fr.length = 0;
     if (this.qualityMode !== "auto" || nowMs < this.qualityHoldUntil) return;
+    if (this.broadcastActive && sorted.length >= 10) {
+      this.broadcast.adapt(slow, this.broadcastCostMs);
+    }
     const settle = () => {
       this.qualityHoldUntil = nowMs + QUALITY_SETTLE_MS;
       this.qualityRetryAt = nowMs + this.qualityBackoffMs;
@@ -7074,7 +7078,10 @@ export class ClassicFifa3DEngine {
       this.broadcastActive = useBroadcast;
     }
     if (useBroadcast) {
+      const start = performance.now();
       this.broadcast.render(this);
+      const elapsed = performance.now() - start;
+      this.broadcastCostMs += (Math.min(40, elapsed) - this.broadcastCostMs) * 0.1;
     } else if (this.composer) {
       this.composer.render();
     } else {

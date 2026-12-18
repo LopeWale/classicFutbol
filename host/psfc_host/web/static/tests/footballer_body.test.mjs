@@ -21,7 +21,9 @@ for (const isGk of [false, true]) {
       }
       const broadcast = distant.userData.broadcastIndex;
       assert.ok(broadcast.length < distant.index.count * 0.6);
-      for (const indices of [distant.index.array, broadcast]) {
+      const small = distant.userData.smallIndex;
+      assert.ok(small.length < broadcast.length);
+      for (const indices of [distant.index.array, broadcast, small]) {
         const bones = new Set();
         for (const i of indices) {
           assert.ok(i < g.attributes.position.count);
