@@ -120,6 +120,17 @@ const { chromium } = require("playwright");
       point.project(e.camera);
       const projectionError = Math.hypot(projected.x - (1+point.x)*view.width/2,
         projected.y - (1-point.y)*view.height/2);
+      // A foreground player covers only the left half of the ball.
+      // Moving the ball in front must restore both halves.
+      const sampleBall = (distance) => {
+        view.ctx.fillStyle = "black";
+        view.ctx.fillRect(0, 0, 100, 100);
+        view.ball({ x: 50, y: 50, scale: view.focal / distance }, e.ballRadius);
+        return [48, 52].map(x => view.ctx.getImageData(x, 50, 1, 1).data[0] > 100);
+      };
+      view.depth.fill(0);
+      for (let y = 0; y < 100; y++) view.depth.fill(1/6, y*view.width, y*view.width+50);
+      const occlusion = [sampleBall(8), sampleBall(4)];
       e.setPieceGuide.visible = true;
       e.setWeatherPreset("rain");
       e.rain.step(1/60, 0, 0);
@@ -138,10 +149,11 @@ const { chromium } = require("playwright");
       present();
       const restored = webgl && e.canvas.style.visibility !== "hidden" &&
         getComputedStyle(view.canvas).display === "none";
-      return { visible, restartGuide, coverage, projectionError, restored, start, middle, phase, catchupPolls, catchupTicks, motion, ball, restart, distant, close };
+      return { occlusion, visible, restartGuide, coverage, projectionError, restored, start, middle, phase, catchupPolls, catchupTicks, motion, ball, restart, distant, close };
     });
     console.log(result);
     assert.deepEqual(errors, []);
+    assert.deepEqual(result.occlusion, [[false, true], [true, true]]);
     assert.equal(result.start, result.middle, "tap fell between ticks");
     assert.equal(result.phase, 1, "short pad tap took kickoff and released");
     assert.equal(result.catchupPolls, 1);

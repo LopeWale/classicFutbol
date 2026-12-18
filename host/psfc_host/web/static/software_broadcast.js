@@ -310,6 +310,47 @@ export class SoftwareBroadcast {
     }
   }
 
+  ball(p, radius) {
+    if (!(p.scale > 0) || !Number.isFinite(p.scale)) return;
+    const c = this.ctx;
+    const r = Math.max(2.2, p.scale * 0.128);
+    // Players store reciprocal camera distance. Compare against the near
+    // surface of the sphere, including the outline in the visibility mask.
+    const distance = this.focal / p.scale;
+    const x0 = Math.max(0, Math.floor(p.x-r-1));
+    const x1 = Math.min(this.width, Math.ceil(p.x+r+1));
+    const y0 = Math.max(0, Math.floor(p.y-r-1));
+    const y1 = Math.min(this.height, Math.ceil(p.y+r+1));
+    const visible = new Path2D();
+    for (let y = y0; y < y1; y++) {
+      let start = x0;
+      for (let x = x0; x < x1; x++) {
+        const depth = this.depth[y*this.width+x];
+        if (!depth) continue;
+        const offset = ((x+0.5-p.x)**2 + (y+0.5-p.y)**2) / (r*r);
+        const near = distance - radius * Math.sqrt(Math.max(0, 1-offset));
+        if (depth * near < 1) continue;
+        if (x > start) visible.rect(start, y, x-start, 1);
+        start = x+1;
+      }
+      if (start < x1) visible.rect(start, y, x1-start, 1);
+    }
+    c.save();
+    c.clip(visible);
+    const ball = c.createRadialGradient(p.x-r*0.3,p.y-r*0.4,0,p.x,p.y,r);
+    ball.addColorStop(0, "white");
+    ball.addColorStop(0.63, "#fcfcff");
+    ball.addColorStop(1, "#a7afbf");
+    c.beginPath();
+    c.arc(p.x,p.y,r,0,Math.PI*2);
+    c.lineWidth = 1;
+    c.strokeStyle = "#25253d";
+    c.stroke();
+    c.fillStyle = ball;
+    c.fill();
+    c.restore();
+  }
+
   render(engine) {
     const { camera, stadiumData: stadium, actors, ballMesh } = engine;
     const width = Math.min(800, Math.round(450*camera.aspect));
@@ -336,21 +377,7 @@ export class SoftwareBroadcast {
     this.goal(stadium.halfL,stadium.rightGoal);
     if (engine.setPieceGuide.visible) this.guide(engine);
     for (const actor of actors) this.markers(actor);
-    if (ballMesh.visible) {
-      const p = this.project(x,y,z);
-      const r = Math.max(2.2,p.scale*0.128);
-      const ball = c.createRadialGradient(p.x-r*0.3,p.y-r*0.4,0,p.x,p.y,r);
-      ball.addColorStop(0, "white");
-      ball.addColorStop(0.63, "#fcfcff");
-      ball.addColorStop(1, "#a7afbf");
-      c.beginPath();
-      c.arc(p.x,p.y,r,0,Math.PI*2);
-      c.lineWidth = 1;
-      c.strokeStyle = "#25253d";
-      c.stroke();
-      c.fillStyle = ball;
-      c.fill();
-    }
+    if (ballMesh.visible) this.ball(this.project(x,y,z), engine.ballRadius);
     if (engine.rain.lines.visible) {
       const drops = engine.rain.lines.geometry.attributes.position.array;
       c.beginPath();
