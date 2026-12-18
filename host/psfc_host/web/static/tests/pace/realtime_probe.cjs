@@ -7,7 +7,7 @@ const [PORT, FMT, OUT, THR, DPR, SECS] = process.argv.slice(2);
 const throttle = Number(THR || 1), dpr = Number(DPR || 1), secs = Number(SECS || 20);
 const BASE = /^https?:/.test(PORT) ? PORT.replace(/\/$/, "") + "/" : `http://127.0.0.1:${PORT}/`;
 // A remote address goes through the session's HTTPS proxy when one is set.
-const LAUNCH = { args: ["--enable-unsafe-swiftshader"] };
+const LAUNCH = { executablePath: process.env.CHROMIUM_PATH, args: ["--enable-unsafe-swiftshader"] };
 if (BASE.startsWith("https:") && process.env.HTTPS_PROXY) LAUNCH.proxy = { server: process.env.HTTPS_PROXY };
 
 async function open(browser) {
@@ -57,7 +57,7 @@ async function open(browser) {
       if (packed && packed.length > 18) {
         const pps = packed[6], ci = packed[7];
         const b = 18 + ci * 10;
-        const info = e.renderer.info.render;
+        const info = e.broadcastActive ? { calls: 0, triangles: 0 } : e.renderer.info.render;
         rec.frames.push([t0, t1 - t0, packed[0], packed[3], packed[b + 4], packed[b + 5], packed[b + 6], packed[b + 7], packed[9], packed[10], packed[15], packed[16], ci, info.calls, info.triangles, packed[b + 9] & 0xf]);
       }
       return r;
@@ -103,6 +103,22 @@ async function open(browser) {
   dts.sort((a, b) => a - b);
   const q = (p) => dts[Math.min(dts.length - 1, Math.floor(p * dts.length))];
   const rms = f.map((x) => x[1]).sort((a, b) => a - b);
-  console.log(JSON.stringify({ fmt: FMT, throttle, dpr, gl: ua.renderer, wall_s: +span.toFixed(2), frames: f.length, fps: +(f.length / span).toFixed(1), sim_ticks: ticks, ticks_per_wall_s: +(ticks / span).toFixed(1), speed_vs_real: +(ticks / span / 60).toFixed(3), frame_ms_p50: +q(0.5).toFixed(1), frame_ms_p95: +q(0.95).toFixed(1), frame_ms_max: +dts[dts.length - 1].toFixed(1), render_js_ms_p50: +rms[Math.floor(rms.length / 2)].toFixed(2), render_js_ms_p95: +rms[Math.floor(rms.length * 0.95)].toFixed(2), draw_calls: f[f.length - 1][13], triangles: f[f.length - 1][14] }));
+  // Time from a browser key event to the start of rendering the next
+  // advanced simulation tick. This excludes GPU work and display scanout.
+  const delays = rec.keys.map(([time]) =>
+    f.find((frame, i) => i > 0 && frame[0] >= time && frame[2] > f[i - 1][2])?.[0] - time
+  ).filter(Number.isFinite).sort((a, b) => a - b);
+  const mid = delays.length >> 1;
+  const medianDelay = delays.length ? (delays[mid] + delays[(delays.length - 1) >> 1]) / 2 : null;
+  console.log(JSON.stringify({
+    fmt: FMT, throttle, dpr, gl: ua.renderer,
+    wall_s: +span.toFixed(2), frames: f.length, fps: +((f.length - 1) / span).toFixed(1),
+    sim_ticks: ticks, ticks_per_wall_s: +(ticks / span).toFixed(1), speed_vs_real: +(ticks / span / 60).toFixed(3),
+    frame_ms_p50: +q(0.5).toFixed(1), frame_ms_p95: +q(0.95).toFixed(1), frame_ms_max: +dts.at(-1).toFixed(1),
+    render_js_ms_p50: +rms[Math.floor(rms.length / 2)].toFixed(2),
+    render_js_ms_p95: +rms[Math.floor(rms.length * 0.95)].toFixed(2),
+    key_events: delays.length, key_to_tick_render_ms_p50: medianDelay === null ? null : +medianDelay.toFixed(1),
+    draw_calls: f.at(-1)[13], triangles: f.at(-1)[14],
+  }));
   await browser.close();
 })().catch((e) => { console.error("PROBE FAILED", e); process.exit(1); });

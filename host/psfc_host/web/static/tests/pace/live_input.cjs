@@ -1,0 +1,170 @@
+// Run with a local host: node tests/pace/live_input.cjs 8765
+// The real match loop, WASM and renderer, with a manual display clock.
+// WebGL submission is skipped. Exercise the CPU broadcast view with real geometry.
+const assert = require("node:assert/strict");
+const { chromium } = require("playwright");
+
+(async () => {
+  const browser = await chromium.launch({
+    executablePath: process.env.CHROMIUM_PATH,
+    args: ["--enable-unsafe-swiftshader"],
+  });
+  try {
+    const page = await browser.newPage({ viewport: { width: 960, height: 540 } });
+    const errors = [];
+    page.on("pageerror", (e) => errors.push(e.message));
+    await page.addInitScript(() => {
+      let time = 1000;
+      performance.now = () => time;
+      let queue = [];
+      window.requestAnimationFrame = (callback) => queue.push(callback);
+      window.frame = (ms) => {
+        time += ms;
+        const callbacks = queue;
+        queue = [];
+        callbacks.forEach((callback) => callback(time));
+      };
+      window.pad = {
+        connected: true, mapping: "standard", index: 0, id: "Standard Gamepad",
+        axes: [0, 0, 0, 0],
+        buttons: Array.from({ length: 17 }, () => ({ pressed: false, value: 0 })),
+      };
+      window.polls = 0;
+      navigator.getGamepads = () => {
+        window.polls++;
+        return [window.pad];
+      };
+    });
+    await page.goto("http://127.0.0.1:" + (process.argv[2] || 8765));
+    const wait = { polling: 50, timeout: 90000 };
+    await page.waitForFunction(() => window.__psfcDiagnostics?.engine3d.actors.length, null, wait);
+    await page.evaluate(() => {
+      const e = window.__psfcDiagnostics.engine3d;
+      window.present = e._presentScene.bind(e);
+      e._presentScene = () => {};
+      const render = e.renderFrame.bind(e);
+      e.renderFrame = (...args) => {
+        window.packed = args[0];
+        return render(...args);
+      };
+      for (let i = 0; i < 4 && !document.querySelector("#pm-side-val").textContent.includes("P1 HOME"); i++) {
+        document.querySelector("#pm-side-next").click();
+      }
+      Date.now = () => 1764800000000;
+      document.querySelector("#btn-pm-kickoff").click();
+    });
+    await page.waitForFunction(() => !document.querySelector("#screen-match").hidden, null, wait);
+    const result = await page.evaluate(() => {
+      const e = window.__psfcDiagnostics.engine3d;
+      const step = 1000 / 60;
+      frame(step + 0.01);
+      const start = packed[0];
+      pad.buttons[0] = { pressed: true, value: 1 };
+      frame(step / 2);
+      const middle = packed[0];
+      pad.buttons[0] = { pressed: false, value: 0 };
+      frame(step / 2);
+      frame(step);
+      const phase = packed[3];
+      window.polls = 0;
+      frame(step * 5);
+      const catchupPolls = window.polls;
+      const catchupTicks = packed[0] - start;
+
+      // Fixed, continuous 6 m/s run. At alpha 0 the current tick is
+      // already on screen, then the body advances 5 cm at 120 Hz.
+      const prev = packed.slice();
+      const curr = packed.slice();
+      const index = curr[7];
+      const actor = e.actors[index];
+      const b = 18 + index * 10;
+      curr[0]++;
+      prev[3] = curr[3] = 1;
+      prev[b + 4] = 0;
+      curr[b + 4] = 100;
+      prev[b + 5] = curr[b + 5] = 0;
+      prev[b + 6] = curr[b + 6] = 6000;
+      prev[b + 7] = curr[b + 7] = 0;
+      actor.interpOffX = actor.interpOffY = 0;
+      function position(alpha, live) {
+        e.renderFrame(curr, null, prev, alpha, live);
+        return Math.round(actor.root.position.x * 1000);
+      }
+      const motion = [position(0, true), position(0.5, true), position(0.5, false)];
+      const edge = Math.round(e.stadiumData.halfL * 1000);
+      function ballX(x, newOwner) {
+        prev[9] = x - 100;
+        curr[9] = x;
+        prev[10] = curr[10] = 0;
+        prev[12] = curr[12] = 6000;
+        prev[13] = curr[13] = 0;
+        prev[15] = -1;
+        curr[15] = newOwner;
+        position(0.5, true);
+        return Math.round(e.ballMesh.position.x * 1000);
+      }
+      const ball = [ballX(100, -1), ballX(100, 1), ballX(edge - 20, -1) - edge];
+      // Verify projected vertices and real raster coverage. The visible
+      // canvas must also switch back when a close shot needs WebGL.
+      e.softwareGL = true;
+      e.setQualityMode("low");
+      e.camera.position.set(0, 20, 28);
+      e.camera.lookAt(0, 0, 0);
+      e._updateSceneDetail(performance.now());
+      present();
+      const view = e.broadcast;
+      const visible = e.broadcastActive && getComputedStyle(view.canvas).display !== "none";
+      const coverage = view.depth.reduce((n, d) => n + (d > 0), 0);
+      const point = actor.root.position.clone();
+      const projected = view.project(point.x, point.y, point.z);
+      point.project(e.camera);
+      const projectionError = Math.hypot(projected.x - (1+point.x)*view.width/2,
+        projected.y - (1-point.y)*view.height/2);
+      // A foreground player covers only the left half of the ball.
+      // Moving the ball in front must restore both halves.
+      const sampleBall = (distance) => {
+        view.ctx.fillStyle = "black";
+        view.ctx.fillRect(0, 0, 100, 100);
+        view.ball({ x: 50, y: 50, scale: view.focal / distance }, e.ballRadius);
+        return [48, 52].map(x => view.ctx.getImageData(x, 50, 1, 1).data[0] > 100);
+      };
+      view.depth.fill(0);
+      for (let y = 0; y < 100; y++) view.depth.fill(1/6, y*view.width, y*view.width+50);
+      const occlusion = [sampleBall(8), sampleBall(4)];
+      e.setPieceGuide.visible = true;
+      e.setWeatherPreset("rain");
+      e.rain.step(1/60, 0, 0);
+      present();
+      const restartGuide = e.broadcastActive;
+      curr[3] = 2;
+      const restart = position(0.5, true);
+      const distant = actor.bodyMesh.geometry === actor.distantBody;
+      e.camera.position.copy(actor.root.position);
+      e.camera.position.z += 4;
+      e._updateSceneDetail(performance.now());
+      const close = actor.bodyMesh.geometry === actor.closeBody;
+      e.setViewMode("showcase");
+      let webgl = false;
+      e.renderer.render = () => { webgl = true; };
+      present();
+      const restored = webgl && e.canvas.style.visibility !== "hidden" &&
+        getComputedStyle(view.canvas).display === "none";
+      return { occlusion, visible, restartGuide, coverage, projectionError, restored, start, middle, phase, catchupPolls, catchupTicks, motion, ball, restart, distant, close };
+    });
+    console.log(result);
+    assert.deepEqual(errors, []);
+    assert.deepEqual(result.occlusion, [[false, true], [true, true]]);
+    assert.equal(result.start, result.middle, "tap fell between ticks");
+    assert.equal(result.phase, 1, "short pad tap took kickoff and released");
+    assert.equal(result.catchupPolls, 1);
+    assert.equal(result.catchupTicks, 7);
+    assert.deepEqual(result.motion, [100, 150, 50]);
+    assert.deepEqual(result.ball, [150, 100, -20], "possession changes and goal lines stop prediction");
+    assert.equal(result.restart, 100);
+    assert.ok(result.distant && result.close);
+    assert.ok(result.visible && result.coverage > 100 && result.projectionError < 0.001);
+    assert.ok(result.restored && result.restartGuide);
+  } finally {
+    await browser.close();
+  }
+})().catch((e) => { console.error(e); process.exitCode = 1; });

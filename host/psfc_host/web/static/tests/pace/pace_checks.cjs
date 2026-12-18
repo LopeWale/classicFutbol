@@ -15,7 +15,7 @@ const { chromium } = require("playwright");
 const [PORT, WHICH = "all"] = process.argv.slice(2);
 const URL = /^https?:/.test(PORT) ? PORT.replace(/\/$/, "") + "/" : `http://127.0.0.1:${PORT}/`;
 // A remote address goes through the session's HTTPS proxy when one is set.
-const LAUNCH = { args: ["--enable-unsafe-swiftshader"] };
+const LAUNCH = { executablePath: process.env.CHROMIUM_PATH, args: ["--enable-unsafe-swiftshader"] };
 if (URL.startsWith("https:") && process.env.HTTPS_PROXY) LAUNCH.proxy = { server: process.env.HTTPS_PROXY };
 let failed = 0, passed = 0;
 const check = (name, ok, detail) => {
@@ -76,7 +76,7 @@ async function ladder(browser) {
         e.setQualityMode("auto"); e.setQualityLevel(0);
         Object.assign(e, { qualityHoldUntil: 0, qualityRetryAt: 0, qualityRaisedAt: -1, qualityRaisedFrom: 0,
           qualityBackoffMs: 20000, qualityDropStartMs: 0, qualityDropFrom: 0, qualityDropCount: 0,
-          qualityFutileMs: 0, qualityBestMs: Infinity });
+          qualityFutileMs: 0 });
         e.qualityFrames.length = 0;
       };
       // frameFor(level, tMs, frameIndex) -> ms; runs `seconds` of made-up time.
@@ -94,6 +94,7 @@ async function ladder(browser) {
       out.fast = run(120, () => 16.7);
       out.hz144 = run(120, () => 6.9);
       out.hitches = run(120, (lv, t, i) => (i % 300 === 299 ? 350 : 16.7));
+      out.misses = run(15, (lv, t, i) => (lv === 0 && i % 5 === 0 ? 33.3 : 16.7));
       out.hz30 = run(600, () => 33.3);
       out.hz50 = run(120, () => 20);
       // Slow for a minute (so the picture is lowered), then fast: full quality must come back.
@@ -114,10 +115,11 @@ async function ladder(browser) {
     check(`${tag}: 60 fps for 2 min keeps FULL`, res.fast.level === 0 && res.fast.changes === 0, JSON.stringify(res.fast));
     check(`${tag}: 144 fps for 2 min keeps FULL`, res.hz144.level === 0 && res.hz144.changes === 0, JSON.stringify(res.hz144));
     check(`${tag}: a 350 ms hitch every 5 s keeps FULL`, res.hitches.level === 0 && res.hitches.changes === 0, JSON.stringify(res.hitches));
+    check(`${tag}: dropping every fifth frame lowers graphics`, res.misses.level > 0, JSON.stringify(res.misses));
     check(`${tag}: steady 30 fps that no rung improves: back on FULL, never retried in 10 min`, res.hz30.level === 0 && res.hz30.changes <= 4, JSON.stringify(res.hz30));
     check(`${tag}: 50 Hz display keeps FULL`, res.hz50.level === 0 && res.hz50.changes === 0, JSON.stringify(res.hz50));
     check(`${tag}: slow for a minute then fast: FULL comes back`, res.recovers.level === 0, JSON.stringify(res.recovers));
-    check(`${tag}: slow device settles on a rung under 24 ms and stays`, res.slow.level >= 3 && res.slow.changes <= 4, JSON.stringify(res.slow));
+    check(`${tag}: slow device settles on a rung under 20.8 ms and stays`, res.slow.level >= 4 && res.slow.changes <= 4, JSON.stringify(res.slow));
     check(`${tag}: a rung that cannot be held is given straight back, tried at most 3 times in 10 min`, res.cliff.level === 4 && res.cliff.changes <= 8, JSON.stringify(res.cliff));
     check(`${tag}: very slow device reaches the lowest rung within 2 min`, res.software.level === 6, JSON.stringify(res.software));
     await ctx.close();

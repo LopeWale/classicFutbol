@@ -1,5 +1,6 @@
 import {
   ClassicFifa3DEngine,
+  QUALITY_LEVELS,
   CAMERA_LABELS,
   WEATHER_LABELS,
   resolveMatchKits,
@@ -627,6 +628,9 @@ let customPadMap = (() => {
 const webHidPads = [];
 const padAxisBaselines = new Map();
 let lastGamepadSig = "";
+let framePads = null;
+let framePhysical = null;
+const padEdges = [];
 let autoSwitchedTo2P = false;
 let prevSelectBtn = false;
 let pmFocusedRowIdx = 0;
@@ -718,6 +722,7 @@ function doesBrowserPadMatchWebHid(browserPad, vPad) {
  * ambiguous slot replacement across identical controllers, and retains full dual-stick / 16-button input.
  */
 function getConnectedPads() {
+  if (framePads) return framePads;
   const browserPads = [];
   if (navigator.getGamepads) {
     try {
@@ -1138,6 +1143,7 @@ function syncGamepadConnectionState() {
   const pads = getConnectedPads();
   const sig = pads.map((p) => `${p.index}:${p.id}`).join("|");
   if (sig !== lastGamepadSig) {
+    padEdges.length = 0;
     lastGamepadSig = sig;
     updateGamepadBadges();
   }
@@ -1433,6 +1439,26 @@ function promptFamilyForSlot(slot) {
  * radial deadzones and 0.0–1.0 analog trigger pressure.
  */
 function samplePhysicalGamepad(logicalSlot) {
+  if (!framePhysical) return readPhysicalGamepad(logicalSlot);
+  return framePhysical[logicalSlot] ??= readPhysicalGamepad(logicalSlot);
+}
+
+// High-refresh displays can poll a whole button tap between two sim ticks.
+// Remember rising edges only: releasing a charged shot must never cost a
+// further tick. The stick and analog pressure always use the latest sample.
+function latchPadPresses() {
+  for (let i = 0; i < framePads.length; i++) {
+    const phys = samplePhysicalGamepad(i);
+    if (!phys) continue;
+    const state = padEdges[i] ??= { previous: {}, pending: new Set() };
+    for (const key of Object.keys(phys.buttons)) {
+      if (key !== "start" && phys.buttons[key] && !state.previous[key]) state.pending.add(key);
+    }
+    state.previous = phys.buttons;
+  }
+}
+
+function readPhysicalGamepad(logicalSlot) {
   const pads = getConnectedPads();
   const pad = pads[logicalSlot];
   if (!pad) return null;
@@ -1697,9 +1723,15 @@ function mapPhysicalToSimInput(phys, prof = controlProfile, isAttacking = true) 
   return mapPhysicalToSimInputPure(phys, prof, isAttacking);
 }
 
-function sampleRawGamepad(logicalSlot, isAttacking = true) {
+function sampleRawGamepad(logicalSlot, isAttacking = true, gameplay = false) {
   const phys = samplePhysicalGamepad(logicalSlot);
   if (!phys) return null;
+  const pending = gameplay && padEdges[logicalSlot]?.pending;
+  if (pending?.size) {
+    const buttons = { ...phys.buttons };
+    for (const key of pending) buttons[key] = true;
+    return mapPhysicalToSimInput({ ...phys, buttons }, controlProfile, isAttacking);
+  }
   return mapPhysicalToSimInput(phys, controlProfile, isAttacking);
 }
 
@@ -1711,6 +1743,7 @@ function isPadInputActive(gp) {
         gp.ax !== 0 ||
         gp.ay !== 0 ||
         gp.btns !== 0 ||
+        gp.ctxPassMask ||
         gp.start ||
         gp.select)
   );
@@ -1761,7 +1794,7 @@ function samplePrimaryHumanInput(allowArrows, isAttacking = true) {
   if (allowArrows) {
     const pads = getConnectedPads();
     for (let i = 0; i < pads.length; i++) {
-      const gpAny = sampleRawGamepad(i, isAttacking);
+      const gpAny = sampleRawGamepad(i, isAttacking, true);
       if (isPadInputActive(gpAny)) {
         lastPrimaryInputKind = "pad";
         lastPrimaryPadIndex = i;
@@ -1769,7 +1802,7 @@ function samplePrimaryHumanInput(allowArrows, isAttacking = true) {
       }
     }
   } else {
-    const gp = sampleRawGamepad(0, isAttacking);
+    const gp = sampleRawGamepad(0, isAttacking, true);
     if (isPadInputActive(gp)) {
       lastPrimaryInputKind = "pad";
       lastPrimaryPadIndex = 0;
@@ -1786,7 +1819,7 @@ function samplePrimaryHumanInput(allowArrows, isAttacking = true) {
 }
 
 function sampleSecondaryHumanInput(isAttacking = true) {
-  const gp2 = sampleRawGamepad(1, isAttacking);
+  const gp2 = sampleRawGamepad(1, isAttacking, true);
   if (isPadInputActive(gp2)) return gp2;
 
   let lx = 0;
@@ -2143,6 +2176,7 @@ window.addEventListener("keyup", (ev) => {
   else keysDown.delete(ev.code);
 });
 window.addEventListener("blur", () => {
+  padEdges.length = 0;
   keysDown.clear();
   keysUnsampled.clear();
   keysReleasePending.clear();
@@ -2599,6 +2633,7 @@ function resolvePreMatchControllers() {
 function setupLiveMatchHud(snapshot, contextLabel) {
   ++matchSessionSeq;
   currentSnapshot = snapshot;
+  padEdges.length = 0;
   isAttractMatch = false;
   paused = false;
   fulltimeShown = false;
@@ -2644,9 +2679,9 @@ function setupLiveMatchHud(snapshot, contextLabel) {
     snapshot.away.primary_color
   );
 
-  document.getElementById("sb-context").textContent = contextLabel;
-  document.getElementById("sb-home-code").textContent = snapshot.home.short_name;
-  document.getElementById("sb-away-code").textContent = snapshot.away.short_name;
+  setHudText("sb-context", contextLabel);
+  setHudText("sb-home-code", snapshot.home.short_name);
+  setHudText("sb-away-code", snapshot.away.short_name);
   document.getElementById("sb-home-swatch").style.background = kits.homeOutfield.shirt;
   document.getElementById("sb-away-swatch").style.background = kits.awayOutfield.shirt;
 
@@ -3508,6 +3543,11 @@ function drainLiveMatchEvents(packed) {
   }
 }
 
+function setHudText(id, text) {
+  const node = document.getElementById(id);
+  if (node.textContent !== text) node.textContent = text;
+}
+
 function updatePlayerCornerHuds(packed) {
   if (!currentSnapshot) return;
   const pps = packed[6];
@@ -3542,8 +3582,8 @@ function updatePlayerCornerHuds(packed) {
     const member = team.starters && team.starters[ctrlIdx];
     const surname = member && member.name ? member.name.trim().split(/\s+/).slice(-1)[0].toUpperCase() : `PLAYER ${shirt}`;
 
-    document.getElementById(`hud-${prefix}-num`).textContent = String(shirt);
-    document.getElementById(`hud-${prefix}-name`).textContent = surname;
+    setHudText(`hud-${prefix}-num`, String(shirt));
+    setHudText(`hud-${prefix}-name`, surname);
     const cardEl = document.getElementById(`hud-${prefix}-card`);
     if (cardEl) {
       cardEl.hidden = !(sentOff || hasYellow);
@@ -3911,16 +3951,38 @@ function resetSimInterpState() {
 const MAX_SIM_STEPS_PER_FRAME = 60;
 const SIM_CATCHUP_BUDGET_MS = 150;
 const FRAME_GAP_IS_SUSPEND_MS = 1000;
+let previousFrameStalled = false;
 
 function mainLoop(nowMs) {
+  // One hardware sample per display frame, including multi-tick catch-up.
+  // Resolve bindings and camera basis per tick as possession can change.
+  framePads = getConnectedPads();
+  framePhysical = [];
+  try {
+    runFrame(nowMs);
+  } finally {
+    framePads = framePhysical = null;
+  }
+  requestAnimationFrame(mainLoop);
+}
+
+function runFrame(nowMs) {
   const rawDelta = Math.max(0, nowMs - lastLoopMs);
   const frameDelta = rawDelta > FRAME_GAP_IS_SUSPEND_MS ? SIM_STEP_MS : rawDelta;
   lastLoopMs = nowMs;
-  if (rawDelta <= FRAME_GAP_IS_SUSPEND_MS) engine3d.noteFrameTime(rawDelta, nowMs);
+  // A single suspend must not lower quality. Repeated slow frames in a
+  // visible tab still need to reach the adaptive renderer on very slow GPUs.
+  const stalled = rawDelta > FRAME_GAP_IS_SUSPEND_MS;
+  if (!stalled || (previousFrameStalled && !document.hidden)) {
+    engine3d.noteFrameTime(Math.min(rawDelta, FRAME_GAP_IS_SUSPEND_MS), nowMs);
+  }
+  previousFrameStalled = stalled && !document.hidden;
 
   syncGamepadConnectionState();
   pollGamepadMenuActions(nowMs);
   updateControllerVisualizer();
+  if (currentScreen === "match" && !paused && !replayActive) latchPadPresses();
+  else padEdges.length = 0;
 
   if (wasm && currentSnapshot) {
     if (currentScreen === "match" && replayActive && replayBuffer.length > 0) {
@@ -3936,14 +3998,13 @@ function mainLoop(nowMs) {
           orbitAngle: replayCursor * 0.025 + 0.65,
         },
         replayBuffer[idx0],
-        rAlpha
+        rAlpha, false, nowMs
       );
       replayCursor += (frameDelta / SIM_STEP_MS) * 0.5;
       if (replayCursor >= replayBuffer.length) {
         replayCursor = 0;
       }
       document.getElementById("replay-scrub").value = String(Math.floor(replayCursor));
-      requestAnimationFrame(mainLoop);
       return;
     }
 
@@ -3958,8 +4019,8 @@ function mainLoop(nowMs) {
       // force max-step frames until it drains (spiral of catch-up frames).
       if (simAccumMs >= SIM_STEP_MS) simAccumMs = SIM_STEP_MS * 0.999;
     }
-    // Render time = last tick - 1 + alpha, alpha in [0, 1): monotonic across 0-step and multi-step
-    // frames because prev/curr always hold the last two consecutive ticks.
+    // CPU playback interpolates the last pair. Live input uses this same
+    // residual fraction to advance continuous motion from the latest tick.
     const interpAlpha = paused ? 1.0 : Math.min(1.0, Math.max(0.0, simAccumMs / SIM_STEP_MS));
 
     // Advance simulation ticks at deterministic 60.0 Hz wall-clock pace
@@ -3981,7 +4042,7 @@ function mainLoop(nowMs) {
       if (p && p[3] === 12 && !attractRestartInFlight) {
         startAttractBackgroundMatch();
       }
-      engine3d.renderFrame(p, null, prevSimPacked || p, interpAlpha);
+      engine3d.renderFrame(p, null, prevSimPacked || p, interpAlpha, false, nowMs);
     } else {
       if (!paused && currentScreen === "match" && steps > 0) {
         const sideMode = SIDE_MODES[pmSideIdx].id;
@@ -4048,7 +4109,8 @@ function mainLoop(nowMs) {
           }
           if (subPacked && subPacked[3] !== 12) {
             if (replayBuffer.length >= REPLAY_CAPACITY) replayBuffer.shift();
-            replayBuffer.push(new Int32Array(subPacked));
+            // currSimPacked is already an immutable copy outside WASM memory.
+            replayBuffer.push(currSimPacked);
             if (subPacked[15] === 0) {
               if (subPacked[3] === 1) homePossTicks++;
               lastKnownOwnerSide = 0;
@@ -4060,7 +4122,10 @@ function mainLoop(nowMs) {
           if (subPacked && subPacked[17] > 0) {
             drainLiveMatchEvents(subPacked);
           }
-          if (s === 0) releaseSampledKeys();
+          if (s === 0) {
+            releaseSampledKeys();
+            for (const state of padEdges) state?.pending.clear();
+          }
         }
       }
 
@@ -4074,16 +4139,15 @@ function mainLoop(nowMs) {
 
         if (currentScreen === "match") {
           const penSuffix = lastShootoutScore ? ` (${lastShootoutScore[0]}-${lastShootoutScore[1]}P)` : "";
-          document.getElementById("sb-score").textContent = `${hScore} - ${aScore}${penSuffix}`;
-          document.getElementById("sb-half").textContent = formatHalfBadge(half, phase);
+          setHudText("sb-score", `${hScore} - ${aScore}${penSuffix}`);
+          setHudText("sb-half", formatHalfBadge(half, phase));
           const totalSec = Math.floor(clockTicks / 60);
           const mm = String(Math.floor(totalSec / 60)).padStart(2, "0");
           const ss = String(totalSec % 60).padStart(2, "0");
-          document.getElementById("sb-time").textContent = `${mm}:${ss}`;
+          setHudText("sb-time", `${mm}:${ss}`);
           // Kick-off prompt resolved from the live profile: action -> physical -> glyph for the active device
           const passGlyph = glyphFor(controlProfile, "pass", "attack", promptFamilyForSlot(0));
-          document.getElementById("sb-phase").textContent =
-            phase === 0 ? `KICK OFF · PRESS PASS [${passGlyph}]` : PHASE_LABELS[phase] || "OPEN PLAY";
+          setHudText("sb-phase", phase === 0 ? `KICK OFF · PRESS PASS [${passGlyph}]` : PHASE_LABELS[phase] || "OPEN PLAY");
           updateHudPromptStrip(packed);
 
           updatePlayerCornerHuds(packed);
@@ -4101,14 +4165,13 @@ function mainLoop(nowMs) {
         }
 
         engine3d.proSide = SIDE_MODES[pmSideIdx]?.id === "away_vs_cpu" ? 1 : 0;
-        engine3d.renderFrame(packed, null, prevSimPacked || packed, interpAlpha);
+        const liveInput = !paused && currentScreen === "match" && SIDE_MODES[pmSideIdx].id !== "cpu_vs_cpu";
+        engine3d.renderFrame(packed, null, prevSimPacked || packed, interpAlpha, liveInput, nowMs);
       }
     }
   } else {
-    engine3d.renderFrame(null, null);
+    engine3d.renderFrame(null, null, null, 1, false, nowMs);
   }
-
-  requestAnimationFrame(mainLoop);
 }
 
 // --- Team Management (Visual Pitch 11 → 5 Formation Board) ---
@@ -5335,6 +5398,7 @@ async function bootGame() {
   setInterval(paintStamp, 1000);
   const gfx = query.get("gfx");
   if (gfx === "high" || gfx === "low") engine3d.setQualityMode(gfx);
+  else if (engine3d.softwareGL) engine3d.setQualityLevel(QUALITY_LEVELS.length - 1);
   // The frame loop starts at once: menus, pads and the title screen do not wait for anything.
   requestAnimationFrame(mainLoop);
   // Season data is not needed to play a match. It loads alongside the engine and, if the

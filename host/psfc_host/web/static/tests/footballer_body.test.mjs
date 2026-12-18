@@ -13,6 +13,24 @@ for (const isGk of [false, true]) {
   for (const hairStyle of STYLES) {
     test(`${isGk ? "keeper" : "outfield"} body, ${hairStyle} hair`, () => {
       const g = body.buildFootballerBodyGeometry({ isGk, hairStyle });
+      const distant = g.userData.distant;
+      assert.ok(distant.index.count < g.index.count / 4);
+      assert.ok(distant.index.count > 1800 * 3);
+      for (const attr of Object.keys(g.attributes)) {
+        assert.equal(distant.attributes[attr], g.attributes[attr], "detail levels share vertex data");
+      }
+      const broadcast = distant.userData.broadcastIndex;
+      assert.ok(broadcast.length < distant.index.count * 0.6);
+      for (const indices of [distant.index.array, broadcast]) {
+        const bones = new Set();
+        for (const i of indices) {
+          assert.ok(i < g.attributes.position.count);
+          bones.add(g.attributes.skinIndex.getX(i));
+        }
+        for (const bone of [body.B_HEAD, body.B_ANKLE_L, body.B_ANKLE_R, body.B_WRIST_L, body.B_WRIST_R]) {
+          assert.ok(bones.has(bone), `distant body lost bone ${bone}`);
+        }
+      }
       const pos = g.attributes.position.array;
       const nrm = g.attributes.normal.array;
       const uv = g.attributes.uv.array;
@@ -64,4 +82,22 @@ test("skeleton landmarks match the animation rig", () => {
   assert.ok(Math.abs(body.WR_BIND_Y - 0.83) < 1e-9);
   assert.equal(body.B_WRIST_R, 17);
   assert.equal(body.B_GK_FINGER_R0, 22);
+});
+
+
+test("face profiles vary the head while preserving the kit and skeleton", () => {
+  const shapes = new Set();
+  for (let profile = 0; profile < 4; profile++) {
+    const g = body.buildFootballerBodyGeometry({ hairStyle: "crop", faceSeed: profile << 14 });
+    const { position, skinIndex } = g.attributes;
+    let width = 0;
+    for (let i = 0; i < position.count; i++) {
+      if (skinIndex.getX(i) !== body.B_HEAD) continue;
+      if (Math.abs(position.getY(i) - (body.HEAD_CENTRE_Y - 0.09)) < 0.01) {
+        width = Math.max(width, position.getX(i));
+      }
+    }
+    shapes.add(width);
+  }
+  assert.equal(shapes.size, 4);
 });

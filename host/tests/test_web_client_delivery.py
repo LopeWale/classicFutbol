@@ -34,7 +34,10 @@ def test_index_is_never_cached_and_points_at_build_stamped_files() -> None:
 def test_build_stamped_files_are_cached_for_good_and_plain_urls_are_revalidated() -> None:
     client = _client()
     build = client.get("/api/build").json()["build"]
-    for path in ("app.js", "engine3d.js", "control_profile.js", "styles.css", "vendor/three.module.js"):
+    for path in (
+        "app.js", "engine3d.js", "footballer_body.js", "software_broadcast.js",
+        "control_profile.js", "styles.css", "vendor/three.module.js",
+    ):
         stamped = client.get(f"/static/b/{build}/{path}")
         assert stamped.status_code == 200, path
         assert stamped.headers["cache-control"] == "public, max-age=31536000, immutable", path

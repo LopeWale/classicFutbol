@@ -170,7 +170,7 @@ function splineTable(keys, rows) {
 // Geometry accumulator
 // ---------------------------------------------------------------------------
 function newAcc() {
-  return { pos: [], uv: [], si: [], sw: [], idx: [] };
+  return { pos: [], uv: [], si: [], sw: [], idx: [], distant: [], broadcast: [] };
 }
 
 function pushVertex(acc, x, y, z, uv, infl) {
@@ -209,15 +209,31 @@ function addGrid(acc, rows, cols, fn, opts = {}) {
     }
   }
   const W = cols + 1;
-  for (let r = 0; r < rows; r++) {
-    for (let c = 0; c < cols; c++) {
-      const a = base + r * W + c;
-      const b = a + 1;
-      const cc = a + W;
-      const d = cc + 1;
-      if (opts.skip && opts.skip(a, b, cc, d, acc)) continue;
-      if (opts.flip) acc.idx.push(a, d, b, a, cc, d);
-      else acc.idx.push(a, b, d, a, d, cc);
+  // The broadcast mesh reuses the exact skin weights, normals and atlas of
+  // the close-up mesh. Keep both ends of every grid, including UV seams.
+  const connect = (indices, dr, dc) => {
+    for (let r = 0; r < rows; r += dr) {
+      const dy = Math.min(dr, rows - r) * W;
+      for (let c = 0; c < cols; c += dc) {
+        const a = base + r * W + c;
+        const b = a + Math.min(dc, cols - c);
+        const cc = a + dy;
+        const d = b + dy;
+        if (opts.skip && opts.skip(a, b, cc, d, acc)) continue;
+        if (opts.flip) indices.push(a, d, b, a, cc, d);
+        else indices.push(a, b, d, a, d, cc);
+      }
+    }
+  };
+  connect(acc.idx, 1, 1);
+  if (!opts.closeOnly) {
+    const step = cols >= 32 ? 4 : 2;
+    connect(acc.distant, rows < 5 ? 1 : step, cols < 8 ? 1 : step);
+    // Below 60 pixels a hand is only a few pixels wide. Omit individual
+    // fingers, retain wrists and sample the larger surfaces more sparsely.
+    if (cols >= 8) {
+      const stride = cols >= 32 ? 6 : 3;
+      connect(acc.broadcast, rows < 5 ? 1 : stride, cols < 12 ? 2 : stride);
     }
   }
 }
@@ -233,6 +249,15 @@ function mirrorAccRange(acc, startVertex, startIndex, boneMap) {
       const b = acc.si[4 * i + k];
       acc.si.push(boneMap[b] !== undefined ? boneMap[b] : b);
       acc.sw.push(acc.sw[4 * i + k]);
+    }
+  }
+  // All grids for this limb are contiguous and use only its own vertices.
+  for (const far of [acc.distant, acc.broadcast]) {
+    const end = far.length;
+    let start = end;
+    while (start >= 3 && far[start - 3] >= startVertex) start -= 3;
+    for (let t = start; t < end; t += 3) {
+      far.push(far[t] + off, far[t + 2] + off, far[t + 1] + off);
     }
   }
   const nI = acc.idx.length;
@@ -367,8 +392,16 @@ function torsoPoint(theta, y, collarTilt) {
     z += 0.0035 * gauss(ax, 0.012) * smoothstep(1.02, 1.15, y) * (1 - smoothstep(1.38, 1.44, y)) * -c; // groove
   }
   x += Math.sign(x) * 0.006 * gauss(y - 1.24, 0.06) * gauss(Math.abs(s) - 1, 0.35); // lats
+  // Loose fabric bunches above the waistband. Offset the front folds
+  // diagonally while keeping both sides of each UV seam coincident.
+  const waist = gauss(y - 1.005, 0.09);
+  const tension = gauss(y - 1.17, 0.15) * s * s;
+  const ripple = waist * (0.004 + 0.004 * Math.sin(70 * y + 5 * s + 2.5 * c))
+    + tension * 0.004 * Math.sin(43 * y - 6 * c);
+  x += s * ripple;
+  z += c * ripple;
   // collar line: lower at the front (sternal notch), higher at the back (C7)
-  const yy = y + collarTilt * (-0.022 * c);
+  const yy = y - collarTilt * 0.022 * c + 0.005 * Math.sin(3 * theta) * gauss(y - TORSO_Y_HEM, 0.045);
   return [x, yy, z];
 }
 
@@ -468,20 +501,22 @@ function sleeveRings(isGk) {
     rings.push({ y: 1.21, cx: shX, cz: 0.0, rx: 0.0575, rz: 0.0575 });
   }
   rings.push({ y: 1.25, cx: shX - 0.001, cz: 0.0, rx: 0.0565, rz: 0.0565 });
-  rings.push({ y: 1.30, cx: shX - 0.001, cz: 0.0, rx: 0.057, rz: 0.057 });
-  rings.push({ y: 1.35, cx: shX - 0.001, cz: -0.001, rx: 0.0575, rz: 0.0575 });
-  rings.push({ y: 1.395, cx: shX - 0.002, cz: -0.002, rx: 0.057, rz: 0.0585 });
-  rings.push({ y: 1.426, cx: shX - 0.003, cz: -0.003, rx: 0.053, rz: 0.055 });
-  rings.push({ y: 1.442, cx: shX - 0.006, cz: -0.004, rx: 0.043, rz: 0.048 });
-  rings.push({ y: 1.451, cx: shX - 0.009, cz: -0.005, rx: 0.028, rz: 0.034 });
-  rings.push({ y: 1.4555, cx: shX - 0.011, cz: -0.005, rx: 0.011, rz: 0.014 });
-  rings.push({ y: 1.4565, cx: shX - 0.011, cz: -0.005, rx: 0.0008, rz: 0.001 });
+  // Carry the sleeve cap medially onto the trapezius. A vertical cap
+  // centred on the arm socket leaves a notch above each shoulder.
+  rings.push({ y: 1.30, cx: shX, cz: 0, rx: 0.060, rz: 0.064 });
+  rings.push({ y: 1.35, cx: shX - 0.003, cz: -0.001, rx: 0.064, rz: 0.074 });
+  rings.push({ y: 1.395, cx: shX - 0.014, cz: -0.003, rx: 0.069, rz: 0.081 });
+  rings.push({ y: 1.422, cx: shX - 0.024, cz: -0.006, rx: 0.069, rz: 0.080 });
+  rings.push({ y: 1.44, cx: shX - 0.036, cz: -0.008, rx: 0.061, rz: 0.072 });
+  rings.push({ y: 1.452, cx: shX - 0.049, cz: -0.01, rx: 0.048, rz: 0.061 });
+  rings.push({ y: 1.462, cx: shX - 0.077, cz: -0.011, rx: 0.042, rz: 0.045 });
+  rings.push({ y: 1.469, cx: shX - 0.099, cz: -0.011, rx: 0.001, rz: 0.001 });
   return rings;
 }
 
-function sleeveWeights(y, isGk) {
-  if (y > 1.44) {
-    const t = smoothstep(1.435, 1.456, y) * 0.45;
+function sleeveWeights(y, x) {
+  if (y > 1.35) {
+    const t = smoothstep(1.35, 1.45, y) * (1 - smoothstep(0.14, 0.27, x));
     return [
       [B_SH_L, 1 - t],
       [B_CHEST, t],
@@ -508,7 +543,7 @@ function buildSleeves(acc, isGk) {
   const startV = acc.pos.length / 3;
   const startI = acc.idx.length;
   const region = isGk ? GK_SLEEVE_L : AT.sleeveL;
-  const yTop = 1.4565;
+  const yTop = rings[rings.length - 1].y;
   const yBot = rings[1].y;
   addGrid(acc, rings.length - 1, cols, (r, c) => {
     const R = rings[r];
@@ -525,7 +560,11 @@ function buildSleeves(acc, isGk) {
     const fu = c / cols;
     const fy = R.fold ? 0.999 : clamp01((yTop - R.y) / (yTop - yBot));
     const uv = regionUV(region, fu, fy);
-    return [x, R.y, z, uv, sleeveWeights(R.y, isGk)];
+    // Slope the shoulder cap toward the deltoid and let the jersey gather
+    // just above the cuff. Keep both seams coincident around the sleeve.
+    const cap = smoothstep(1.33, 1.44, R.y) * smoothstep(0.15, 0.24, x);
+    const crease = gauss(R.y - 1.28, 0.052) * Math.sin(th * 3 + 48 * R.y);
+    return [x + s * crease * 0.003, R.y - 0.018 * cap, z + co * crease * 0.003, uv, sleeveWeights(R.y, x)];
   });
   mirrorAccRange(acc, startV, startI, MIRROR_BONES);
   // right sleeve uses its own atlas region
@@ -577,7 +616,7 @@ function armSurface(th, y) {
   const c = Math.cos(th);
   let rx = ARM.rx(y);
   let rz = ARM.rz(y);
-  let r = 1;
+  let r = 1 + 0.09 * gauss(y - 1.17, 0.065);
   // biceps (front), triceps (back), olecranon, brachioradialis bulge
   r += 0.07 * gauss(y - 1.25, 0.05) * Math.max(0, c);
   r += 0.06 * gauss(y - 1.26, 0.05) * Math.max(0, -c);
@@ -598,17 +637,14 @@ function buildArmAndHand(acc) {
   const handRings = [];
   const wristX = SH_SOCKET_L.x;
   const pathPts = [];
-  // palm straight down, then four finger rings curling toward the palm (-X for the left hand)
+  // Palm down to the knuckles, then taper closed inside the finger roots.
   const segs = [
     { len: 0.0, curl: 0.0, w: 0.0285, t: 0.0205 },
     { len: 0.026, curl: 0.0, w: 0.034, t: 0.0175 },
     { len: 0.03, curl: 0.04, w: 0.0405, t: 0.0158 },
     { len: 0.03, curl: 0.12, w: 0.0425, t: 0.0148 },
-    { len: 0.021, curl: 0.45, w: 0.041, t: 0.0125 },
-    { len: 0.021, curl: 0.95, w: 0.0385, t: 0.0112 },
-    { len: 0.018, curl: 1.45, w: 0.0345, t: 0.0098 },
-    { len: 0.01, curl: 1.75, w: 0.024, t: 0.0075 },
-    { len: 0.004, curl: 1.85, w: 0.006, t: 0.003 },
+    { len: 0.009, curl: 0.2, w: 0.037, t: 0.011 },
+    { len: 0.004, curl: 0.25, w: 0.028, t: 0.0005 },
   ];
   let px = wristX;
   let py = 0.84;
@@ -650,7 +686,27 @@ function buildArmAndHand(acc) {
     const fy = clamp01((1.33 - yy) / (1.33 - 0.84));
     return [x, yy, z, regionUV(AT.armL, fu, fy), armWeights(yy)];
   });
-  // Close the top of the arm tube (hidden inside the sleeve) is unnecessary: it ends inside the sleeve.
+  // Four individually tapered fingers follow a relaxed curl into the palm.
+  // The wrist drives them as a unit so outfielders need no extra bones.
+  const fingerRadii = [0.0105, 0.0102, 0.0092, 0.0084, 0.0075, 0.0005];
+  const fingerLengths = [0.073, 0.080, 0.075, 0.061];
+  for (let finger = 0; finger < 4; finger++) {
+    const length = fingerLengths[finger];
+    const knuckleZ = 0.031 - 0.0195 * finger;
+    const curl = 1.1 + 0.17 * finger;
+    addGrid(acc, 5, 6, (r, c) => {
+      const u = 1 - r / 5;
+      const bend = 0.15 + u * curl;
+      const azimuth = (Math.PI * 2 * c) / 6;
+      const radius = fingerRadii[5 - r] * (finger === 3 ? 0.88 : 1);
+      const side = Math.sin(azimuth) * radius;
+      const x = wristX - 0.003 + (Math.cos(bend) - Math.cos(0.15)) * length / curl;
+      const y = 0.759 - (Math.sin(bend) - Math.sin(0.15)) * length / curl;
+      const z = knuckleZ * (1 + 0.15 * u) + Math.cos(azimuth) * radius;
+      return [x + side * Math.cos(bend), y - side * Math.sin(bend), z,
+        regionUV(AT.hand, c / 6, 0.55 + u * 0.44), [[B_WRIST_L, 1]]];
+    });
+  }
   // Thumb: short tube from the front of the palm, angled forward/down and toward the palm.
   const thumbBase = [wristX - 0.006, 0.812, 0.026];
   const dir = new THREE.Vector3(-0.35, -0.78, 0.52).normalize();
@@ -836,8 +892,12 @@ function buildShorts(acc) {
       const rz = SHORTS.rz(y) * R.k;
       let x = cx + s * rx;
       let z = SHORTS.cz(y) + co * rz;
-      // soft fabric fold lines at the hem (front/back)
-      z += co * 0.002 * Math.cos(ph * 5) * (1 - smoothstep(0.6, 0.7, y));
+      const loose = 1 - smoothstep(0.63, 0.87, y);
+      const fold = loose * (0.005 * Math.cos(ph * 6 + 8 * y) + 0.003 * Math.sin(ph * 4 - 11 * y))
+        + 0.004 * gauss(y - 0.815, 0.07) * Math.sin(y * 54 + s * 3);
+      x += s * fold;
+      z += co * fold;
+      const hem = (0.011 * s + 0.005 * Math.sin(4 * ph)) * loose;
       let wall = false;
       if (y >= CROTCH_Y) {
         if (x <= 0) {
@@ -851,7 +911,7 @@ function buildShorts(acc) {
         x = gap + (d > 6 * k ? d : k * Math.log1p(Math.exp(d / k)));
       }
       const fy = R.fold ? 0.999 : clamp01((1.005 - y) / (1.005 - 0.588));
-      return [x, y, z, regionUV(AT.shortsL, c / cols, fy), shortsWeights(y, wall)];
+      return [x, y + hem, z, regionUV(AT.shortsL, c / cols, fy), shortsWeights(y, wall)];
     },
     {
       skip: (a, b, cc, d, A) => {
@@ -1069,7 +1129,7 @@ function buildBoots(acc) {
         const y = r === 2 ? top : 0.0;
         return [bx + Math.sin(a) * rad, y, sz + Math.cos(a) * rad, regionUV(AT.boot, 0.5 + 0.05 * (c / 6), 0.97), [[B_ANKLE_L, 1]]];
       },
-      {}
+      { closeOnly: true }
     );
   }
   mirrorAccRange(acc, startV, startI, MIRROR_BONES);
@@ -1087,12 +1147,13 @@ function buildNeck(acc) {
     const s = Math.sin(th);
     const co = Math.cos(th);
     const t = (y - 1.425) / (1.6 - 1.425);
-    let rx = 0.066 - 0.009 * t + 0.008 * (1 - smoothstep(1.425, 1.47, y));
+    let rx = 0.061 - 0.007 * t + 0.008 * (1 - smoothstep(1.425, 1.47, y));
     let rz = 0.06 - 0.007 * t;
     let rr = 1;
     rr += 0.05 * gauss(y - 1.51, 0.03) * Math.max(0, Math.cos(Math.abs(wrapPi(th)) - 0.75)) ** 2; // SCM
     rr += 0.06 * gauss(y - 1.53, 0.012) * Math.max(0, co) ** 8; // larynx
-    const cz = -0.012 + 0.02 * t;
+    rr += 0.095 * gauss(y - 1.479, 0.028) * s * s;
+    const cz = -0.012 + 0.023 * t;
     const x = s * rx * rr;
     const z = cz + co * rz * rr;
     let infl;
@@ -1284,9 +1345,10 @@ function buildEars(acc) {
 const HAIRLINE = (() => {
   // hairline height (head-relative y) around the head, theta 0 front
   const half = [
-    [0, 0.079],
-    [0.42, 0.074],
-    [0.8, 0.06],
+    [0, 0.073],
+    [0.36, 0.076],
+    [0.72, 0.071],
+    [0.86, 0.052],
     [1.02, 0.038],
     [1.2, 0.006],
     [1.36, 0.012],
@@ -1337,7 +1399,7 @@ function hairThickness(style, s, th) {
       return 0.009 + 0.011 * top + 0.005 * Math.max(0, -c);
     case "curls": {
       const n = hairNoise(th * 7.0, s * 9.0);
-      return 0.017 + 0.011 * top + 0.0045 * n * (1 - smoothstep(0.82, 1, s));
+      return 0.013 + 0.014 * top + 0.009 * n * smoothstep(0, 0.22, s) * (1 - smoothstep(0.82, 1, s));
     }
     case "bun":
       return 0.0055 + 0.004 * top;
@@ -1397,6 +1459,10 @@ function buildHair(acc, style) {
       ox = 0.004 * gauss(s - 0.35, 0.3);
       oz = 0.003 * gauss(s - 0.5, 0.3) * Math.max(0, Math.cos(th));
     }
+    if (style !== "headgear" && style !== "buzz") {
+      // Irregular locks break up the silhouette without extra geometry.
+      T += 0.0028 * Math.sin(17 * th + 4 * s) * Math.sin(7 * th - 8 * s) * Math.sin(Math.PI * s);
+    }
     const x = p[0] + n[0] * T + ox * (1 - edge);
     const yy = p[1] + n[1] * T;
     const z = p[2] + n[2] * T + oz * (1 - edge);
@@ -1428,7 +1494,7 @@ function buildHair(acc, style) {
       const lift = r === 0 || r === 3 ? 0.0 : 0.0016;
       const p = headSurface(th, y);
       const n = headNormal(th, y);
-      const T = hairThickness("headband", 0.75, th) * 0.4 + 0.004 + lift;
+      const T = 0.016 + 0.009 * Math.max(0, -Math.cos(th)) + lift;
       return [p[0] + n[0] * T, HEAD_CENTRE_Y + p[1] + n[1] * T, HEAD_CENTRE_Z + p[2] + n[2] * T, regionUV(AT.band, c / cN, r / 3), [[B_HEAD, 1]]];
     });
   }
@@ -1440,13 +1506,14 @@ function buildHair(acc, style) {
 const BODY_GEO_CACHE = new Map();
 
 /**
- * One skinned geometry for a body variant: { isGk, hairStyle }.
+ * One skinned geometry per keeper/outfield, hair style and face profile.
  * Bone indices: 0..17 standard skeleton; goalkeepers also use 18..25 (glove fingers).
  */
 export function buildFootballerBodyGeometry(variant) {
   const isGk = !!variant.isGk;
   const style = variant.hairStyle || "crop";
-  const key = `${isGk ? "gk" : "of"}:${style}`;
+  const profile = (variant.faceSeed >>> 14) & 3;
+  const key = `${isGk ? "gk" : "of"}:${style}:${profile}`;
   if (BODY_GEO_CACHE.has(key)) return BODY_GEO_CACHE.get(key);
   const acc = newAcc();
   buildTorso(acc);
@@ -1457,9 +1524,26 @@ export function buildFootballerBodyGeometry(variant) {
   buildLegs(acc);
   buildBoots(acc);
   buildNeck(acc);
+  const headStart = acc.pos.length;
   buildHead(acc);
   buildEars(acc);
   buildHair(acc, style);
+
+  // Shape the whole head, ears and hair together so the features stay
+  // registered to the atlas. Keep the rig and the crown height fixed.
+  const jaw = [0.12, 0.25, 0.17, 0.08][profile];
+  const width = [1.04, 1.07, 0.99, 1.02][profile];
+  const bridge = [0.002, -0.003, 0.004, 0][profile];
+  for (let i = headStart; i < acc.pos.length; i += 3) {
+    const x = acc.pos[i];
+    const y = acc.pos[i + 1] - HEAD_CENTRE_Y;
+    const front = smoothstep(0.04, 0.095, acc.pos[i + 2]);
+    acc.pos[i] *= width + jaw * gauss(y + 0.088, 0.038);
+    // Broader chin and a shallow hollow below the cheekbone.
+    acc.pos[i] *= 1 + 0.13 * gauss(y + 0.11, 0.012) - 0.034 * gauss(y + 0.048, 0.017);
+    acc.pos[i + 2] += front * (bridge * gauss(x, 0.014) * gauss(y + 0.028, 0.023)
+      + 0.004 * gauss(y + 0.098, 0.018));
+  }
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute("position", new THREE.Float32BufferAttribute(acc.pos, 3));
@@ -1470,6 +1554,12 @@ export function buildFootballerBodyGeometry(variant) {
   geo.setIndex(acc.idx);
   geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0.95, 0), 2.1);
   geo.userData.variant = key;
+  const distant = new THREE.BufferGeometry();
+  for (const [name, attr] of Object.entries(geo.attributes)) distant.setAttribute(name, attr);
+  distant.setIndex(acc.distant);
+  distant.userData.broadcastIndex = new Uint16Array(acc.broadcast);
+  distant.boundingSphere = geo.boundingSphere;
+  geo.userData.distant = distant;
   BODY_GEO_CACHE.set(key, geo);
   return geo;
 }
@@ -1663,11 +1753,11 @@ export function createFootballerBodyMaterial(atlasTex, isGk) {
     metalnessMap: maps.maskMap,
     roughness: 1.0,
     metalness: 1.0,
-    sheen: 0.55,
+    sheen: 0.24,
     sheenColor: new THREE.Color(0.85, 0.85, 0.85),
     sheenColorMap: atlasTex,
     sheenRoughness: 0.5,
-    specularIntensity: 0.7,
+    specularIntensity: 0.52,
   });
   const uniforms = {
     uDirt: { value: 0 },
@@ -1743,6 +1833,23 @@ function paintSkinNoise(ctx, reg, skinHex, seed, strength = 1) {
   }
   ctx.putImageData(img, x0, y0);
   void skinHex;
+}
+
+// A narrow occluded crease next to a broad lit ridge. These follow the
+// fabric tension at the armpits and waist, and survive the first mip levels.
+function paintCrease(ctx, x, y, length, width, angle) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(angle);
+  ctx.scale(length, width);
+  for (const [offset, color] of [[0, "rgba(18,8,12,0.23)"], [-0.95, "rgba(255,244,232,0.10)"]]) {
+    const fade = ctx.createRadialGradient(0, offset, 0, 0, offset, 1);
+    fade.addColorStop(0, color);
+    fade.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = fade;
+    ctx.fillRect(-1, offset - 1, 2, 2);
+  }
+  ctx.restore();
 }
 
 function paintShirt(ctx, kit, shirtNumber, surname, clubShort, isReferee) {
@@ -1864,6 +1971,16 @@ function paintShirt(ctx, kit, shirtNumber, surname, clubShort, isReferee) {
     ctx.fillStyle = kit.numberColor;
     ctx.fillText(numStr, bx, yOf(1.08));
   }
+  for (const mid of [128, 384]) {
+    for (const sign of [-1, 1]) {
+      paintCrease(ctx, mid + sign * 72, 86, 39, 6, -sign * 0.56);
+      paintCrease(ctx, mid + sign * 82, 99, 29, 4, -sign * 0.72);
+      paintCrease(ctx, mid + sign * 64, 168, 45, 8, sign * 0.84);
+      paintCrease(ctx, mid + sign * 62, 207, 55, 5, sign * 0.39);
+    }
+    paintCrease(ctx, mid + 18, 224, 85, 7, -0.09);
+    paintCrease(ctx, mid - 29, 235, 68, 4, 0.06);
+  }
   // soft shading so the flat print does not glow: darker toward the hem and the sides
   const vg = ctx.createLinearGradient(0, 0, 0, 256);
   vg.addColorStop(0, "rgba(0,0,0,0)");
@@ -1892,6 +2009,12 @@ function paintSleeve(ctx, reg, kit, gkLong) {
     // cuff band at the hem (bottom of the region) incl. the folded lip
     ctx.fillStyle = kit.trim;
     ctx.fillRect(x0, y0 + h * 0.86, w, h * 0.14);
+  }
+  for (const sign of [-1, 1]) {
+    const center = x0 + w * 0.5;
+    paintCrease(ctx, center + sign * 40, y0 + 49, 30, 5, sign * 0.65);
+    paintCrease(ctx, center + sign * 35, y0 + 84, 36, 6, -sign * 0.4);
+    paintCrease(ctx, center + sign * 27, y0 + 94, 22, 3, -sign * 0.26);
   }
   // armpit/underside shadow at the seam (region edges = medial side)
   const g = ctx.createLinearGradient(x0, 0, x0 + w, 0);
@@ -1927,6 +2050,12 @@ function paintShorts(ctx, reg, kit, numberStr, isLeft) {
   g.addColorStop(1, "rgba(0,0,0,0.18)");
   ctx.fillStyle = g;
   ctx.fillRect(x0, y0, w, h);
+  for (const direction of [-1, 1]) {
+    paintCrease(ctx, xm + direction * 78, y0 + 56, 46, 7, direction * 0.35);
+    paintCrease(ctx, xm + direction * 96, y0 + 68, 32, 5, direction * 0.51);
+    paintCrease(ctx, xm + direction * 34, y0 + 85, 52, 7, direction * 1.36);
+    paintCrease(ctx, xm + direction * 21, y0 + 94, 40, 4, direction * 1.42);
+  }
   // hem
   ctx.fillStyle = "rgba(15, 23, 42, 0.14)";
   ctx.fillRect(x0, y0 + h - 12, w, 12);
@@ -2026,7 +2155,7 @@ function paintHand(ctx, skinHex, seed) {
   paintSkinNoise(ctx, reg, skinHex, seed, 0.8);
   clipRegion(ctx, reg);
   const [x0, y0, w, h] = reg;
-  // finger separation lines on the curled part (bottom half of the region)
+  // Fine creases across the knuckles
   ctx.strokeStyle = "rgba(60,25,15,0.25)";
   ctx.lineWidth = 1;
   for (const fx of [0.36, 0.5, 0.64]) {
@@ -2175,6 +2304,8 @@ function paintFace(ctx, skinHex, hairHex, style, hasBeard, faceSeed) {
   ];
   const iris = irisCols[faceSeed % irisCols.length];
   const beardVariant = hasBeard ? 1 + (faceSeed % 3) : faceSeed % 4 === 0 ? 1 : 0; // 0 clean 1 stubble 2 goatee 3 full
+  const browSlope = 0.11 + ((faceSeed >>> 17) & 7) * 0.022;
+  const mouthWidth = 0.023 + ((faceSeed >>> 20) & 7) * 0.00065;
   const rows = HEAD_ROWS_Y.length - 1;
   const ss = (e0, e1, v) => smoothstep(e0, e1, v);
   const thinHair = style === "buzz" || style === "fade";
@@ -2203,7 +2334,7 @@ function paintFace(ctx, skinHex, hairHex, style, hasBeard, faceSeed) {
       let k = 1 + n1 * 0.06 + n2 * 0.03;
       // ambient occlusion / form shading on the front of the face
       if (front) {
-        k -= 0.16 * gauss(ax - 0.031, 0.017) * gauss(y - 0.008, 0.012); // eye sockets
+        k -= 0.24 * gauss(ax - 0.031, 0.021) * gauss(y - 0.008, 0.014); // eye sockets
         k -= 0.1 * gauss(ax - 0.014, 0.006) * gauss(y + 0.02, 0.02); // nose sides
         k -= 0.18 * gauss(ax, 0.014) * gauss(y + 0.049, 0.004); // under the nose
         k -= 0.12 * gauss(ax - 0.026, 0.006) * gauss(y + 0.06, 0.014) * ss(0.012, 0.02, ax); // nasolabial
@@ -2212,6 +2343,12 @@ function paintFace(ctx, skinHex, hairHex, style, hasBeard, faceSeed) {
         k += 0.06 * gauss(ax, 0.02) * gauss(y - 0.05, 0.03); // forehead highlight
         k += 0.05 * gauss(ax, 0.005) * gauss(y + 0.025, 0.012); // nose ridge
       }
+      // Soft shadows from the hairline and lower eyelids.
+      if (front) {
+        k -= 0.15 * gauss(y - HAIRLINE(th), 0.016);
+        k -= 0.13 * gauss(ax - 0.032, 0.014) * gauss(y + 0.004, 0.004);
+      }
+      k -= 0.12 * gauss(y - 0.008, 0.028) * gauss(ax - 0.067, 0.012); // temples
       k -= 0.24 * ss(-0.1, -0.121, y); // under the jaw
       // warmth on cheeks, nose and ears
       const warm = front ? 0.5 * gauss(ax - 0.042, 0.016) * gauss(y + 0.024, 0.014) + 0.45 * gauss(ax, 0.009) * gauss(y + 0.036, 0.01) : 0;
@@ -2220,7 +2357,7 @@ function paintFace(ctx, skinHex, hairHex, style, hasBeard, faceSeed) {
       b = b * k * (1 - 0.06 * warm);
       // lips
       if (front) {
-        const lipW = 0.0215;
+        const lipW = mouthWidth;
         const q = Math.min(1, ax / lipW);
         const upTop = -0.0612 - 0.0055 * q * q - 0.0012 * gauss(ax, 0.0028) + 0.0008 * gauss(ax - 0.005, 0.003);
         const loBot = -0.0822 + 0.0085 * q * q;
@@ -2251,11 +2388,11 @@ function paintFace(ctx, skinHex, hairHex, style, hasBeard, faceSeed) {
       if (beardVariant > 0) {
         const jawRegion = ss(-0.008, -0.03 - 0.02 * gauss(ax, 0.04), y) * (front ? 1 : ss(-0.2, 0.15, cs)); // cheeks down
         const cheekCut = 1 - ss(0.0, 0.01, (y + 0.05) - (ax - 0.03) * 0.6) * front * (1 - ss(0.055, 0.07, ax));
-        const lipsOut = 1 - gauss(ax, 0.02 * 1.1) * gauss(y + 0.0715, 0.0085) * 0.9;
+        const lipsOut = 1 - gauss(ax, mouthWidth) * gauss(y + 0.0715, 0.0085) * 0.9;
         const nearMouth = gauss(ax, 0.03) * ss(-0.045, -0.06, y);
-        if (beardVariant === 2) fh = 0.85 * nearMouth * lipsOut * ss(-0.125, -0.115, -y - 0.0) + 0.0;
-        else fh = (beardVariant === 3 ? 0.85 : 0.42) * Math.max(jawRegion * cheekCut, nearMouth) * lipsOut;
-        if (beardVariant === 2) fh = 0.85 * gauss(ax, 0.024) * ss(-0.05, -0.062, y) * lipsOut;
+        const moustache = gauss(y + 0.055 + ax * 0.33, 0.0055) * gauss(ax, 0.024);
+        const beard = beardVariant === 2 ? nearMouth : Math.max(jawRegion * cheekCut, nearMouth);
+        fh = (beardVariant === 1 ? 0.42 : 0.85) * Math.max(beard * lipsOut, moustache);
         const grain = valueNoise(px / 1.3, py / 1.3, (faceSeed + 7) & 255);
         fh *= beardVariant === 3 ? 0.75 + 0.25 * grain : 0.45 + 0.75 * grain;
         fh = clamp01(fh);
@@ -2267,12 +2404,12 @@ function paintFace(ctx, skinHex, hairHex, style, hasBeard, faceSeed) {
       let brow = 0;
       if (front) {
         const bx = ax - 0.033;
-        const by = y - (0.0215 + 0.0035 * (1 - (bx / 0.022) ** 2));
-        const thick = 0.0028 + 0.0012 * ss(0.01, -0.02, bx);
+        const by = y - (0.019 + bx * browSlope + 0.0035 * (1 - (bx / 0.022) ** 2));
+        const thick = 0.003 + 0.0016 * ss(0.01, -0.02, bx);
         brow = (1 - ss(thick * 0.6, thick, Math.abs(by))) * (1 - ss(0.018, 0.024, Math.abs(bx + 0.002)));
         brow *= 0.75 + 0.25 * valueNoise(px / 1.2, py / 2.5, (faceSeed + 9) & 255);
       }
-      const hairMix = Math.max(fh, scalp, brow * 0.9);
+      const hairMix = Math.max(fh, scalp, brow);
       r += (hair[0] - r) * hairMix;
       g += (hair[1] - g) * hairMix;
       b += (hair[2] - b) * hairMix;
@@ -2280,15 +2417,16 @@ function paintFace(ctx, skinHex, hairHex, style, hasBeard, faceSeed) {
       if (front) {
         const ex = ax - 0.0315;
         const ey = y - 0.004;
-        const lidTop = 0.0052 * (1 - (ex / 0.0128) ** 2);
+        const lidTop = 0.0046 * (1 - (ex / 0.0128) ** 2);
         const lidBot = -0.0036 * (1 - (ex / 0.0125) ** 2);
         if (Math.abs(ex) < 0.0135 && ey < lidTop + 0.001 && ey > lidBot - 0.001) {
           const inside = (1 - ss(lidTop - 0.0006, lidTop + 0.0004, ey)) * ss(lidBot - 0.0004, lidBot + 0.0005, ey) * (1 - ss(0.0118, 0.0132, Math.abs(ex)));
           const sx = x > 0 ? 1 : -1;
           const id = Math.hypot(ex + sx * 0.0004, ey - 0.0003);
-          const irisM = 1 - ss(0.0048, 0.0056, id);
+          const irisM = 1 - ss(0.0052, 0.0062, id);
           const pup = 1 - ss(0.0019, 0.0025, id);
-          let er = 236, eg = 236, eb = 238;
+          const eyeLight = 0.53 + lum * 0.35;
+          let er = 194 * eyeLight, eg = 184 * eyeLight, eb = 179 * eyeLight;
           er += (iris[0] - er) * irisM;
           eg += (iris[1] - eg) * irisM;
           eb += (iris[2] - eb) * irisM;
@@ -2299,7 +2437,7 @@ function paintFace(ctx, skinHex, hairHex, style, hasBeard, faceSeed) {
           er *= 1 - shadowTop;
           eg *= 1 - shadowTop;
           eb *= 1 - shadowTop;
-          const glint = gauss(ex + sx * 0.0018, 0.0007) * gauss(ey - 0.0018, 0.0007);
+          const glint = gauss(ex + sx * 0.0018, 0.0012) * gauss(ey - 0.0018, 0.001);
           er += (255 - er) * glint;
           eg += (255 - eg) * glint;
           eb += (255 - eb) * glint;
@@ -2308,9 +2446,9 @@ function paintFace(ctx, skinHex, hairHex, style, hasBeard, faceSeed) {
           b += (eb - b) * inside;
         }
         // lid lines + lashes
-        const upLine = gauss(y - 0.004 - 0.0054 * (1 - (ex / 0.0135) ** 2), 0.0009) * (1 - ss(0.0125, 0.0145, Math.abs(ex)));
+        const upLine = gauss(y - 0.004 - 0.0048 * (1 - (ex / 0.0135) ** 2), 0.0009) * (1 - ss(0.0125, 0.0145, Math.abs(ex)));
         const loLine = gauss(y - 0.004 + 0.0038 * (1 - (ex / 0.013) ** 2), 0.0007) * (1 - ss(0.011, 0.0135, Math.abs(ex))) * 0.35;
-        const lid = Math.min(1, upLine * 0.85 + loLine);
+        const lid = Math.min(1, upLine + loLine);
         r *= 1 - lid * 0.75;
         g *= 1 - lid * 0.78;
         b *= 1 - lid * 0.78;
@@ -2411,8 +2549,9 @@ export function paintFootballerAtlas(opts) {
     const [x0, y0, w, h] = AT.neck;
     const g = ctx.createLinearGradient(0, y0, 0, y0 + h);
     g.addColorStop(0, "rgba(30,12,8,0.28)"); // under the jaw
-    g.addColorStop(0.35, "rgba(30,12,8,0)");
-    g.addColorStop(0.85, "rgba(30,12,8,0)");
+    g.addColorStop(0.36, "rgba(30,12,8,0.26)");
+    g.addColorStop(0.68, "rgba(30,12,8,0.05)");
+    g.addColorStop(0.85, "rgba(30,12,8,0.12)");
     g.addColorStop(1, "rgba(30,12,8,0.25)"); // collar shadow
     ctx.fillStyle = g;
     ctx.fillRect(x0, y0, w, h);
