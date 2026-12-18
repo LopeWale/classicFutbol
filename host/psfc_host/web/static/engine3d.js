@@ -7598,7 +7598,10 @@ export class ClassicFifa3DEngine {
         const recentKickKind = hasPlayerElevWords ? (elev1 >>> 29) & 0x7 : 0;
 
         const cueWord = hasPlayerCueWords ? currPacked[cueBase + n] >>> 0 : 0;
-        const kickKind = cueWord & 0x7;
+        // The HUD distinguishes power shots and lofted through balls.
+        // Their wind-ups use the shot and lob motions respectively.
+        const cueKind = cueWord & 0x7;
+        const kickKind = cueKind === 6 ? 4 : cueKind === 7 ? 3 : cueKind;
         const kickFinesse = ((cueWord >>> 3) & 0x1) === 1;
         const actionTicks = (cueWord >>> 4) & 0xff;
         const cueDirBam = (cueWord >>> 12) & 0xffff;

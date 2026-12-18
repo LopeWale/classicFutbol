@@ -71,6 +71,22 @@ const { chromium } = require("playwright");
       const catchupPolls = window.polls;
       const catchupTicks = packed[0] - start;
 
+      // Sample a sub-tick flick and inspect what actually reached WASM.
+      const speed = document.querySelector("#pcset-charge");
+      speed.value = "fast";
+      speed.dispatchEvent(new Event("change", { bubbles: true }));
+      const setting = document.querySelector("#cset-charge").value;
+      pad.axes[2] = 0.54;
+      frame(step / 2);
+      pad.axes[2] = 0;
+      frame(step / 2);
+      frame(step);
+      const wasm = window.__psfcDiagnostics.getWasm();
+      wasm.sim_export_input_log_json();
+      const bytes = new Uint8Array(wasm.memory.buffer, wasm.wasm_output_ptr(), wasm.wasm_output_len());
+      const pair = JSON.parse(new TextDecoder().decode(bytes)).frames_hex.slice(-64);
+      const wire = [4, 12, 36].map(i => parseInt(pair.slice(i, i + 2), 16));
+
       // Fixed, continuous 6 m/s run. At alpha 0 the current tick is
       // already on screen, then the body advances 5 cm at 120 Hz.
       const prev = packed.slice();
@@ -149,10 +165,21 @@ const { chromium } = require("playwright");
       present();
       const restored = webgl && e.canvas.style.visibility !== "hidden" &&
         getComputedStyle(view.canvas).display === "none";
-      return { occlusion, visible, restartGuide, coverage, projectionError, restored, start, middle, phase, catchupPolls, catchupTicks, motion, ball, restart, distant, close };
+      // Let the kickoff reach a teammate, then hold both shoulders and shoot.
+      for (let i = 0; i < 120 && packed[15] !== 0; i++) frame(step);
+      for (const i of [1, 4, 5]) pad.buttons[i] = { pressed: true, value: 1 };
+      frame(step);
+      frame(step);
+      const cue = packed[18 + packed[6] * 20 + 7 + packed[7]];
+      const power = [cue & 15, (cue >>> 4) & 255];
+      return { power, wire, setting, occlusion, visible, restartGuide, coverage, projectionError, restored, start, middle, phase, catchupPolls, catchupTicks, motion, ball, restart, distant, close };
     });
     console.log(result);
     assert.deepEqual(errors, []);
+    assert.equal(result.setting, "fast");
+    assert.deepEqual(result.power, [6, 3], "two ticks of a fast power shot");
+    assert.ok(result.wire[0] > 0.58 * 127 && result.wire[2] === 0, "flick lasts one tick");
+    assert.equal(result.wire[1] & 0x80, 0x80);
     assert.deepEqual(result.occlusion, [[false, true], [true, true]]);
     assert.equal(result.start, result.middle, "tap fell between ticks");
     assert.equal(result.phase, 1, "short pad tap took kickoff and released");

@@ -23,6 +23,7 @@ import {
   mapPhysicalToSimInput as mapPhysicalToSimInputPure,
   createContextPassLatch,
   applyContextPassLatch,
+  shapeStick,
 } from "./control_profile.js";
 
 // InputFrame BTN_* bitmasks (must match sim/psfc-sim/src/input.rs) are defined in ./control_profile.js.
@@ -408,6 +409,14 @@ let pmDiffIdx = 2; // Professional
 const CONTROL_DEFAULTS_REV_KEY = "psfc_control_defaults_rev";
 const CONTROL_DEFAULTS_REV = "2";
 let controlDefaultsMoved = false;
+// Local preference shared by both seats. Replay frames carry the effective speed.
+let fastCharge = false;
+try { fastCharge = localStorage.getItem("psfc_fast_charge") === "1"; } catch {}
+function setFastCharge(enabled) {
+  fastCharge = enabled;
+  try { localStorage.setItem("psfc_fast_charge", enabled ? "1" : "0"); } catch {}
+}
+
 let controlProfile = (() => {
   let firstRunOnThisRev = false;
   try {
@@ -1445,12 +1454,15 @@ function samplePhysicalGamepad(logicalSlot) {
 
 // High-refresh displays can poll a whole button tap between two sim ticks.
 // Remember rising edges only: releasing a charged shot must never cost a
-// further tick. The stick and analog pressure always use the latest sample.
+// further tick. Keep brief flicks too, but use live movement and trigger pressure.
 function latchPadPresses() {
   for (let i = 0; i < framePads.length; i++) {
     const phys = samplePhysicalGamepad(i);
     if (!phys) continue;
     const state = padEdges[i] ??= { previous: {}, pending: new Set() };
+    const active = Math.hypot(Math.round(phys.rx * 127), Math.round(phys.ry * 127)) > 0.58 * 127;
+    if (active && !state.active) state.flick = { rx: phys.rx, ry: phys.ry };
+    state.active = active;
     for (const key of Object.keys(phys.buttons)) {
       if (key !== "start" && phys.buttons[key] && !state.previous[key]) state.pending.add(key);
     }
@@ -1537,7 +1549,7 @@ function readPhysicalGamepad(logicalSlot) {
     if (evalCustomBinding(pad, customPadMap.up, axisStates)) ly -= 1;
     if (evalCustomBinding(pad, customPadMap.down, axisStates)) ly += 1;
     if (lx === 0 && ly === 0) {
-      [lx, ly] = applyCircularDeadzone(readAxisRaw(0), readAxisRaw(1), 0.14);
+      [lx, ly] = shapeStick(readAxisRaw(0), readAxisRaw(1));
     }
     south = evalCustomBinding(pad, customPadMap.south, axisStates);
     east = evalCustomBinding(pad, customPadMap.east, axisStates);
@@ -1549,14 +1561,16 @@ function readPhysicalGamepad(logicalSlot) {
     startBtn = evalCustomBinding(pad, customPadMap.start, axisStates);
   } else {
     // True 360-degree radial circular deadzone (no 8-way axis snapping!)
-    [lx, ly] = applyCircularDeadzone(readAxisRaw(0), readAxisRaw(1), isSnesMode ? 0.25 : 0.12);
+    [lx, ly] = isSnesMode
+      ? applyCircularDeadzone(readAxisRaw(0), readAxisRaw(1), 0.25)
+      : shapeStick(readAxisRaw(0), readAxisRaw(1));
     if (!isSnesMode) {
       const rawRx = readAxisRaw(2);
       const rawRy =
         (isDirectInput || isPsfcPad) && pad.axes && pad.axes.length >= 6 && Math.abs(readAxisRaw(3)) < 0.05
           ? readAxisRaw(5)
           : readAxisRaw(3);
-      [rx, ry] = applyCircularDeadzone(rawRx, rawRy, 0.16);
+      [rx, ry] = shapeStick(rawRx, rawRy, true);
     }
 
     let dpadX = 0;
@@ -1726,11 +1740,11 @@ function mapPhysicalToSimInput(phys, prof = controlProfile, isAttacking = true) 
 function sampleRawGamepad(logicalSlot, isAttacking = true, gameplay = false) {
   const phys = samplePhysicalGamepad(logicalSlot);
   if (!phys) return null;
-  const pending = gameplay && padEdges[logicalSlot]?.pending;
-  if (pending?.size) {
+  const edge = gameplay && padEdges[logicalSlot];
+  if (edge?.pending?.size || edge?.flick) {
     const buttons = { ...phys.buttons };
-    for (const key of pending) buttons[key] = true;
-    return mapPhysicalToSimInput({ ...phys, buttons }, controlProfile, isAttacking);
+    for (const key of edge.pending) buttons[key] = true;
+    return mapPhysicalToSimInput({ ...phys, ...edge.flick, buttons }, controlProfile, isAttacking);
   }
   return mapPhysicalToSimInput(phys, controlProfile, isAttacking);
 }
@@ -1833,12 +1847,13 @@ function sampleSecondaryHumanInput(isAttacking = true) {
     ly *= Math.SQRT1_2;
   }
   const rt = keysDown.has("ControlRight") || keysDown.has("RightControl");
+  const lt = keysDown.has("Numpad7");
   const phys2 = {
     lx,
     ly,
     rx: 0,
     ry: 0,
-    ltValue: 0.0,
+    ltValue: lt ? 1.0 : 0.0,
     rtValue: rt ? 1.0 : 0.0,
     isSnesMode: false,
     buttons: {
@@ -1847,8 +1862,8 @@ function sampleSecondaryHumanInput(isAttacking = true) {
       west: keysDown.has("Numpad4"),
       north: keysDown.has("Numpad3"),
       lb: keysDown.has("Comma"),
-      rb: false,
-      lt: false,
+      rb: keysDown.has("Numpad9"),
+      lt,
       rt,
       select: keysDown.has("Numpad0"),
       start: false,
@@ -3070,7 +3085,9 @@ function syncControlSettingsUi() {
   document.querySelectorAll("select[data-cset]").forEach((sel) => {
     const key = sel.getAttribute("data-cset");
     if (!key) return;
-    if (key === "analogSprint") {
+    if (key === "fastCharge") {
+      sel.value = fastCharge ? "fast" : "normal";
+    } else if (key === "analogSprint") {
       sel.value = controlProfile.analogSprint ? "on" : "off";
     } else if (controlProfile[key] !== undefined) {
       sel.value = String(controlProfile[key]);
@@ -3103,6 +3120,12 @@ function syncControlSettingsUi() {
 }
 
 function applyControlSettingChange(key, value) {
+  if (key === "fastCharge") {
+    setFastCharge(value === "fast");
+    syncControlSettingsUi();
+    GameAudio.uiTick(580);
+    return;
+  }
   if (key === "preset") {
     // Applies bindings (and Two-Button's bundled Assisted/Legacy settings) — see control_profile.js
     applyPresetToProfile(controlProfile, value);
@@ -3562,6 +3585,8 @@ function updatePlayerCornerHuds(packed) {
     3: "CROSS",
     4: "SHOT",
     5: "CHIP",
+    6: "POWER",
+    7: "LOFT",
   };
 
   const updateCorner = (side, ctrlIdx, prefix) => {
@@ -4049,7 +4074,7 @@ function runFrame(nowMs) {
         const homeHuman = sideMode === "home_vs_cpu" || sideMode === "local_2p";
         const awayHuman = sideMode === "away_vs_cpu" || sideMode === "local_2p";
         const swBits = ((AUTO_SWITCH_OPTIONS[autoSwitchIdx]?.code ?? 0) & 0x3) << 12;
-        const dualMapBit = 0x0800;
+        const gameplayFlags = 0x0800 | (fastCharge ? 0x0080 : 0);
 
         for (let s = 0; s < steps; s++) {
           if (s >= 6 && performance.now() - stepStartMs > SIM_CATCHUP_BUDGET_MS) break;
@@ -4088,13 +4113,13 @@ function runFrame(nowMs) {
             (hQueued !== 0
               ? hQueued | ((hQueued & 0x8000) !== 0 && homeHuman ? swBits : 0)
               : homeHuman
-                ? swBits | dualMapBit | hSprintBits
+                ? swBits | gameplayFlags | hSprintBits
                 : 0) & 0xffff;
           const aReserved =
             (aQueued !== 0
               ? aQueued | ((aQueued & 0x8000) !== 0 && awayHuman ? swBits : 0)
               : awayHuman
-                ? swBits | dualMapBit | aSprintBits
+                ? swBits | gameplayFlags | aSprintBits
                 : 0) & 0xffff;
           const hBtns = ((hIn.btns & 0xffff) | (hReserved << 16)) >>> 0;
           const aBtns = ((aIn.btns & 0xffff) | (aReserved << 16)) >>> 0;
@@ -4124,7 +4149,11 @@ function runFrame(nowMs) {
           }
           if (s === 0) {
             releaseSampledKeys();
-            for (const state of padEdges) state?.pending.clear();
+            for (const state of padEdges) {
+              if (!state) continue;
+              state.pending.clear();
+              state.flick = null;
+            }
           }
         }
       }
@@ -5190,6 +5219,7 @@ document.getElementById("btn-season-back").addEventListener("click", () => {
   const resetBtn = document.getElementById("btn-ctrl-reset-defaults");
   if (resetBtn) {
     resetBtn.addEventListener("click", () => {
+      setFastCharge(false);
       controlProfile = createDefaultControlProfile("classic");
       rebindState = null;
       const banner = document.getElementById("rebind-capture-banner");

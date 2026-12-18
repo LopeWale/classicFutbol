@@ -7255,6 +7255,55 @@ fn run_released(state: &MatchState, side: TeamSide, idx: usize, release: u8) -> 
 /// teammate you are facing" [official]; cone estimate).
 const CALL_RUN_CONE_COS: Fp = Fp::from_milli(707);
 
+/// Bring the most aligned teammate into a short passing lane. Never send
+/// someone already close to the ball farther away.
+pub(crate) fn call_short(state: &MatchState, side: TeamSide, stick: Vec2) {
+    let players = &state.players[side.index()];
+    let ctrl = state.controlled_idx[side.index()];
+    let carrier = &players[ctrl];
+    let aim = if stick.len() > Fp::ZERO {
+        stick.normalize_or_zero()
+    } else {
+        Vec2::from_bam(carrier.facing_bam, Fp::ONE)
+    };
+    let gap = Fp::from_milli(state.format.along(6_000));
+    let mut best = None;
+    for (i, mate) in players.iter().enumerate().skip(1) {
+        let offset = mate.pos - carrier.pos;
+        if i == ctrl || mate.sent_off || offset.len() <= gap {
+            continue;
+        }
+        let dir = offset.normalize_or_zero();
+        let score = dir.dot(aim).mul(Fp::from_int(20)) - offset.len();
+        if dir.dot(aim) > Fp::ZERO && best.is_none_or(|(old, _, _)| score > old) {
+            best = Some((score, i, carrier.pos + dir.scale(gap)));
+        }
+    }
+    if let Some((_, i, end)) = best {
+        commit_manual_run(state, side, i, end);
+    }
+}
+
+fn commit_manual_run(state: &MatchState, side: TeamSide, idx: usize, end: Vec2) {
+    let mut mems = state.ai_memory.borrow_mut();
+    let m = &mut mems[side.index()];
+    m.ensure_len(state.players[side.index()].len());
+    m.run_role[idx] = RUN_CALLED;
+    m.run_since[idx] = state.tick.wrapping_add(1);
+    m.run_end[idx] = end;
+}
+
+/// The passer breaks forward in his own lane. Use the same onside hold,
+/// turnover cancellation and expiry as a manually triggered teammate run.
+pub(crate) fn start_return_run(state: &MatchState, side: TeamSide, passer: usize) {
+    let players = &state.players[side.index()];
+    let pos = players[passer].pos;
+    let sign = side.attack_sign(state.second_half_swapped());
+    let limit = state.format.half_length() - Fp::from_int(1);
+    let x = (pos.x + Fp::from_milli(sign * state.format.along(12_000))).clamp(-limit, limit);
+    commit_manual_run(state, side, passer, Vec2::new(x, pos.y));
+}
+
 /// `BTN_CALL_RUN` (round 4): among the outfielders other than the keeper and the controlled
 /// carrier, the teammate inside the carrier's facing cone with the best Control at his 1 s
 /// look-ahead (onside players first; if nobody is inside the cone, the one most in line with the

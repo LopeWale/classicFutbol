@@ -426,6 +426,33 @@ The functional control set includes two analog sticks, directional navigation, f
 
 Mappings must be configurable rather than permanently tied to one layout.
 
+### Classic controls for open play
+
+Aim with the left stick or WASD. Hold a face button to build power and release to kick.
+For a first-time pass, release just before the ball arrives. The game remembers the
+command for up to 250 ms while you are in position to receive.
+
+| Action | Xbox | PlayStation | P1 keyboard |
+| --- | --- | --- | --- |
+| Pass / driven pass | A / RB + A | × / R1 + × | J / E + J |
+| Pass and run forward | LB + A | L1 + × | Q + J |
+| Through / lofted through | Y / LB + Y | △ / L1 + △ | K / Q + K |
+| Lob or cross | X | □ | U |
+| Shoot / finesse | B / RB + B | ○ / R1 + ○ | L / E + L |
+| Chip / power shot | LB + B / LB + RB + B | L1 + ○ / L1 + R1 + ○ | Q + L / Q + E + L |
+| Send a teammate forward | LB | L1 | Q |
+| Call a teammate short | Tap RB | Tap R1 | Tap E |
+| Sprint / close control | RT / LT | R2 / L2 | Shift / F |
+
+Tap Shoot inside 10 m for a softer finish. A power shot trades accuracy for speed.
+Call short by aiming at a teammate and releasing the shoulder button alone.
+On the second keyboard layout, comma acts as LB, numpad 9 as RB and numpad 7 as LT.
+
+**Power Bar Speed** in Controls or Pause applies to both local players. Normal fills
+a pass in 500 ms, a lob in 600 ms and a shot in 900 ms. Fast fills them in about
+333 ms, 400 ms and 600 ms respectively. This preference stays in the browser when
+you export a profile. Match replays record it alongside each gameplay input.
+
 Setup and calibration
 
 A controller screen should provide device detection, button testing, stick calibration, dead-zone adjustment, sensitivity, axis inversion, and saved mappings.

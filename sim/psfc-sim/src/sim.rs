@@ -33,6 +33,40 @@ use crate::state::{
 };
 
 const CHARGE_MASK: u16 = BTN_PASS | BTN_THROUGH | BTN_LOB | BTN_SHOOT;
+// Carry attack modifiers with the kick through wind-up, release and first-time
+// buffering. Only the primary face button controls release. A retro shoulder
+// also sends pace control and finesse, so it keeps its existing chip command.
+fn kick_command(button: u16, input: InputFrame) -> u16 {
+    let run = input.pressed(BTN_CALL_RUN);
+    if button & BTN_SHOOT != 0 {
+        if run && input.pressed(BTN_FINESSE) && !input.pressed(BTN_PACE_CONTROL) {
+            return BTN_SHOOT | BTN_CALL_RUN; // power shot
+        }
+        if button & BTN_CALL_RUN != 0 {
+            return button;
+        }
+        if run || input.pressed(BTN_LOB) {
+            return BTN_SHOOT | BTN_LOB;
+        }
+    } else if run && button & (BTN_PASS | BTN_THROUGH) != 0 {
+        return button | BTN_CALL_RUN;
+    }
+    button
+}
+
+fn start_kick(input: InputFrame) -> u16 {
+    let primary = if input.pressed(BTN_SHOOT) {
+        BTN_SHOOT
+    } else if input.pressed(BTN_LOB) {
+        BTN_LOB
+    } else if input.pressed(BTN_THROUGH) {
+        BTN_THROUGH
+    } else {
+        BTN_PASS
+    };
+    kick_command(primary, input)
+}
+
 /// Normalised power-bar fill `(0, 1]` for `ticks` held on `button`, using the per-action fill time
 /// from [`max_charge_ticks_for`] (pass 500 ms, lob/cross 600 ms, shot 900 ms).
 #[inline]
@@ -79,6 +113,9 @@ fn resolve_kick_aim(inp: InputFrame, is_cpu: bool, dual_map: bool, fallback: Vec
         } else {
             fallback
         }
+    } else if dual_map && inp.move_vec().len() > Fp::ZERO {
+        // Stick magnitude sets running speed, not the strength of directional aim.
+        inp.move_vec().normalize_or_zero()
     } else if inp.move_vec().len() > Fp::from_milli(140) {
         inp.move_vec()
     } else if !dual_map && inp.aim_vec().len() > Fp::from_milli(150) {
@@ -634,17 +671,13 @@ impl MatchSimulation {
                         buf.button & CHARGE_MASK
                     };
                     let still_held = (side_in.buttons & primary_btn) != 0;
-                    if (buf.button & BTN_SHOOT) != 0
-                        && (side_in.pressed(BTN_LOB) || side_in.pressed(BTN_CALL_RUN))
-                    {
-                        buf.button |= BTN_LOB;
-                    }
+                    buf.button = kick_command(buf.button, side_in);
                     if is_finesse_pressed(side_in, dual_map) {
                         buf.finesse = true;
                     }
                     buf.aim = resolve_kick_aim(side_in, is_cpu, dual_map, buf.aim);
                     if still_held && buf.charge_ticks < max_charge_ticks_for(buf.button) {
-                        buf.charge_ticks = buf.charge_ticks.saturating_add(1);
+                        buf.charge_ticks = side_in.advance_charge(buf.charge_ticks, buf.button);
                         buf.ttl_ticks = INPUT_BUFFER_TTL_TICKS;
                         self.state.input_buffer[s_idx] = Some(buf);
                     } else {
@@ -862,7 +895,7 @@ impl MatchSimulation {
                             button & CHARGE_MASK
                         };
                         let still_held = (side_in.buttons & primary_btn) != 0;
-                        let next_ticks = ticks + 1;
+                        let next_ticks = side_in.advance_charge(ticks, button);
                         let next_finesse =
                             finesse || is_finesse_pressed(side_in, self.state.dual_map_controls[t_s_idx]);
                         let eff_aim = if user_steering {
@@ -1122,8 +1155,22 @@ impl MatchSimulation {
                 self.state.teammate_contain_idx[s_idx] = None;
             }
 
+            // An unaccompanied release calls a short option. Reject modifiers
+            // released with a kick, while charging, or after a possession change.
+            if !side_ctrl.is_cpu() && !inp.is_virtual_user_frame()
+                && prev & BTN_FINESSE != 0 && !inp.pressed(BTN_FINESSE)
+                && (prev | inp.buttons) & (CHARGE_MASK | BTN_CALL_RUN) == 0
+                && self.state.ball.owner == Some((side, self.state.controlled_idx[s_idx]))
+                && self.state.ball.owner_ticks > 1
+                && matches!(self.state.players[s_idx][self.state.controlled_idx[s_idx]].action, PlayerActionState::Normal)
+            {
+                crate::ai::call_short(&self.state, side, inp.move_vec());
+            }
             let run_rising = inp.pressed(BTN_CALL_RUN) && (prev & BTN_CALL_RUN) == 0;
-            if run_rising && in_attack_ctx {
+            if run_rising && in_attack_ctx
+                && (inp.buttons & CHARGE_MASK == 0 || self.state.ball.owner.is_none())
+                && !matches!(self.state.players[s_idx][self.state.controlled_idx[s_idx]].action, PlayerActionState::Charging { .. })
+            {
                 self.trigger_teammate_run(side);
             }
         }
@@ -3919,14 +3966,8 @@ impl MatchSimulation {
                                     eff_button & CHARGE_MASK
                                 };
                                 let still_held = (side_input.buttons & primary_btn) != 0;
-                                let next_ticks = ticks + 1;
-                                let next_button = if (eff_button & BTN_SHOOT) != 0
-                                    && (side_input.pressed(BTN_LOB) || side_input.pressed(BTN_CALL_RUN))
-                                {
-                                    eff_button | BTN_LOB
-                                } else {
-                                    eff_button
-                                };
+                                let next_button = kick_command(eff_button, side_input);
+                                let next_ticks = side_input.advance_charge(ticks, next_button);
                                 // FIFA 20/23/FC 26 `Pass Receiver Lock: Late`: aim updates continuously right up to foot contact!
                                 let fallback_aim = if prev_aim.len() > Fp::from_milli(120) {
                                     prev_aim
@@ -4007,19 +4048,7 @@ impl MatchSimulation {
                                     let rstick_flick_rising =
                                         rstick_flick && !self.state.prev_rstick_active[s_idx];
                                     if kick_rising {
-                                        let single_btn = if (pressed_kick & BTN_SHOOT) != 0 {
-                                            if side_input.pressed(BTN_LOB) || side_input.pressed(BTN_CALL_RUN) {
-                                                BTN_SHOOT | BTN_LOB
-                                            } else {
-                                                BTN_SHOOT
-                                            }
-                                        } else if (pressed_kick & BTN_LOB) != 0 {
-                                            BTN_LOB
-                                        } else if (pressed_kick & BTN_THROUGH) != 0 {
-                                            BTN_THROUGH
-                                        } else {
-                                            BTN_PASS
-                                        };
+                                        let single_btn = start_kick(side_input);
                                         let init_finesse =
                                             is_finesse_pressed(side_input, side_dual_map);
                                         let init_aim = resolve_kick_aim(
@@ -4143,19 +4172,7 @@ impl MatchSimulation {
                                         && (own_team_receiving || explicit_first_time)
                                         && dist_ball_ctrl <= Fp::from_milli(8_500)
                                     {
-                                        let single_btn = if (pressed_kick & BTN_SHOOT) != 0 {
-                                            if side_input.pressed(BTN_LOB) || side_input.pressed(BTN_CALL_RUN) {
-                                                BTN_SHOOT | BTN_LOB
-                                            } else {
-                                                BTN_SHOOT
-                                            }
-                                        } else if (pressed_kick & BTN_LOB) != 0 {
-                                            BTN_LOB
-                                        } else if (pressed_kick & BTN_THROUGH) != 0 {
-                                            BTN_THROUGH
-                                        } else {
-                                            BTN_PASS
-                                        };
+                                        let single_btn = start_kick(side_input);
                                         let init_aim = resolve_kick_aim(
                                             side_input,
                                             side_is_cpu,
@@ -4930,6 +4947,10 @@ impl MatchSimulation {
         let s_idx = side.index();
         let ctrl_cfg = self.state.control_settings[s_idx];
         let charge_norm = charge_norm_for(button, charge_ticks);
+        let power_shot = button & (BTN_SHOOT | BTN_CALL_RUN) == (BTN_SHOOT | BTN_CALL_RUN);
+        let finesse = finesse && !power_shot;
+        let lofted_through = button & (BTN_THROUGH | BTN_CALL_RUN) == (BTN_THROUGH | BTN_CALL_RUN);
+        let give_and_go = button & (BTN_PASS | BTN_CALL_RUN) == (BTN_PASS | BTN_CALL_RUN);
         let attack_sign = side.attack_sign(self.state.second_half_swapped());
         let half_len = self.state.format.half_length();
         let half_wid = self.state.format.half_width();
@@ -4961,7 +4982,7 @@ impl MatchSimulation {
         self.state.players[s_idx][kicker_idx].recent_kick_ticks = 12;
         self.state.players[s_idx][kicker_idx].recent_kick_kind = if (button & BTN_SHOOT) != 0 {
             if (button & BTN_LOB) != 0 { 5 } else { 4 }
-        } else if (button & BTN_LOB) != 0 {
+        } else if (button & BTN_LOB) != 0 || lofted_through {
             3
         } else if (button & BTN_THROUGH) != 0 {
             2
@@ -5135,7 +5156,21 @@ impl MatchSimulation {
                     / (SHOT_PRESSURE_FAR_MM - SHOT_PRESSURE_NEAR_MM),
             );
             let err_pts = (105_i64 - kicker_attrs.shooting as i64).clamp(0, 45);
-            let type_pm: i64 = if shot_assist == AssistLevel::Manual {
+            let launch_z = self.state.ball.pos.z.max(Fp::from_milli(110));
+            let is_aerial_finish = !is_chip_shot && launch_z > Fp::from_milli(1_050);
+            let placed = !kicker_is_cpu && !self.virtual_user_frame[s_idx] && !is_chip_shot
+                && !finesse && !power_shot && !is_low_driven && !is_aerial_finish;
+            let goal_dist_mm = kicker_pos.dist(Vec2::new(opp_goal_x, Fp::ZERO)).to_milli();
+            // A softer finish inside ten metres fades out by 13 m or a quarter bar.
+            let touch = if placed {
+                (1_000 - charge_norm.to_milli() * 4).max(0)
+                    * (13_000 - goal_dist_mm).clamp(0, 3_000) / 3_000
+            } else {
+                0
+            };
+            let type_pm: i64 = if power_shot {
+                1_240
+            } else if shot_assist == AssistLevel::Manual {
                 360
             } else if finesse {
                 // A side-foot placement misses by about two thirds of a full instep strike.
@@ -5145,9 +5180,9 @@ impl MatchSimulation {
             } else {
                 1_000
             };
+            let type_pm = type_pm * (1_000 - touch / 3) / 1_000;
             let err_mult =
                 Fp::ONE + turn_penalty + sprint_penalty + wide_angle_penalty + overcharge_err + pressure_penalty;
-            let goal_dist_mm = kicker_pos.dist(Vec2::new(opp_goal_x, Fp::ZERO)).to_milli();
             let sigma_urad = err_pts * SHOT_ERR_URAD_PER_PT * type_pm / 1_000 * err_mult.to_milli() / 1_000
                 * crate::ai::shot_error_pm(self.execution_profile(side))
                 / 1_000;
@@ -5174,13 +5209,12 @@ impl MatchSimulation {
                 }
             };
             // 3. 5-Mode Shot + EA FC 26 Low Driven + Assisted Aerial Header / Volley Kinematics
-            let launch_z = self.state.ball.pos.z.max(Fp::from_milli(110));
-            let is_aerial_finish = !is_chip_shot && launch_z > Fp::from_milli(1_050);
             self.state.ball.deliberate_foot_backpass =
                 if is_aerial_finish || kicker_idx == 0 { None } else { Some(side) };
             let power_keep = (Fp::ONE - turn_penalty.mul(Fp::from_milli(160)))
                 .clamp(Fp::from_milli(840), Fp::ONE);
-            let base_speed_mm = 16_600 + (kicker_attrs.shooting as i64) * 68;
+            let base_speed_mm = 16_600 + (kicker_attrs.shooting as i64) * 68 - touch * 7
+                + if power_shot { 3_800 } else { 0 };
             let charge_boost_mm = charge_norm.mul(Fp::from_milli(10_400)).to_milli();
             let use_bar_ceiling = shot_assist == AssistLevel::Assisted;
 
@@ -5351,7 +5385,9 @@ impl MatchSimulation {
             self.state.ball.spin_side = spin_side;
             self.state.ball.spin_top = spin_top;
 
-            let shot_label = if is_chip_shot {
+            let shot_label = if power_shot {
+                "powers a shot"
+            } else if is_chip_shot {
                 "chips"
             } else if is_aerial_finish && launch_z > Fp::from_milli(1_380) {
                 "heads"
@@ -5520,7 +5556,7 @@ impl MatchSimulation {
                         continue;
                     }
                     nearest_opp = nearest_opp.min(opp.pos.dist(lead_pos));
-                    if !is_lob && !in_attacking_wing {
+                    if !is_lob && !lofted_through && !in_attacking_wing {
                         let rel = opp.pos - kicker_pos;
                         let along = rel.dot(lane_dir);
                         if along > Fp::from_milli(150) && along < dist - Fp::from_milli(650) {
@@ -5592,7 +5628,7 @@ impl MatchSimulation {
 
         let mut lane_avoid_spin = Fp::ZERO;
         let mut bypassing_blocker = false;
-        if assist_level == AssistLevel::Assisted && locked_teammate && !is_lob && !in_attacking_wing {
+        if assist_level == AssistLevel::Assisted && locked_teammate && !is_lob && !lofted_through && !in_attacking_wing {
             let init_delta = target_pos - kicker_pos;
             let init_dist = init_delta.len().max(Fp::ONE);
             let init_dir = init_delta.normalize_or_zero();
@@ -5714,7 +5750,7 @@ impl MatchSimulation {
                 lift.clamp(Fp::from_milli(2_600), Fp::from_milli(8_200)),
                 spin_top,
             )
-        } else if is_lob {
+        } else if is_lob || lofted_through {
             let check_backspin = Fp::from_milli(-1_750) - charge_norm.mul(Fp::from_milli(850));
             let flight_t = if is_driven {
                 (Fp::from_milli(520) + solver_dist.mul(Fp::from_milli(32)))
@@ -5783,6 +5819,10 @@ impl MatchSimulation {
             receiver_was_offside,
         });
 
+        if give_and_go && kicker_idx != 0 && receiver_idx != kicker_idx {
+            crate::ai::start_return_run(&self.state, side, kicker_idx);
+            self.state.players[s_idx][kicker_idx].run_boost_ticks = crate::ai::RUN_CALLED_TICKS as u16;
+        }
         if receiver_idx != 0 && receiver_idx != kicker_idx {
             self.state.controlled_idx[s_idx] = receiver_idx;
             self.arm_switch_move_assist(side, receiver_idx);
@@ -14082,6 +14122,104 @@ mod tests {
             }
         }
         (pos.y, pos.z)
+    }
+
+    fn combination_lab() -> MatchSimulation {
+        let mut s = kick_lab(8123);
+        place(&mut s, 0, 1, 0, 0);
+        place(&mut s, 0, 2, 12_000, 0);
+        s.state.ball.owner = Some((TeamSide::Home, 1));
+        s.state.ball.pos = Vec3::from_milli(350, 0, 0);
+        s
+    }
+
+    #[test]
+    fn shoulder_combinations_survive_release() {
+        let kick = |buttons| {
+            let mut s = combination_lab();
+            for _ in 0..12 {
+                s.tick(&[hold(buttons, 127, 0), InputFrame::IDLE]);
+            }
+            s.tick(&[hold(0, 127, 0), InputFrame::IDLE]);
+            assert!(s.state.ball.owner.is_none());
+            s
+        };
+        let mut give_go = kick(BTN_CALL_RUN | BTN_PASS);
+        assert!(give_go.state.players[0][1].run_boost_ticks > 0);
+        for _ in 0..6 {
+            give_go.tick(&[InputFrame::IDLE; 2]);
+        }
+        assert!(give_go.state.players[0][1].vel.x > Fp::ZERO);
+        assert_eq!(kick(BTN_FINESSE | BTN_PASS).state.players[0][1].run_boost_ticks, 0);
+        let loft = kick(BTN_CALL_RUN | BTN_THROUGH);
+        assert!(loft.state.ball.vel.z > Fp::from_int(2));
+        assert!(loft.state.ball.vel.z > kick(BTN_THROUGH).state.ball.vel.z);
+        let power = kick(BTN_SHOOT | BTN_CALL_RUN | BTN_FINESSE);
+        assert!(power.state.ball.vel.xy().len() > kick(BTN_SHOOT).state.ball.vel.xy().len());
+        assert!(kick(BTN_SHOOT | BTN_CALL_RUN).state.ball.vel.z > power.state.ball.vel.z);
+    }
+
+    #[test]
+    fn call_short_moves_the_selected_teammate_towards_the_carrier() {
+        let mut s = combination_lab();
+        for buttons in [0, 0, BTN_FINESSE, 0] {
+            s.tick(&[hold(buttons, 127, 0), InputFrame::IDLE]);
+        }
+        let end = s.state.ai_memory.borrow()[0].run_end[2];
+        assert!(end.x > Fp::ZERO && end.x < s.state.players[0][2].pos.x);
+        for _ in 0..20 {
+            s.tick(&[InputFrame::IDLE; 2]);
+        }
+        assert!(s.state.players[0][2].vel.x < Fp::ZERO);
+    }
+
+    #[test]
+    fn light_tap_softens_only_close_range_finishes() {
+        let speed = |range| {
+            let mut s = combination_lab();
+            let x = s.state.format.half_length().to_milli() - range;
+            place(&mut s, 0, 1, x, 0);
+            s.state.ball.pos = Vec3::from_milli(x + 350, 0, 0);
+            s.execute_kick(TeamSide::Home, 1, BTN_SHOOT, 2, false, false, Vec2::new(Fp::ONE, Fp::ZERO));
+            s.state.ball.vel.xy().len()
+        };
+        assert!(speed(9_000) < speed(11_500));
+        assert!(speed(11_500) < speed(14_000));
+    }
+
+    #[test]
+    fn buffered_lofted_through_ball_fires_on_contact() {
+        let mut s = combination_lab();
+        s.state.ball.owner = None;
+        s.state.ball.pos = Vec3::from_milli(-2_900, 0, 0);
+        s.state.ball.vel = Vec3::from_milli(9_000, 0, 0);
+        s.state.ball.last_touch_team = Some(TeamSide::Home);
+        s.state.ball.last_touch_player = Some((TeamSide::Home, 2));
+        for t in 0..40 {
+            let buttons = if t < 6 { BTN_THROUGH | BTN_CALL_RUN } else { 0 };
+            s.tick(&[hold(buttons, 0, 0), InputFrame::IDLE]);
+            if s.state.ball.last_touch_player == Some((TeamSide::Home, 1)) {
+                assert!(t >= 6 && s.state.ball.owner.is_none());
+                assert!(s.state.ball.vel.z > Fp::from_int(2));
+                return;
+            }
+        }
+        panic!("missed first-time through ball");
+    }
+
+    #[test]
+    fn fast_charge_preserves_sprint_and_fires_at_two_thirds_time() {
+        use crate::input::{RESERVED_DUAL_MAP_FLAG, RESERVED_FAST_CHARGE};
+        for (button, duration) in [(BTN_PASS, 20), (BTN_LOB, 24), (BTN_SHOOT, 36)] {
+            let mut s = combination_lab();
+            let mut frame = hold(button, 127, 0);
+            frame.reserved = RESERVED_DUAL_MAP_FLAG | RESERVED_FAST_CHARGE | 57;
+            assert_eq!(frame.sprint_analog_raw(), 57);
+            for t in 1..=duration {
+                s.tick(&[frame, InputFrame::IDLE]);
+                assert_eq!(s.state.ball.owner.is_none(), t == duration);
+            }
+        }
     }
 
     #[test]

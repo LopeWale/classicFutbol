@@ -4,7 +4,7 @@
 //! (browsers and Node.js CI) read/write linear memory buffers via exported pointers.
 
 use psfc_sim::ai::suggest_cpu_input;
-use psfc_sim::input::{BTN_LOB, BTN_PASS, BTN_SHOOT, BTN_THROUGH};
+use psfc_sim::input::{BTN_CALL_RUN, BTN_LOB, BTN_PASS, BTN_SHOOT, BTN_THROUGH};
 use psfc_sim::{
     CpuDifficulty, FixtureSnapshot, Fp, InputFrame, MatchPhase, MatchSimulation, PlayerActionState,
     SideController, TeamSide,
@@ -384,7 +384,11 @@ pub extern "C" fn sim_pack_render_state() -> usize {
             ]);
 
             let classify_kick_kind = |button: u16| -> i32 {
-                if (button & BTN_SHOOT) != 0 && (button & BTN_LOB) != 0 {
+                if button & (BTN_SHOOT | BTN_CALL_RUN) == (BTN_SHOOT | BTN_CALL_RUN) {
+                    6 // Power shot
+                } else if button & (BTN_THROUGH | BTN_CALL_RUN) == (BTN_THROUGH | BTN_CALL_RUN) {
+                    7 // Lofted through ball
+                } else if (button & BTN_SHOOT) != 0 && (button & BTN_LOB) != 0 {
                     5 // Chip shot (LB/L1 + Shoot)
                 } else if (button & BTN_SHOOT) != 0 {
                     4
@@ -530,7 +534,7 @@ pub extern "C" fn sim_pack_render_state() -> usize {
                             };
                             (
                                 kind,
-                                i32::from(finesse),
+                                i32::from(finesse && kind != 6),
                                 (ticks.min(255)) as i32,
                                 bam,
                                 hd,
@@ -589,7 +593,7 @@ pub extern "C" fn sim_pack_render_state() -> usize {
                                     };
                                     (
                                         kind,
-                                        i32::from(buf.finesse),
+                                        i32::from(buf.finesse && kind != 6),
                                         (buf.charge_ticks.min(255)) as i32,
                                         bam,
                                         hd,
