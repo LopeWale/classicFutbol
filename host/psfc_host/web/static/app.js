@@ -7,6 +7,7 @@ import {
 } from "./engine3d.js";
 
 import {
+  BTN_PASS,
   PHYSICAL_BINDABLE_INPUTS,
   CONTROL_PRESETS,
   ATTACK_ACTION_META,
@@ -3982,6 +3983,9 @@ function applyContextPassForSide(inObj, side, packed) {
 }
 
 function resetSimInterpState() {
+  // Building a stadium or loading a snapshot is outside the new match.
+  // Do not replay that wall time as a burst of catch-up ticks at kickoff.
+  lastLoopMs = performance.now();
   simAccumMs = 0;
   for (const st of camBasisLatch) {
     st.prevKey = "rail";
@@ -5475,7 +5479,14 @@ async function bootGame() {
     });
     titlePill.textContent = "STARTING MATCH ENGINE…";
     const { instance } = await WebAssembly.instantiate(bytes, {});
-    wasm = instance.exports;
+    // Compile the open-play WASM paths once during startup. The first
+    // snapshot initialization replaces this throwaway session and its log.
+    const sim = instance.exports;
+    if (sim.sim_init_preset(1, 1, 0, 60, 0, 2)) {
+      sim.sim_tick(0, 0, 0, 0, BTN_PASS, 0, 0, 0, 0, 0);
+      sim.sim_auto_step(3);
+    }
+    wasm = sim;
     titlePill.textContent = "3D FLOODLIT STADIUM · 60HZ ENGINE READY";
     await startAttractBackgroundMatch();
   } catch (err) {
