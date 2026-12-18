@@ -392,7 +392,8 @@ async function runCadence(browser, cadence) {
       const o = rec.sample(dtMs);
       if (present) {
         // Grab pixels in the same task as the render (no preserveDrawingBuffer needed).
-        const src = window.__psfcDiagnostics.engine3d.canvas;
+        const engine = window.__psfcDiagnostics.engine3d;
+        const src = engine.broadcastActive && !o.header ? engine.broadcast.canvas : engine.canvas;
         const c2 = document.createElement("canvas");
         if (o.header) {
           // Close-up: temporarily move the camera beside the jumper, re-render, grab, restore.

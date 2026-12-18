@@ -1,0 +1,369 @@
+// Broadcast view for devices where WebGL itself runs on the CPU. Reuse the live
+// skinned models, kit atlases and camera. The level pitch only needs one depth
+// calculation per scanline, leaving the depth buffer for the athletes.
+export function usesSoftwareGL(renderer) {
+  const gl = renderer.getContext();
+  const ext = gl.getExtension("WEBGL_debug_renderer_info");
+  return !!ext && /swiftshader|llvmpipe|softpipe|software rasterizer|microsoft basic render/i.test(
+    gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)
+  );
+}
+
+function pixels(image, width, height) {
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  ctx.drawImage(image, 0, 0, width, height);
+  return new Uint32Array(ctx.getImageData(0, 0, width, height).data.buffer);
+}
+
+// Compact the distant mesh once. All its attributes normally share the
+// much larger close-up buffers, including vertices absent from the LOD.
+function compact(geo, indices) {
+  const remap = new Map();
+  const index = indices.map(i => {
+    if (!remap.has(i)) remap.set(i, remap.size);
+    return remap.get(i);
+  });
+  const result = { index, screen: new Float32Array(remap.size * 6) };
+  for (const key of ["position", "normal", "skinIndex", "skinWeight", "uv"]) {
+    const { array, itemSize } = geo.attributes[key];
+    const out = result[key] = new Float32Array(remap.size * itemSize);
+    for (const [i, dst] of remap) {
+      for (let k = 0; k < itemSize; k++) out[dst * itemSize + k] = array[i * itemSize + k];
+    }
+  }
+  return result;
+}
+
+function skin(model, bones, m, width, height) {
+  const { position, normal, skinIndex, skinWeight, uv, screen } = model;
+  // Identity bind matrix. These bone transforms already include root translation and yaw.
+  for (let i = 0, j = 0, k = 0, p = 0; i < position.length; i += 3, j += 4, k += 2, p += 6) {
+    const x = position[i], y = position[i+1], z = position[i+2];
+    const nx = normal[i], ny = normal[i+1], nz = normal[i+2];
+    let X = 0, Y = 0, Z = 0, light = 0;
+    for (let n = j; n < j + 4 && skinWeight[n] > 0; n++) {
+      const b = skinIndex[n] * 16, w = skinWeight[n];
+      X += w * (x*bones[b] + y*bones[b+4] + z*bones[b+8] + bones[b+12]);
+      Y += w * (x*bones[b+1] + y*bones[b+5] + z*bones[b+9] + bones[b+13]);
+      Z += w * (x*bones[b+2] + y*bones[b+6] + z*bones[b+10] + bones[b+14]);
+      light += w * (0.17 * (nx*bones[b] + ny*bones[b+4] + nz*bones[b+8]) +
+                    0.34 * (nx*bones[b+1] + ny*bones[b+5] + nz*bones[b+9]) +
+                    0.20 * (nx*bones[b+2] + ny*bones[b+6] + nz*bones[b+10]));
+    }
+    const d = 1 / (X*m[3] + Y*m[7] + Z*m[11] + m[15]);
+    screen[p] = width * (0.5 + 0.5 * d * (X*m[0] + Y*m[4] + Z*m[8] + m[12]));
+    screen[p+1] = height * (0.5 - 0.5 * d * (X*m[1] + Y*m[5] + Z*m[9] + m[13]));
+    screen[p+2] = d;
+    screen[p+3] = uv[k] * 255;
+    screen[p+4] = (1 - uv[k+1]) * 127;
+    screen[p+5] = 0.85 + light;
+  }
+}
+
+function drawMesh({ index, screen: v }, atlas, width, height, color, depth) {
+  for (let t = 0; t < index.length; t += 3) {
+    const a = index[t]*6, b = index[t+1]*6, c = index[t+2]*6;
+    const x = v[a], y = v[a+1], bx = v[b]-x, by = v[b+1]-y, cx = v[c]-x, cy = v[c+1]-y;
+    const area = by*cx - bx*cy;
+    if (area <= 0 || v[a+2] <= 0 || v[b+2] <= 0 || v[c+2] <= 0) continue;
+    const x0 = Math.max(0, Math.ceil(Math.min(x, v[b], v[c]) - 0.5));
+    const x1 = Math.min(width-1, Math.floor(Math.max(x, v[b], v[c]) - 0.5));
+    if (x0 > x1) continue;
+    const y0 = Math.max(0, Math.ceil(Math.min(y, v[b+1], v[c+1]) - 0.5));
+    const y1 = Math.min(height-1, Math.floor(Math.max(y, v[b+1], v[c+1]) - 0.5));
+    for (let row = y0; row <= y1; row++) {
+      for (let col = x0; col <= x1; col++) {
+        const dx = col+0.5-x, dy = row+0.5-y;
+        const u = (dy*cx - dx*cy) / area;
+        const w = (dx*by - dy*bx) / area;
+        if (u < 0 || w < 0 || u+w > 1) continue;
+        const s = 1-u-w, i = row*width+col;
+        const d = s*v[a+2]+u*v[b+2]+w*v[c+2];
+        if (d <= depth[i]) continue;
+        depth[i] = d;
+        const tx = (s*v[a+3]+u*v[b+3]+w*v[c+3]+0.5)|0;
+        const ty = (s*v[a+4]+u*v[b+4]+w*v[c+4]+0.5)|0;
+        const rgb = atlas[ty*256+tx], light = s*v[a+5]+u*v[b+5]+w*v[c+5];
+        color[i] = 0xff000000 | Math.min(255, (rgb&255)*light) |
+          (Math.min(255, ((rgb>>8)&255)*light)<<8) | (Math.min(255, ((rgb>>16)&255)*light)<<16);
+      }
+    }
+  }
+}
+
+export class SoftwareBroadcast {
+  constructor(original) {
+    this.canvas = document.createElement("canvas");
+    this.canvas.id = "broadcast-canvas";
+    original.after(this.canvas);
+    this.ctx = this.canvas.getContext("2d", { alpha: false, willReadFrequently: true });
+    this.meshes = new WeakMap();
+    this.atlases = new WeakMap();
+  }
+
+  pitch(camera, stadium, weather) {
+    const { width, height, color } = this;
+    const image = stadium.pitchMat.map.image;
+    const { width: tw, height: th } = image;
+    if (image !== this.image || weather !== this.weather) {
+      this.image = image;
+      this.weather = weather;
+      this.turf = pixels(image, tw, th);
+      this.terrace = pixels(stadium.crowdTierTex.image, 256, 64);
+      // Bake the light into the turf once, outside the scanline loop.
+      const channels = new Uint8ClampedArray(this.turf.buffer);
+      const day = weather === "day";
+      const rain = weather === "rain";
+      for (let i = 0; i < channels.length; i += 4) {
+        channels[i] *= day ? 1.21 : rain ? 0.87 : 1.0;
+        channels[i+1] *= day ? 1.22 : rain ? 0.93 : 1.05;
+        channels[i+2] = channels[i+2] * 1.16 + (rain ? 22 : 6);
+      }
+    }
+    const turf = this.turf, c = camera.matrixWorld.elements;
+    const sx = tw / stadium.pitchMesh.geometry.parameters.width;
+    const sz = th / stadium.pitchMesh.geometry.parameters.height;
+    const left = 0.5-width*0.5;
+    for (let row = 0; row < height; row++) {
+      const up = height*0.5-row-0.5;
+      const d = -c[13] / (c[5]*up - c[9]*this.focal);
+      if (d <= 0) {
+        // The low free-kick and behind-the-runner cameras can see above
+        // the horizon. Keep the upper stand fixed to the camera heading.
+        const shift = Math.round(Math.atan2(c[8], c[10])*this.focal);
+        for (let x = 0; x < width; x++) {
+          color[row*width+x] = this.terrace[(row&63)*256+((x+shift)&255)];
+        }
+        continue;
+      }
+      let u = tw*0.5 + sx*(c[12] + d*(c[0]*left+c[4]*up-c[8]*this.focal));
+      let v = th*0.5 + sz*(c[14] + d*(c[2]*left+c[6]*up-c[10]*this.focal));
+      const du = c[0]*d*sx, dv = c[2]*d*sz;
+      // Clip each row once. The common inner loop samples only the pitch
+      // and needs no per-pixel boundary checks or perspective divides.
+      const start = row * width;
+      const x0 = du === 0 ? (u >= 0 && u < tw ? 0 : width) : -u / du;
+      const x1 = du === 0 ? width : (tw-u) / du;
+      const z0 = dv === 0 ? (v >= 0 && v < th ? 0 : width) : -v / dv;
+      const z1 = dv === 0 ? width : (th-v) / dv;
+      const first = Math.min(width, Math.ceil(Math.max(0,Math.min(x0,x1),Math.min(z0,z1))));
+      const last = Math.max(first, Math.ceil(Math.min(width,Math.max(x0,x1),Math.max(z0,z1))));
+      if (first > 0) this.stand(start, first, u, v, du, dv, tw, th);
+      if (last < width) this.stand(start+last, width-last, u+du*last, v+dv*last, du, dv, tw, th);
+      u += du*first;
+      v += dv*first;
+      for (let i = start+first, end = start+last; i < end; i++, u += du, v += dv) {
+        color[i] = turf[(v|0)*tw + (u|0)];
+      }
+    }
+  }
+
+  stand(start, count, u, v, du, dv, tw, th) {
+    // Repeat the stadium's terrace artwork beyond the pitch apron.
+    for (let i = start; i < start+count; i++, u += du, v += dv) {
+      const side = Math.max(-u, u-tw), end = Math.max(-v, v-th);
+      const offset = Math.max(side,end);
+      const along = side > end ? v : u;
+      this.color[i] = offset < 16 ? 0xff302218 : offset < 21 ? 0xffceb696 :
+        this.terrace[((offset|0)&63)*256 + ((along|0)&255)];
+    }
+  }
+
+  project(x, y, z) {
+    const m = this.matrix;
+    const d = 1 / (x*m[3] + y*m[7] + z*m[11] + m[15]);
+    return {
+      x: this.width * (0.5 + 0.5 * d * (x*m[0]+y*m[4]+z*m[8]+m[12])),
+      y: this.height * (0.5 - 0.5 * d * (x*m[1]+y*m[5]+z*m[9]+m[13])),
+      scale: d * this.focal,
+    };
+  }
+
+  shadow(p, size, strength = 0.53, stretch = 1) {
+    const r = p.scale * size, h = r * this.tilt * stretch;
+    if (r <= 0 || h <= 0) return;
+    for (let y = Math.max(0, Math.floor(p.y-h)); y < Math.min(this.height, p.y+h); y++) {
+      for (let x = Math.max(0, Math.floor(p.x-r)); x < Math.min(this.width, p.x+r); x++) {
+        const d = ((x-p.x)/r)**2 + ((y-p.y)/h)**2;
+        const i = y*this.width+x;
+        if (d >= 1 || this.depth[i]) continue;
+        const c = this.color[i], s = 1 - strength*(1-d);
+        this.color[i] = 0xff000000 | ((c&255)*s) | ((((c>>8)&255)*s)<<8) | ((((c>>16)&255)*s)<<16);
+      }
+    }
+  }
+
+  athlete(actor) {
+    if (!actor?.root.visible) return;
+    const { x, z } = actor.root.position, p = this.project(x, 0, z);
+    const pad = 3*p.scale;
+    if (pad < 0 || p.x < -pad || p.x > this.width+pad || p.y < -pad || p.y > this.height+pad) return;
+    this.shadow(this.project(x - 0.45, 0, z - 0.43), 0.72, 0.27, 0.72);
+    this.shadow(p, 0.52);
+    const geo = actor.distantBody, image = actor.bodyMesh.material.map.image;
+    const indices = p.scale * 1.8 < 60 ? geo.userData.broadcastIndex : geo.index.array;
+    if (!this.meshes.has(indices)) this.meshes.set(indices, compact(geo, indices));
+    if (!this.atlases.has(image)) this.atlases.set(image, pixels(image, 256, 128));
+    const model = this.meshes.get(indices);
+    actor.root.updateMatrixWorld(true);
+    actor.bodyMesh.skeleton.update();
+    skin(model, actor.bodyMesh.skeleton.boneMatrices, this.matrix, this.width, this.height);
+    drawMesh(model, this.atlases.get(image), this.width, this.height, this.color, this.depth);
+  }
+
+  goal(x, { goalHW: w, goalH: h, netHolder }) {
+    const c = this.ctx, back = x + Math.sign(x)*1.9*netHolder.scale.x;
+    const center = this.project(x, 0, 0);
+    if (center.scale <= 0 || center.x < -6*center.scale || center.x > this.width+6*center.scale) return;
+    const line = (a, b) => { c.moveTo(a.x, a.y); c.lineTo(b.x, b.y); };
+    c.beginPath();
+    for (let i = 0; i <= 24; i++) {
+      const z = w*(i/12-1);
+      line(this.project(back, 0, z), this.project(back, h, z));
+      line(this.project(x, h, z), this.project(back, h, z));
+    }
+    for (let i = 0; i <= 8; i++) {
+      const y = h*i/8;
+      line(this.project(back, y, -w), this.project(back, y, w));
+      for (const z of [-w, w]) line(this.project(x, y, z), this.project(back, y, z));
+    }
+    c.strokeStyle = "rgba(255,255,255,.35)";
+    c.lineWidth = 0.6;
+    c.stroke();
+    c.beginPath();
+    line(this.project(x,h,-w), this.project(x,h,w));
+    for (const z of [-w,w]) line(this.project(x,0,z), this.project(x,h,z));
+    c.lineWidth = Math.max(1.6, center.scale*0.13);
+    c.strokeStyle = "white";
+    c.stroke();
+  }
+
+  guide(engine) {
+    const c = this.ctx, ring = engine.spTargetRing;
+    const { x, y, z } = ring.position;
+    const p = this.project(x,y,z);
+    if (p.scale <= 0) return;
+    c.strokeStyle = engine.spDashMat.color.getStyle();
+    c.globalAlpha = engine.spDashMat.opacity;
+    for (const {position, rotation} of engine.spDashes) {
+      const dx = Math.sin(rotation.y)*0.31, dz = Math.cos(rotation.y)*0.31;
+      const start = this.project(position.x-dx,position.y,position.z-dz);
+      const end = this.project(position.x+dx,position.y,position.z+dz);
+      if (start.scale <= 0 || end.scale <= 0) continue;
+      c.lineWidth = Math.max(1,0.13*start.scale);
+      c.beginPath();
+      c.moveTo(start.x,start.y);
+      c.lineTo(end.x,end.y);
+      c.stroke();
+    }
+    c.beginPath();
+    for (let i = 0; i <= 32; i++) {
+      const angle = i * Math.PI / 16;
+      const radius = ring.scale.x * 0.7;
+      const edge = this.project(x+Math.cos(angle)*radius,y,z+Math.sin(angle)*radius);
+      c.lineTo(edge.x,edge.y);
+    }
+    c.globalAlpha = engine.spDiscMat.opacity;
+    c.fillStyle = engine.spDiscMat.color.getStyle();
+    c.fill();
+    c.globalAlpha = engine.spRingMat.opacity;
+    c.strokeStyle = engine.spRingMat.color.getStyle();
+    c.lineWidth = Math.max(1,0.16*p.scale);
+    c.stroke();
+    c.globalAlpha = 1;
+  }
+
+  markers(actor) {
+    if (!actor.root.visible || !(actor.ctrlRing.visible || actor.nextSwitchRing.visible)) return;
+    const c = this.ctx, {x, z} = actor.root.position, p = this.project(x,0,z);
+    if (p.scale <= 0) return;
+    const r = p.scale * 0.67;
+    c.strokeStyle = actor.ctrlRing.visible ? (actor.side ? "#38bdf8" : "#fbbf24") : "#ffffff99";
+    c.lineWidth = 1.3;
+    c.beginPath();
+    c.ellipse(p.x, p.y, r, r*this.tilt, 0, 0, Math.PI*2);
+    c.stroke();
+    if (!actor.ctrlRing.visible) return;
+    c.fillStyle = c.strokeStyle;
+    const top = this.project(x,actor.overheadCursor.position.y,z);
+    c.beginPath();
+    c.moveTo(top.x,top.y);
+    c.lineTo(top.x-4,top.y-6);
+    c.lineTo(top.x+4,top.y-6);
+    c.fill();
+    const m = actor.aimWedge.matrixWorld.elements, aim = this.project(m[12],m[13],m[14]);
+    const dx = aim.x-p.x, dy = aim.y-p.y;
+    c.beginPath();
+    c.moveTo(aim.x+dx*0.4,aim.y+dy*0.4);
+    c.lineTo(aim.x-dy*0.18,aim.y+dx*0.18);
+    c.lineTo(aim.x+dy*0.18,aim.y-dx*0.18);
+    c.fill();
+    if (actor.chargeRing.visible) {
+      c.strokeStyle = actor.chargeRingMat.color.getStyle();
+      c.beginPath();
+      const radius = r*1.3*actor.chargeRing.scale.x;
+      c.ellipse(p.x,p.y,radius,radius*this.tilt,0,0,Math.PI*2);
+      c.stroke();
+    }
+  }
+
+  render(engine) {
+    const { camera, stadiumData: stadium, actors, ballMesh } = engine;
+    const width = Math.min(800, Math.round(450*camera.aspect));
+    const height = Math.round(width/camera.aspect);
+    if (width !== this.width || height !== this.height) {
+      this.width = this.canvas.width = width;
+      this.height = this.canvas.height = height;
+      this.frame = this.ctx.createImageData(width,height);
+      this.color = new Uint32Array(this.frame.data.buffer);
+      this.depth = new Float32Array(width*height);
+    }
+    this.focal = height*0.5*camera.projectionMatrix.elements[5];
+    this.tilt = Math.max(0.1,camera.matrixWorld.elements[9]);
+    this.matrix = engine.viewProjection.elements;
+    this.depth.fill(0);
+    this.pitch(camera,stadium,engine.weatherMode);
+    const { x, y, z } = ballMesh.position;
+    if (ballMesh.visible) this.shadow(this.project(x,0,z), 0.27, engine.ballShadowMat.opacity);
+    for (const actor of actors) this.athlete(actor);
+    this.athlete(engine.refereeActor);
+    const c = this.ctx;
+    c.putImageData(this.frame,0,0);
+    this.goal(-stadium.halfL,stadium.leftGoal);
+    this.goal(stadium.halfL,stadium.rightGoal);
+    if (engine.setPieceGuide.visible) this.guide(engine);
+    for (const actor of actors) this.markers(actor);
+    if (ballMesh.visible) {
+      const p = this.project(x,y,z);
+      const r = Math.max(2.2,p.scale*0.128);
+      const ball = c.createRadialGradient(p.x-r*0.3,p.y-r*0.4,0,p.x,p.y,r);
+      ball.addColorStop(0, "white");
+      ball.addColorStop(0.63, "#fcfcff");
+      ball.addColorStop(1, "#a7afbf");
+      c.beginPath();
+      c.arc(p.x,p.y,r,0,Math.PI*2);
+      c.lineWidth = 1;
+      c.strokeStyle = "#25253d";
+      c.stroke();
+      c.fillStyle = ball;
+      c.fill();
+    }
+    if (engine.rain.lines.visible) {
+      const drops = engine.rain.lines.geometry.attributes.position.array;
+      c.beginPath();
+      for (let i = 0; i < drops.length; i += 12) {
+        const a = this.project(drops[i], drops[i+1], drops[i+2]);
+        if (a.scale <= 0 || a.x < 0 || a.x > width || a.y < 0 || a.y > height) continue;
+        const b = this.project(drops[i+3], drops[i+4], drops[i+5]);
+        c.moveTo(a.x,a.y);
+        c.lineTo(b.x,b.y);
+      }
+      c.strokeStyle = "rgba(219,234,254,.25)";
+      c.lineWidth = 0.7;
+      c.stroke();
+    }
+  }
+}

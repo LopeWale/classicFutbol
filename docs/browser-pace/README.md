@@ -9,6 +9,35 @@ All figures are from the build machine: headless Chromium drawing with a **softw
 useful here. Nothing below was measured on a real GPU. The live site was measured from the same
 machine before and after this change was released; see the last section.
 
+## Current renderer and controls
+
+The numbered sections describe earlier builds. In the current build, automatic graphics
+checks for a software WebGL driver at startup. On those devices the lowest level draws live matches
+in a CPU rasterizer with an internal resolution up to 800 × 450. It projects the same pitch, kit
+textures, animated skeletons and camera as WebGL. Distant athletes use a smaller triangle set.
+Stadium seating, shadows, goal nets and weather use simplified shading. The player showcase and
+close replay cameras still use WebGL. Use `?gfx=high` to force the full pipeline.
+
+On hardware WebGL, quality adapts to the median frame time over a second. Repeated frames over
+25 ms also count when they reach the 90th percentile. The renderer drops quality above 20.8 ms,
+and waits for a cadence under 17.6 ms to try raising it. The `?perf=1` readout uses the mean
+frame interval so missed refreshes affect the number. Run `realtime_probe.cjs` to measure actual
+browser frames and simulation ticks separately. A frame interval includes browser scheduling
+and rendering and does not measure physical controller-to-screen latency.
+
+### Local software rendering check
+
+Headless Chromium at 1280 × 720, pixel ratio 1, SwiftShader, automatic quality. Each run used
+the same 18 scripted key events. The key delay starts at the browser key event and ends at
+the start of rendering the next advanced simulation tick. These are individual local runs,
+with occasional longer frames, and give no guarantee about other devices.
+
+| Match | Duration | Average FPS | Ticks/s | Median frame | 95th percentile frame | Median key delay |
+|---|---:|---:|---:|---:|---:|---:|
+| 11v11 before this work | 28.15 s | 1.5 | 54.4 | 669.9 ms | 899.1 ms | 107.1 ms |
+| 11v11 current | 27.90 s | 59.4 | 60.0 | 16.7 ms | 19.8 ms | 5.0 ms |
+| 5v5 current | 22.94 s | 59.4 | 60.0 | 16.6 ms | 19.3 ms | 6.4 ms |
+
 ## 1. The match ran in slow motion on a slow device
 
 Same 30 s scripted run (sprint, stop, turn, pass, shoot), before = `main` at c54bc3b.
@@ -185,7 +214,8 @@ Still not measured: a real GPU, and a person playing.
 ```
 cd host && uv run uvicorn psfc_host.api.app:app --port 8801 &
 cd host/psfc_host/web/static/tests/pace
-node pace_checks.cjs 8801 all                      # 33 checks: 18 ladder, 3 API down, 1 API slow, 4 tap, 7 switching
+node pace_checks.cjs 8801 all                      # 35 checks: 20 ladder, 3 API down, 1 API slow, 4 tap, 7 switching
+node live_input.cjs 8801                          # pad taps, live motion, camera and renderer transitions
 node realtime_probe.cjs 8801 5v5 out.json 1 1 30   # fps and speed against real time
 node scripted_player_probe.cjs 8801 5v5 rec.json && python3 scripted_player_report.py now=rec.json
 ```

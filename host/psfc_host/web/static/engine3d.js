@@ -14,6 +14,7 @@
 // 4. Zoomed-out EA FIFA 10–12 Tele Broadcast & Co-Op gantry cameras + live user zoom control.
 
 import * as THREE from "./vendor/three.module.js";
+import { SoftwareBroadcast, usesSoftwareGL } from "./software_broadcast.js";
 import {
   BloomEffect,
   EffectComposer,
@@ -1198,7 +1199,7 @@ const DIVE_STALE_TICKS = 6;
 const GETUP_RETURN_TICKS = 18; // final return-to-ready blend inside GettingUp (report: 12-24 ticks)
 
 // Locomotion / pose smoothing constants (see docs/animation-smoothness.md for the measurements).
-const YAW_SMOOTH_CTRL_S = 0.058; // user-controlled player: unchanged, responsive
+const YAW_SMOOTH_CTRL_S = 0.038; // respond to the first change of heading
 const YAW_SMOOTH_AI_S = 0.074; // AI players: ~38% lower peak yaw accel on sim facing steps
 // Turn-rate caps (rad/s): a footballer turns 180 deg in ~0.25-0.4 s, so the body rotates through a
 // turn over several frames at any frame rate instead of following one-tick facing jumps.
@@ -2077,7 +2078,11 @@ const SHARED_GEO = (() => {
   aimArrow.rotateX(Math.PI * 0.5);
   const cursorCone = retainGpu(new THREE.ConeGeometry(0.092, 0.17, 4));
   cursorCone.rotateX(Math.PI);
-  const shadowDisc = retainGpu(new THREE.CircleGeometry(0.36, 20));
+  const shadowDisc = retainGpu(new THREE.CircleGeometry(0.46, 20));
+  // Fade out from the feet instead of drawing a hard disk under each player.
+  const shadowColors = new Float32Array(shadowDisc.attributes.position.count * 4).fill(1);
+  for (let i = 7; i < shadowColors.length; i += 4) shadowColors[i] = 0;
+  shadowDisc.setAttribute("color", new THREE.BufferAttribute(shadowColors, 4));
   shadowDisc.rotateX(-Math.PI * 0.5);
   const setPieceTargetRing = retainGpu(new THREE.RingGeometry(0.62, 0.78, 36));
   setPieceTargetRing.rotateX(-Math.PI * 0.5);
@@ -2852,7 +2857,7 @@ function createFootballerActor(spec) {
   const skeleton = new THREE.Skeleton(bones);
 
   // The whole athlete is one skinned mesh with one material: one draw call (+1 shadow pass).
-  const bodyGeo = retainGpu(buildFootballerBodyGeometry({ isGk, hairStyle: likeness.style }));
+  const bodyGeo = retainGpu(buildFootballerBodyGeometry({ isGk, hairStyle: likeness.style, faceSeed }));
   const bodyMesh = new THREE.SkinnedMesh(bodyGeo, bodyMat);
   bodyMesh.castShadow = true;
   bodyMesh.receiveShadow = true;
@@ -2879,7 +2884,8 @@ function createFootballerActor(spec) {
     new THREE.MeshBasicMaterial({
       color: "#020617",
       transparent: true,
-      opacity: 0.34,
+      opacity: 0.60,
+      vertexColors: true,
       depthWrite: false,
     })
   );
@@ -2954,6 +2960,8 @@ function createFootballerActor(spec) {
     gkFingersL,
     gkFingersR,
     bodyMesh,
+    closeBody: bodyGeo,
+    distantBody: retainGpu(bodyGeo.userData.distant),
     bodyUniforms: bodyMat.userData.bodyUniforms,
     dirtLevel: 0,
     sweatLevel: 0,
@@ -3131,7 +3139,7 @@ function evaluateDirectionalFootTarget(
       const toeOffPitch = (0.36 + 0.28 * runBlend) * (1 - strafeRatio * 0.4) * locoWeight;
       pitch +=
         u < 0.22
-          ? heelPitch * (1 - u / 0.22)
+          ? heelPitch * locoWeight * (1 - u / 0.22)
           : u > 0.62
             ? ((u - 0.62) / 0.38) * toeOffPitch
             : isGk
@@ -3147,7 +3155,10 @@ function evaluateDirectionalFootTarget(
   } else {
     // Aerial swing phase (w: 0 -> 1)
     const w = (p - Math.PI) / Math.PI;
-    const swingEase = w - Math.sin(w * Math.PI * 2) * 0.055;
+    // Match the backwards velocity of the planted foot at both ends of
+    // recovery. Limit the follow-through on long, airborne sprint strides.
+    const sweep = Math.min(1.25, (1 - duty) / duty);
+    const swingEase = w*w*(3 - 2*w) - sweep*w*(1 - w)*(1 - 2*w);
     gz = -spanZ + 2.0 * spanZ * swingEase;
     gx += -spanX + 2.0 * spanX * swingEase;
 
@@ -3159,16 +3170,17 @@ function evaluateDirectionalFootTarget(
           Math.max(0.32, strideLiftScale)) *
       locoWeight;
     // Carry the toe-off height into early swing (continuous at p = pi) and fade it out.
-    gy = SOLE_HEIGHT + Math.sin(w * Math.PI) * peakLift + toeOffLiftMax * (1 - w) * (1 - w);
+    const recovery = w + 0.42 * runBlend * (1 - backBlend) * w * (1 - w);
+    gy = SOLE_HEIGHT + Math.sin(recovery * Math.PI) * peakLift + toeOffLiftMax * (1 - w) * (1 - w);
 
     if (backBlend > 0.45) {
-      pitch += (0.22 + 0.18 * Math.sin(w * Math.PI)) * locoWeight;
+      pitch += (-0.10 + 0.38 * w + 0.22 * Math.sin(w * Math.PI)) * locoWeight;
     } else {
-      const heelFold = Math.sin(Math.min(1, w * 1.38) * Math.PI);
-      pitch +=
-        ((0.30 + 0.62 * runBlend) * heelFold * (1 - strafeRatio * 0.45) -
-          (w > 0.76 ? ((w - 0.76) / 0.24) * 0.25 : 0)) *
-        locoWeight;
+      const push = (0.36 + 0.28 * runBlend) * (1 - strafeRatio * 0.4);
+      const fold = (0.4 + 0.68 * runBlend) * (1 - strafeRatio * 0.45);
+      const land = -0.24 * (0.45 + 0.55 * runBlend) * (1 - strafeRatio * 0.65);
+      pitch += (push + (fold - push) * smoothstep(0, 0.24, w) +
+        (land - fold) * smoothstep(0.24, 0.96, w)) * locoWeight;
     }
   }
 
@@ -3315,7 +3327,7 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
   } else {
     // SmoothDamp (critically damped, velocity-continuous). Peak angular acceleration on a facing
     // step scales with 1/smoothTime^2, so off-ball AI players use a slightly longer time than the
-    // user-controlled player (who keeps the snappier 0.058 s response).
+    // user-controlled player.
     dampAngle(
       actor,
       "smoothYaw",
@@ -3673,11 +3685,11 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
     actor.stridePhase = (actor.stridePhase + Math.PI * 2 * 1.3 * locoWeight * dt) % (Math.PI * 2);
   }
 
-  // s / gc: sine / cosine of the duty-warped left-leg phase (gc = +1 left heel strike, left foot
-  // forward; -1 left toe-off, left foot back; s = +1 left mid-stance).
-  const gaitPhaseW = gaitWarpPhase(actor.stridePhase, actor.gaitDuty);
-  const s = Math.sin(gaitPhaseW);
-  const gc = Math.cos(gaitPhaseW);
+  // The left and right arms trade places every half-cycle, even when
+  // sprinting with both feet in the air. Centre the swing on mid-stance.
+  const midStance = actor.stridePhase - Math.PI * actor.gaitDuty;
+  const s = Math.cos(midStance);
+  const gc = -Math.sin(midStance);
   const gkAlert = actor.isGk ? 1.0 - smoothstep(9.0, 26.0, ballDistHoriz) : 0;
   const gkHoldingBall =
     actor.isGk && (gkHoldTicks > 0 || (isBallCarrier && ballZ > 0.42 && action === 0));
@@ -4002,7 +4014,7 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
 
     const bounceRun = smoothstep(1.6, 3.6, speed);
     const runBounce =
-      -Math.cos(gaitPhaseW * 2) * (1 - 2 * bounceRun) *
+      Math.cos(midStance * 2) * (1 - 2 * bounceRun) *
       0.034 *
       locoWeight *
       (1 - strafeRatio * 0.35) *
@@ -4144,13 +4156,21 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
   const rawHeadYaw = headHoriz > 1e-3 ? Math.atan2(_auxVecA.x, _auxVecA.z) : 0;
   const rawHeadPitch = headHoriz > 1e-3 ? -Math.atan2(_auxVecA.y, headHoriz) : 0;
   const idleNoise = seededNoise2D(nowSec * 0.55, actor.phaseSeed * 3.1) * 0.04 * (1 - locoWeight);
-  const clampedHeadYaw = Math.max(-0.76, Math.min(0.76, rawHeadYaw * 0.72 + yawRate * 0.035)) + idleNoise;
+  // A dribbler checks the ball near a touch, then looks up into the run.
+  // Let the eyes lead the torso through a change of direction or a pass.
+  const scanning = isBallCarrier && !actor.isGk && !isThrowInTaker && ballZ < 0.35 && action <= 1;
+  const lookUp = scanning
+    ? Math.max(smoothstep(0, 0.25, charge), smoothstep(0.5, 3, speed) * (0.55 + 0.35 * smoothstep(1, 8, dribbleTouchCd)))
+    : 0;
+  const lookYaw = effAimRad !== null ? relAimYaw : Math.atan2(vLat, Math.max(1, vFwd));
+  const gazeYaw = rawHeadYaw * (1 - lookUp) + lookYaw * lookUp;
+  const clampedHeadYaw = Math.max(-0.76, Math.min(0.76, gazeYaw * 0.72 + yawRate * 0.035)) + idleNoise;
   const airHead = !actor.isGk && airborneBlend > 0.05 ? airborneBlend : 0;
   const headPitchMin = airHead > 0 ? -0.2 - 0.4 * jumpCockW : -0.56;
   const headerNod = airHead * (0.44 * headerSnapWeight - 0.12 * jumpCockW);
   const clampedHeadPitch = Math.max(
     headPitchMin,
-    Math.min(0.52, rawHeadPitch * 0.6 * (1 - headerSnapWeight * 0.7) + headerNod)
+    Math.min(0.52, rawHeadPitch * 0.6 * (1 - headerSnapWeight * 0.7) + headerNod) * (1 - lookUp) - 0.1 * lookUp
   );
   const neckSmooth = headerSnapWeight > 0.3 ? 0.032 : 0.065;
 
@@ -4346,6 +4366,9 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
     legSmoothTime = 0.038;
   } else {
     // Grounded 4-Way Gait + World-Space Stance Pinning + Set Pieces / Tackles / Kicks / Dribble!
+    // Keep some damping through foot strike. Longer filtering here delays
+    // contact past mid-stance on fast strides, pulling the boot with the hips.
+    legSmoothTime = 0.022;
     pitchL = evaluateDirectionalFootTarget(
       actor.stridePhase,
       1,
@@ -4584,8 +4607,9 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
     actor.footGoalL.copy(_tmpFootL);
     actor.footGoalR.copy(_tmpFootR);
   } else {
-    damp3(actor.footGoalL, _tmpFootL, Math.max(0.002, 0.020 * (1 - pinWL)), dt);
-    damp3(actor.footGoalR, _tmpFootR, Math.max(0.002, 0.020 * (1 - pinWR)), dt);
+    const goalSmoothTime = 0.020 - 0.010 * locoWeight;
+    damp3(actor.footGoalL, _tmpFootL, Math.max(0.002, goalSmoothTime * (1 - pinWL)), dt);
+    damp3(actor.footGoalR, _tmpFootR, Math.max(0.002, goalSmoothTime * (1 - pinWR)), dt);
   }
   clampBodyPointWorldFloor(actor.footGoalL, ankleWorldFloorY, actor);
   clampBodyPointWorldFloor(actor.footGoalR, ankleWorldFloorY, actor);
@@ -4904,8 +4928,10 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
     const amp = (0.14 + speedNorm * 0.22) * locoWeight * (1 - backBlend * 0.25);
 
     // Left foot forward (`gc > 0`) -> right arm swings forward (`+Z`), left arm back (`-Z`).
-    const fwdSwingL = -gc;
-    const fwdSwingR = gc;
+    // The wrists trail shoulder rotation slightly, especially on a sprint.
+    const armSwing = -Math.sin(midStance - 0.17 * speedNorm);
+    const fwdSwingL = -armSwing;
+    const fwdSwingR = armSwing;
 
     // Idle: ~6-8 deg shoulder abduction so the hands clear the shorts; run carriage stays near the ribs.
     const baseHandX = 0.215 + cutFlare + (1 - locoWeight) * 0.022;
@@ -5807,6 +5833,10 @@ function buildStadiumWorld(snapshot, maxAnisotropy, glowTex) {
     metalness: 0.02,
   });
   const pitchMesh = new THREE.Mesh(new THREE.PlaneGeometry(totalW, totalH), pitchMat);
+  // Fill the pitch depth first so the track and sky behind it fail the
+  // depth test before their fragment shaders run.
+  pitchMesh.renderOrder = -1;
+  const lightPitchMat = new THREE.MeshLambertMaterial({ map: pitchTex });
   pitchMesh.rotation.x = -Math.PI * 0.5;
   pitchMesh.receiveShadow = true;
   stadium.add(pitchMesh);
@@ -6220,54 +6250,42 @@ function buildStadiumWorld(snapshot, maxAnisotropy, glowTex) {
 
   const crowdMat = new THREE.MeshLambertMaterial({ color: "#ffffff" });
   const crowdHeadMat = new THREE.MeshLambertMaterial({ color: "#ffffff" });
-  const crowdMesh = new THREE.InstancedMesh(supTorsoGeo, crowdMat, crowdPositions.length);
-  const crowdHeadMesh = new THREE.InstancedMesh(supHeadGeo, crowdHeadMat, crowdPositions.length);
+  // Split the bowl into sections. A single stadium-wide bounding sphere
+  // submitted every spectator even with only the centre circle on screen.
+  const crowdSections = [];
   const dummy = new THREE.Object3D();
-  for (let i = 0; i < crowdPositions.length; i++) {
-    const p = crowdPositions[i];
-    dummy.position.set(p.x, p.y, p.z);
-    dummy.rotation.set(0, p.rotY || 0, 0);
-    dummy.updateMatrix();
-    crowdMesh.setMatrixAt(i, dummy.matrix);
-    crowdMesh.setColorAt(i, crowdColors[i]);
-    crowdHeadMesh.setMatrixAt(i, dummy.matrix);
-    crowdHeadMesh.setColorAt(i, crowdHeadColors[i]);
-  }
-  crowdMesh.instanceMatrix.needsUpdate = true;
-  if (crowdMesh.instanceColor) crowdMesh.instanceColor.needsUpdate = true;
-  crowdHeadMesh.instanceMatrix.needsUpdate = true;
-  if (crowdHeadMesh.instanceColor) crowdHeadMesh.instanceColor.needsUpdate = true;
-  stadium.add(crowdMesh);
-  stadium.add(crowdHeadMesh);
-
-  if (southCrowdPositions.length > 0) {
-    const southCrowdMesh = new THREE.InstancedMesh(
-      supTorsoGeo.clone(),
-      new THREE.MeshLambertMaterial({ color: "#ffffff" }),
-      southCrowdPositions.length
-    );
-    const southCrowdHeadMesh = new THREE.InstancedMesh(
-      supHeadGeo.clone(),
-      new THREE.MeshLambertMaterial({ color: "#ffffff" }),
-      southCrowdPositions.length
-    );
-    for (let i = 0; i < southCrowdPositions.length; i++) {
-      const p = southCrowdPositions[i];
-      dummy.position.set(p.x, p.y, p.z);
-      dummy.rotation.set(0, p.rotY || 0, 0);
-      dummy.updateMatrix();
-      southCrowdMesh.setMatrixAt(i, dummy.matrix);
-      southCrowdMesh.setColorAt(i, southCrowdColors[i]);
-      southCrowdHeadMesh.setMatrixAt(i, dummy.matrix);
-      southCrowdHeadMesh.setColorAt(i, southCrowdHeadColors[i]);
+  function addCrowd(parent, positions, colors, heads) {
+    const sections = new Map();
+    positions.forEach((p, i) => {
+      const key = Math.floor(p.x / 14) + "," + Math.floor(p.z / 14);
+      if (!sections.has(key)) sections.set(key, []);
+      sections.get(key).push(i);
+    });
+    for (const ids of sections.values()) {
+      const torsos = new THREE.InstancedMesh(supTorsoGeo, crowdMat, ids.length);
+      const faces = new THREE.InstancedMesh(supHeadGeo, crowdHeadMat, ids.length);
+      faces.instanceMatrix = torsos.instanceMatrix;
+      torsos.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      const bounds = new THREE.Box3();
+      const seats = ids.map((i, slot) => {
+        const p = positions[i];
+        dummy.position.set(p.x, p.y, p.z);
+        dummy.rotation.set(0, p.rotY, 0);
+        dummy.updateMatrix();
+        torsos.setMatrixAt(slot, dummy.matrix);
+        torsos.setColorAt(slot, colors[i]);
+        faces.setColorAt(slot, heads[i]);
+        bounds.expandByPoint(dummy.position);
+        return p;
+      });
+      bounds.expandByScalar(0.85); // include heads at the top of a jump
+      torsos.frustumCulled = faces.frustumCulled = false; // tested against the box below
+      parent.add(torsos, faces);
+      crowdSections.push({ torsos, faces, bounds, seats, nextUpdate: 0 });
     }
-    southCrowdMesh.instanceMatrix.needsUpdate = true;
-    if (southCrowdMesh.instanceColor) southCrowdMesh.instanceColor.needsUpdate = true;
-    southCrowdHeadMesh.instanceMatrix.needsUpdate = true;
-    if (southCrowdHeadMesh.instanceColor) southCrowdHeadMesh.instanceColor.needsUpdate = true;
-    southStandUpper.add(southCrowdMesh);
-    southStandUpper.add(southCrowdHeadMesh);
   }
+  addCrowd(stadium, crowdPositions, crowdColors, crowdHeadColors);
+  addCrowd(southStandUpper, southCrowdPositions, southCrowdColors, southCrowdHeadColors);
 
   // Emissive Floodlight Towers (dynamically toggled between Night/Rain vs Sunny Day!)
   const pylonMat = new THREE.MeshStandardMaterial({ color: "#475569", metalness: 0.6, roughness: 0.4 });
@@ -6328,6 +6346,8 @@ function buildStadiumWorld(snapshot, maxAnisotropy, glowTex) {
     // The sim's restart distance (`MatchFormat::restart_distance_mm`: the centre-circle radius).
     restartDist: (fmt.center_circle_radius_mm || 9150) / 1000,
     pitchMat,
+    pitchMesh,
+    lightPitchMat,
     grassField,
     jumbotron,
     bulbMat,
@@ -6335,9 +6355,8 @@ function buildStadiumWorld(snapshot, maxAnisotropy, glowTex) {
     leftGoal,
     rightGoal,
     cornerFlags,
-    crowdMesh,
-    crowdHeadMesh,
-    crowdPositions,
+    crowdSections,
+    crowdTierTex,
   };
 }
 
@@ -6470,7 +6489,7 @@ export const QUALITY_LEVELS = [
   { label: "LOWEST", scale: 0.5, maxRatio: 0.5, post: false, shadows: false },
 ];
 const QUALITY_WINDOW_MS = 1000; // frames are averaged over about a second
-const QUALITY_DROP_MS = 24; // slower than ~42 frames a second: give up a rung
+const QUALITY_DROP_MS = 20.8; // tolerate 50 Hz displays, react to repeated missed 60 Hz frames
 const QUALITY_RAISE_MS = 17.6; // at the display's 60 Hz with nothing dropped: a rung up may be tried
 const QUALITY_SETTLE_MS = 700; // frames right after a change (shader rebuild) are not judged
 const QUALITY_RETRY_MS = 20000; // first wait before trying a rung up
@@ -6506,6 +6525,7 @@ export class ClassicFifa3DEngine {
     this.cameraMode = "tele";
     this.weatherMode = "night";
     this.viewMode = "attract";
+    this.prevSetPieceCamKey = 0;
     this.userZoom = 1.0; // Adjustable [0.72 .. 1.48] via Mouse Wheel, - / =, or HUD Zoom buttons
 
     this.camPos = new THREE.Vector3(0, 23.2, 31.2);
@@ -6546,13 +6566,12 @@ export class ClassicFifa3DEngine {
     this.qualityRetryAt = 0;
     this.qualityRaisedAt = -1;
     this.qualityBackoffMs = QUALITY_RETRY_MS;
-    this.frameMs = 0; // typical frame time over the last second, for the on-screen readout
+    this.frameMs = 0; // mean frame time over the last second, for the on-screen readout
     this.qualityRaisedFrom = 0; // the rung a step up started from, to go back to if it fails
     this.qualityDropStartMs = 0; // frame time when the current run of drops began (0: no run)
     this.qualityDropFrom = 0; // the rung that run began on
     this.qualityDropCount = 0;
     this.qualityFutileMs = 0; // frame time at which lowering the picture was found to be no use
-    this.qualityBestMs = Infinity; // fastest second seen: the display's own frame time
     this.onQualityChange = null;
 
     this.glowTex = createGlowSpriteTexture();
@@ -6589,6 +6608,8 @@ export class ClassicFifa3DEngine {
     this.frontFillLight = new THREE.DirectionalLight(0xffedd5, 0.24);
     this.frontFillLight.position.set(0, 14, 42);
     this.scene.add(this.frontFillLight);
+
+    this.matchFillIntensity = this.frontFillLight.intensity;
 
     // FIFA Law 2 Regulation Size 5 Football: ~11.5cm radius (~23cm diameter), replacing oversized 0.22m radius!
     this.ballRadius = 0.115;
@@ -6691,7 +6712,10 @@ export class ClassicFifa3DEngine {
     this.prevBallZ = 0;
     this.inputBasis = { rightX: 1, rightZ: 0, fwdX: 0, fwdZ: -1, basisKey: "rail" };
     this.lastTime = performance.now();
+    this.viewFrustum = new THREE.Frustum();
+    this.viewProjection = new THREE.Matrix4();
 
+    this.softwareGL = usesSoftwareGL(this.renderer);
     this.resize();
     window.addEventListener("resize", () => this.resize());
   }
@@ -6784,14 +6808,15 @@ export class ClassicFifa3DEngine {
     let sum = 0;
     for (let i = 0; i < fr.length; i++) sum += fr[i];
     if (sum < QUALITY_WINDOW_MS && fr.length < 240) return;
-    // The middle frame of the window, not the mean: one long frame (a shader build, a garbage
-    // collection, a tab switch) says nothing about how fast this device draws.
+    // Count all frames for the readout. For adaptation, ignore isolated hitches,
+    // but act on sustained drops even when the median is still 16.7 ms.
+    this.frameMs = sum / fr.length;
     const sorted = fr.slice().sort((a, b) => a - b);
-    const typical = sorted[sorted.length >> 1];
+    const median = sorted[sorted.length >> 1];
+    const slow = sorted[Math.floor(sorted.length * 0.9)];
+    const typical = sorted.length >= 20 && slow > 25 ? slow : median;
     fr.length = 0;
-    this.frameMs = typical;
     if (this.qualityMode !== "auto" || nowMs < this.qualityHoldUntil) return;
-    if (typical < this.qualityBestMs) this.qualityBestMs = typical;
     const settle = () => {
       this.qualityHoldUntil = nowMs + QUALITY_SETTLE_MS;
       this.qualityRetryAt = nowMs + this.qualityBackoffMs;
@@ -6835,10 +6860,9 @@ export class ClassicFifa3DEngine {
     this.qualityDropStartMs = 0;
     this.qualityDropCount = 0;
     if (this.qualityRaisedAt >= 0 && nowMs - this.qualityRaisedAt >= QUALITY_PROBATION_MS) this.qualityRaisedAt = -1;
-    // "At the display's own rate" is judged against the fastest second seen (a 50 Hz screen
-    // never shows a 16.7 ms frame).
-    const raiseMs = Math.max(QUALITY_RAISE_MS, Math.min(this.qualityBestMs * 1.06, QUALITY_DROP_MS - 2));
-    if (typical < raiseMs && this.qualityLevel > 0 && this.qualityRaisedAt < 0 && nowMs >= this.qualityRetryAt) {
+    // Wait for a stable 60 Hz cadence before spending more on graphics.
+    if (this.broadcastActive && this.qualityLevel === QUALITY_LEVELS.length - 1) return;
+    if (typical < QUALITY_RAISE_MS && this.qualityLevel > 0 && this.qualityRaisedAt < 0 && nowMs >= this.qualityRetryAt) {
       const to = this._qualityStep(this.qualityLevel, -1, 1);
       if (to === this.qualityLevel) return;
       this.qualityRaisedFrom = this.qualityLevel;
@@ -6892,7 +6916,7 @@ export class ClassicFifa3DEngine {
       this.rimLight.color.set("#e0f2fe");
       this.rimLight.intensity = 0.26;
       this.frontFillLight.color.set("#fff7ed");
-      this.frontFillLight.intensity = 0.22;
+      this.matchFillIntensity = 0.22;
       this.rain.setEnabled(false);
       this.particles.setWetMode(false);
       this.ballMesh.material.roughness = 0.28;
@@ -6909,7 +6933,7 @@ export class ClassicFifa3DEngine {
       this.rimLight.color.set("#93c5fd");
       this.rimLight.intensity = 0.46;
       this.frontFillLight.color.set("#dbeafe");
-      this.frontFillLight.intensity = 0.28;
+      this.matchFillIntensity = 0.28;
       this.rain.setEnabled(true);
       this.particles.setWetMode(true);
       this.ballMesh.material.roughness = 0.12;
@@ -6926,7 +6950,7 @@ export class ClassicFifa3DEngine {
       this.rimLight.color.set("#bae6fd");
       this.rimLight.intensity = 0.32;
       this.frontFillLight.color.set("#ffedd5");
-      this.frontFillLight.intensity = 0.24;
+      this.matchFillIntensity = 0.24;
       this.rain.setEnabled(false);
       this.particles.setWetMode(false);
       this.ballMesh.material.roughness = 0.24;
@@ -6951,12 +6975,14 @@ export class ClassicFifa3DEngine {
       }
     }
 
+    this.frontFillLight.intensity = this.viewMode === "showcase" ? 0.94 : this.matchFillIntensity;
     return this.weatherMode;
   }
 
   setViewMode(mode) {
     const prevMode = this.viewMode;
     this.viewMode = mode;
+    this.frontFillLight.intensity = mode === "showcase" ? 0.94 : this.matchFillIntensity;
     const showMatchActors = mode !== "showcase";
     for (const a of this.actors) {
       a.root.visible = showMatchActors;
@@ -7001,8 +7027,55 @@ export class ClassicFifa3DEngine {
     }
   }
 
+  _updateSceneDetail(now) {
+    const { camera, stadiumData } = this;
+    stadiumData.pitchMesh.material = this.qualityLevel >= 5 ? stadiumData.lightPitchMat : stadiumData.pitchMat;
+    camera.updateMatrixWorld();
+    this.viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    this.viewFrustum.setFromProjectionMatrix(this.viewProjection);
+
+    // Project a 1.8 m body to drawing-buffer pixels. Hysteresis prevents
+    // toggling geometry on every stride at the switch distance.
+    const focal = this.canvas.height * camera.projectionMatrix.elements[5] * 0.5;
+    for (let i = 0; i <= this.actors.length; i++) {
+      const actor = this.actors[i] || this.refereeActor;
+      if (!actor?.root.visible) continue;
+      const height = 1.8 * focal / camera.position.distanceTo(actor.root.position);
+      const threshold = actor.bodyMesh.geometry === actor.closeBody ? 125 : 150;
+      actor.bodyMesh.geometry = height < threshold ? actor.distantBody : actor.closeBody;
+    }
+
+    const cheering = this.goalExcitement > 0.01;
+    for (const section of stadiumData.crowdSections) {
+      const { torsos, faces, bounds, seats } = section;
+      // On the two lowest settings the textured terraces supply the crowd.
+      const visible = this.qualityLevel < 5 && torsos.parent.visible && this.viewFrustum.intersectsBox(bounds);
+      torsos.visible = faces.visible = visible;
+      if (!visible || now < section.nextUpdate) continue;
+      section.nextUpdate = now + (cheering ? 33 : 90);
+      const matrices = torsos.instanceMatrix;
+      for (let i = 0; i < seats.length; i += 2) {
+        const p = seats[i];
+        const lift = Math.abs(Math.sin(now * (cheering ? 0.014 : 0.0032) + p.phase));
+        matrices.array[i * 16 + 13] = p.y + lift * (cheering ? 0.24 : 0.028);
+      }
+      matrices.needsUpdate = true;
+    }
+  }
+
   _presentScene() {
-    if (this.composer) {
+    const useBroadcast = this.softwareGL && this.qualityLevel === QUALITY_LEVELS.length - 1 &&
+      !!this.stadiumData && this.viewMode !== "showcase" &&
+      (this.camera.position.y > 7 || (this.viewMode === "match" && this.prevSetPieceCamKey < 100));
+    if (useBroadcast && !this.broadcast) this.broadcast = new SoftwareBroadcast(this.canvas);
+    if (this.broadcast && useBroadcast !== this.broadcastActive) {
+      this.canvas.style.visibility = useBroadcast ? "hidden" : "";
+      this.broadcast.canvas.style.display = useBroadcast ? "" : "none";
+      this.broadcastActive = useBroadcast;
+    }
+    if (useBroadcast) {
+      this.broadcast.render(this);
+    } else if (this.composer) {
       this.composer.render();
     } else {
       this.renderer.render(this.scene, this.camera);
@@ -7013,6 +7086,9 @@ export class ClassicFifa3DEngine {
     this.lastSnapshot = snapshot;
     if (this.stadiumData) {
       this.scene.remove(this.stadiumData.stadium);
+      // Dispose all three pitch maps even if the lightweight material is active.
+      this.stadiumData.pitchMesh.material = this.stadiumData.pitchMat;
+      this.stadiumData.lightPitchMat.dispose();
       disposeObjectTree(this.stadiumData.stadium);
     }
     for (const a of this.actors) {
@@ -7207,8 +7283,9 @@ export class ClassicFifa3DEngine {
     this.showcaseCaptains = [homeCapt, awayCapt];
   }
 
-  renderFrame(currPacked, replayOpts = null, prevPacked = null, alpha = 1.0) {
-    const now = performance.now();
+  // Use the same display timestamp for gait, camera and the sim accumulator.
+  // Input and tick work before this call can take a different time each frame.
+  renderFrame(currPacked, replayOpts = null, prevPacked = null, alpha = 1.0, liveInput = false, now = performance.now()) {
     const nowSec = now * 0.001;
     const dt = Math.min(0.05, Math.max(0.002, (now - this.lastTime) / 1000));
     this.lastTime = now;
@@ -7230,9 +7307,6 @@ export class ClassicFifa3DEngine {
       leftGoal,
       rightGoal,
       cornerFlags,
-      crowdMesh,
-      crowdHeadMesh,
-      crowdPositions,
     } = this.stadiumData;
 
     const waveT = nowSec * 4.0;
@@ -7262,6 +7336,7 @@ export class ClassicFifa3DEngine {
       damp3(this.camLook, [0, 0.58, 0.15], 0.14, dt);
       this.camera.position.copy(this.camPos);
       this.camera.lookAt(this.camLook);
+      this._updateSceneDetail(now);
       this._presentScene();
       return;
     }
@@ -7281,7 +7356,14 @@ export class ClassicFifa3DEngine {
 
     if (currPacked) {
       const p0 = prevPacked && prevPacked.length === currPacked.length ? prevPacked : currPacked;
-      const tInterp = Math.max(0, Math.min(1, alpha));
+      // In a human match show the tick that just consumed the input.
+      // Between ticks advance only continuous motion, for less than 16.7 ms.
+      // Restarts, collisions, replay and paused frames never predict a new play.
+      const fraction = Math.max(0, Math.min(1, alpha));
+      const live = liveInput && !replayOpts && this.viewMode === "match";
+      const tInterp = live ? 1 : fraction;
+      const lead = live && currPacked[3] === 1 && p0[3] === 1 && currPacked[0] === p0[0] + 1
+        ? fraction * SIM_TICK_S : 0;
 
       const clockTicks = currPacked[1];
       phase = currPacked[3];
@@ -7321,10 +7403,15 @@ export class ClassicFifa3DEngine {
           p0[12] / 1000, p0[13] / 1000, currPacked[12] / 1000, currPacked[13] / 1000,
           tInterp, _interpOut
         );
-        ballX = _interpOut.x;
-        ballY = _interpOut.y;
+        // Do not show the ball crossing a goal/touch line before the sim
+        // confirms it. A change of possession or impact also ends the lead.
+        const projectBall = lead && _interpOut.hermite &&
+          p0[15] === currPacked[15] && p0[16] === currPacked[16] &&
+          Math.abs(bx1 + ballVx * lead) < halfL && Math.abs(by1 + ballVy * lead) < halfW;
+        ballX = _interpOut.x + (projectBall ? ballVx * lead : 0);
+        ballY = _interpOut.y + (projectBall ? ballVy * lead : 0);
         interpPlanarHermite(bz0, 0, bz1, 0, p0[14] / 1000, 0, currPacked[14] / 1000, 0, tInterp, _interpOut);
-        ballZ = Math.max(0, _interpOut.x);
+        ballZ = Math.max(0, _interpOut.x + (projectBall && _interpOut.hermite ? ballVz * lead : 0));
       }
 
       ownerSide = currPacked[15];
@@ -7474,8 +7561,12 @@ export class ClassicFifa3DEngine {
           }
           wx = _interpOut.x + (actorI.interpOffX || 0);
           wy = _interpOut.y + (actorI.interpOffY || 0);
-          vx = _interpOut.vx;
-          vy = _interpOut.vy;
+          vx = live ? vx1 : _interpOut.vx;
+          vy = live ? vy1 : _interpOut.vy;
+          if (lead && _interpOut.hermite && exMag < INTERP_CORRECTION_MIN_M) {
+            wx += vx * lead;
+            wy += vy * lead;
+          }
         }
 
         // Clean 60Hz tick-step acceleration (immune to variable browser rAF dt!)
@@ -7592,7 +7683,7 @@ export class ClassicFifa3DEngine {
             actionTicks,
             actionDirRad,
             diveKind,
-            subTick: tInterp,
+            subTick: tInterp + lead / SIM_TICK_S,
             simStepped,
             hasContactWord: hasPlayerContactWords,
             contactWord,
@@ -7747,7 +7838,8 @@ export class ClassicFifa3DEngine {
 
     this.rain.step(dt, ballX, ballY);
     if (grassField) {
-      grassField.updateFocus(ballX, ballY, nowSec);
+      grassField.mesh.visible = this.qualityLevel < 5 && this.camera.position.y < 15;
+      if (grassField.mesh.visible) grassField.updateFocus(ballX, ballY, nowSec);
     }
 
     // 3D Goal-Net Vertex Pocket Deformation + Stanchion Ripple
@@ -7771,22 +7863,6 @@ export class ClassicFifa3DEngine {
     if (this.goalExcitement > 0) {
       this.goalExcitement = Math.max(0, this.goalExcitement - dt);
     }
-    if (crowdMesh && (this.goalExcitement > 0.01 || Math.floor(now / 50) % 2 === 0)) {
-      const dummy = new THREE.Object3D();
-      const amp = this.goalExcitement > 0.01 ? 0.24 : 0.028;
-      const spd = this.goalExcitement > 0.01 ? 14.0 : 3.2;
-      for (let i = 0; i < crowdPositions.length; i += 2) {
-        const p = crowdPositions[i];
-        dummy.position.set(p.x, p.y + Math.abs(Math.sin(nowSec * spd + p.phase)) * amp, p.z);
-        dummy.rotation.set(0, p.rotY || 0, 0);
-        dummy.updateMatrix();
-        crowdMesh.setMatrixAt(i, dummy.matrix);
-        if (crowdHeadMesh) crowdHeadMesh.setMatrixAt(i, dummy.matrix);
-      }
-      crowdMesh.instanceMatrix.needsUpdate = true;
-      if (crowdHeadMesh) crowdHeadMesh.instanceMatrix.needsUpdate = true;
-    }
-
     // --- EA FIFA 10–12 Broadcast Gantry & Dynamic Set-Piece Camera Controller (`IMG_0350.webp`!) ---
     const focusGoalX = ballX + Math.max(-2.8, Math.min(2.8, ballVx * 0.16));
     const focusGoalZ = ballY + Math.max(-1.8, Math.min(1.8, ballVy * 0.12));
@@ -8014,6 +8090,7 @@ export class ClassicFifa3DEngine {
       southStandUpper.visible = !isSouthGantryCam;
     }
 
+    this._updateSceneDetail(now);
     this._presentScene();
   }
 }
