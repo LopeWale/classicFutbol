@@ -34,13 +34,27 @@ function compact(geo, indices) {
       for (let k = 0; k < itemSize; k++) out[dst * itemSize + k] = array[i * itemSize + k];
     }
   }
+  // Atlas coordinates are invariant across poses.
+  for (let i = 0, p = 0; i < result.uv.length; i += 2, p += 6) {
+    result.screen[p+3] = result.uv[i] * 255;
+    result.screen[p+4] = (1 - result.uv[i+1]) * 127;
+  }
   return result;
 }
 
 function skin(model, bones, m, width, height) {
-  const { position, normal, skinIndex, skinWeight, uv, screen } = model;
+  const { position, normal, skinIndex, skinWeight, screen } = model;
+  // Transform the light direction once per bone instead of transforming
+  // every vertex normal into world space. Bone matrices are column-major.
+  const lightDir = model.lightDir ??= new Float64Array(bones.length);
+  for (let b = 0; b < bones.length; b += 16) {
+    for (let k = 0; k < 3; k++) {
+      const j = b + k*4;
+      lightDir[b+k] = 0.17*bones[j] + 0.34*bones[j+1] + 0.20*bones[j+2];
+    }
+  }
   // Identity bind matrix. These bone transforms already include root translation and yaw.
-  for (let i = 0, j = 0, k = 0, p = 0; i < position.length; i += 3, j += 4, k += 2, p += 6) {
+  for (let i = 0, j = 0, p = 0; i < position.length; i += 3, j += 4, p += 6) {
     const x = position[i], y = position[i+1], z = position[i+2];
     const nx = normal[i], ny = normal[i+1], nz = normal[i+2];
     let X = 0, Y = 0, Z = 0, light = 0;
@@ -49,16 +63,12 @@ function skin(model, bones, m, width, height) {
       X += w * (x*bones[b] + y*bones[b+4] + z*bones[b+8] + bones[b+12]);
       Y += w * (x*bones[b+1] + y*bones[b+5] + z*bones[b+9] + bones[b+13]);
       Z += w * (x*bones[b+2] + y*bones[b+6] + z*bones[b+10] + bones[b+14]);
-      light += w * (0.17 * (nx*bones[b] + ny*bones[b+4] + nz*bones[b+8]) +
-                    0.34 * (nx*bones[b+1] + ny*bones[b+5] + nz*bones[b+9]) +
-                    0.20 * (nx*bones[b+2] + ny*bones[b+6] + nz*bones[b+10]));
+      light += w * (nx*lightDir[b] + ny*lightDir[b+1] + nz*lightDir[b+2]);
     }
     const d = 1 / (X*m[3] + Y*m[7] + Z*m[11] + m[15]);
     screen[p] = width * (0.5 + 0.5 * d * (X*m[0] + Y*m[4] + Z*m[8] + m[12]));
     screen[p+1] = height * (0.5 - 0.5 * d * (X*m[1] + Y*m[5] + Z*m[9] + m[13]));
     screen[p+2] = d;
-    screen[p+3] = uv[k] * 255;
-    screen[p+4] = (1 - uv[k+1]) * 127;
     screen[p+5] = 0.85 + light;
   }
 }
@@ -98,6 +108,7 @@ export class SoftwareBroadcast {
   constructor(original) {
     this.canvas = document.createElement("canvas");
     this.canvas.id = "broadcast-canvas";
+    this.canvas.style.display = "none";
     original.after(this.canvas);
     this.ctx = this.canvas.getContext("2d", { alpha: false, willReadFrequently: true });
     this.meshes = new WeakMap();
@@ -122,25 +133,39 @@ export class SoftwareBroadcast {
     }
   }
 
-  pitch(camera, stadium, weather) {
-    const { width, height, color } = this;
+  preparePitch(stadium, weather) {
     const image = stadium.pitchMat.map.image;
     const { width: tw, height: th } = image;
-    if (image !== this.image || weather !== this.weather) {
+    if (image === this.image && weather === this.weather) return;
+    if (image !== this.image) {
       this.image = image;
-      this.weather = weather;
-      this.turf = pixels(image, tw, th);
+      this.baseTurf = pixels(image, tw, th);
+      this.turf = new Uint32Array(this.baseTurf.length);
       this.terrace = pixels(stadium.crowdTierTex.image, 256, 64);
-      // Bake the light into the turf once, outside the scanline loop.
-      const channels = new Uint8ClampedArray(this.turf.buffer);
-      const day = weather === "day";
-      const rain = weather === "rain";
-      for (let i = 0; i < channels.length; i += 4) {
-        channels[i] *= day ? 1.21 : rain ? 0.87 : 1.0;
-        channels[i+1] *= day ? 1.22 : rain ? 0.93 : 1.05;
-        channels[i+2] = channels[i+2] * 1.16 + (rain ? 22 : 6);
-      }
     }
+    this.weather = weather;
+    // Bake from the original on every change. Use the same clamped byte
+    // rounding as ImageData, without repeating the lighting math per pixel.
+    const lut = new Uint8ClampedArray(768);
+    for (let i = 0; i < 256; i++) {
+      lut[i] = i * (weather === "day" ? 1.21 : weather === "rain" ? 0.87 : 1.0);
+      lut[i+256] = i * (weather === "day" ? 1.22 : weather === "rain" ? 0.93 : 1.05);
+      lut[i+512] = i * 1.16 + (weather === "rain" ? 22 : 6);
+    }
+    const src = new Uint8Array(this.baseTurf.buffer);
+    const dst = new Uint8Array(this.turf.buffer);
+    for (let i = 0; i < src.length; i += 4) {
+      dst[i] = lut[src[i]];
+      dst[i+1] = lut[src[i+1]+256];
+      dst[i+2] = lut[src[i+2]+512];
+      dst[i+3] = src[i+3];
+    }
+  }
+
+  pitch(camera, stadium, weather) {
+    this.preparePitch(stadium, weather);
+    const { width, height, color } = this;
+    const { width: tw, height: th } = this.image;
     const turf = this.turf, c = camera.matrixWorld.elements;
     const sx = tw / stadium.pitchMesh.geometry.parameters.width;
     const sz = th / stadium.pitchMesh.geometry.parameters.height;

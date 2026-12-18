@@ -14,7 +14,15 @@ async function open(browser) {
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: dpr });
   const page = await ctx.newPage();
   page.on("pageerror", (e) => console.log(`pageerror: ${e.message}`));
-  await page.addInitScript(() => localStorage.clear());
+  await page.addInitScript(() => {
+    localStorage.clear();
+    // Split main-loop work from waiting for the browser to run it.
+    const raf = requestAnimationFrame.bind(window);
+    window.requestAnimationFrame = callback => raf(timestamp => {
+      window.frameEntry = performance.now();
+      callback(timestamp);
+    });
+  });
   await page.goto(BASE, { waitUntil: "load" });
   await page.waitForFunction(() => !!window.__psfcDiagnostics && !!window.__psfcDiagnostics.getWasm(), null, { timeout: 60000 });
   const cycle = async (val, next, want) => {
@@ -75,7 +83,7 @@ async function open(browser) {
         const pps = packed[6], ci = packed[7];
         const b = 18 + ci * 10;
         const info = e.broadcastActive ? { calls: 0, triangles: 0 } : e.renderer.info.render;
-        rec.frames.push([t0, t1 - t0, packed[0], packed[3], packed[b + 4], packed[b + 5], packed[b + 6], packed[b + 7], packed[9], packed[10], packed[15], packed[16], ci, info.calls, info.triangles, packed[b + 9] & 0xf, pitch, players, e.broadcastActive ? e.broadcast.width : 0]);
+        rec.frames.push([t0, t1 - t0, packed[0], packed[3], packed[b + 4], packed[b + 5], packed[b + 6], packed[b + 7], packed[9], packed[10], packed[15], packed[16], ci, info.calls, info.triangles, packed[b + 9] & 0xf, pitch, players, e.broadcastActive ? e.broadcast.width : 0, window.frameEntry, rest[4]]);
       }
       return r;
     };
@@ -127,6 +135,21 @@ async function open(browser) {
   ).filter(Number.isFinite).sort((a, b) => a - b);
   const mid = delays.length >> 1;
   const p95 = index => +f.map(row => row[index]).sort((a,b) => a-b)[Math.floor(f.length * 0.95)].toFixed(2);
+  // A render-start gap includes the previous render, the interval outside
+  // the game callback, then the next input/simulation/HUD work. Record the
+  // largest contributor without attributing browser time to the GPU or GC.
+  const stalls = { render: 0, outside: 0, before_render: 0 };
+  let missedRefreshes = 0;
+  for (let i = 1; i < f.length; i++) {
+    const prev = f[i-1], curr = f[i];
+    const interval = curr[20] - prev[20];
+    missedRefreshes += Math.max(0, Math.round(interval * 60 / 1000) - 1);
+    if (curr[0] - prev[0] <= 25) continue;
+    const render = prev[1], outside = curr[19] - prev[0] - render, before = curr[0] - curr[19];
+    if (render >= Math.max(outside, before)) stalls.render++;
+    else if (outside >= before) stalls.outside++;
+    else stalls.before_render++;
+  }
   const medianDelay = delays.length ? (delays[mid] + delays[(delays.length - 1) >> 1]) / 2 : null;
   console.log(JSON.stringify({
     fmt: FMT, throttle, dpr, gl: ua.renderer,
@@ -134,6 +157,7 @@ async function open(browser) {
     sim_ticks: ticks, ticks_per_wall_s: +(ticks / span).toFixed(1), speed_vs_real: +(ticks / span / 60).toFixed(3),
     frame_ms_p50: +q(0.5).toFixed(1), frame_ms_p95: +q(0.95).toFixed(1), frame_ms_max: +dts.at(-1).toFixed(1),
     software_widths: [...new Set(f.map(row => row[18]))],
+    missed_60hz_intervals: missedRefreshes, largest_part_of_gaps_over_25ms: stalls,
     gaps_over_25ms: dts.filter(ms => ms > 25).length,
     renders_over_budget: rms.filter(ms => ms > 1000 / 60).length,
     pitch_ms_p95: p95(16), players_ms_p95: p95(17),

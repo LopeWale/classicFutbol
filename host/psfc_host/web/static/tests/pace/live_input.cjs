@@ -16,6 +16,7 @@ const { chromium } = require("playwright");
     await page.addInitScript(() => {
       let time = 1000;
       performance.now = () => time;
+      window.elapseWithoutFrame = ms => { time += ms; };
       let queue = [];
       window.requestAnimationFrame = (callback) => queue.push(callback);
       window.frame = (ms) => {
@@ -40,6 +41,13 @@ const { chromium } = require("playwright");
     await page.waitForFunction(() => window.__psfcDiagnostics?.engine3d.actors.length, null, wait);
     await page.evaluate(() => {
       const e = window.__psfcDiagnostics.engine3d;
+      // A scene rebuild that stalls for less than the suspend threshold
+      // must not advance the new fixture or record extra input frames.
+      const load = e.loadSnapshotScene.bind(e);
+      e.loadSnapshotScene = (...args) => {
+        elapseWithoutFrame(650);
+        return load(...args);
+      };
       window.present = e._presentScene.bind(e);
       e._presentScene = () => {};
       const render = e.renderFrame.bind(e);
@@ -59,6 +67,10 @@ const { chromium } = require("playwright");
       const step = 1000 / 60;
       frame(step + 0.01);
       const start = packed[0];
+      const sim = window.__psfcDiagnostics.getWasm();
+      sim.sim_export_input_log_json();
+      const logBytes = new Uint8Array(sim.memory.buffer, sim.wasm_output_ptr(), sim.wasm_output_len());
+      const logLength = JSON.parse(new TextDecoder().decode(logBytes)).frames_hex.length;
       pad.buttons[0] = { pressed: true, value: 1 };
       frame(step / 2);
       const middle = packed[0];
@@ -129,6 +141,10 @@ const { chromium } = require("playwright");
       e._updateSceneDetail(performance.now());
       present();
       const view = e.broadcast;
+      const original = view.turf.slice();
+      const base = view.baseTurf;
+      for (const mode of ["rain", "day", e.weatherMode]) view.preparePitch(e.stadiumData, mode);
+      const weatherRestored = view.baseTurf === base && original.every((color,i) => view.turf[i] === color);
       const visible = e.broadcastActive && getComputedStyle(view.canvas).display !== "none";
       const coverage = view.depth.reduce((n, d) => n + (d > 0), 0);
       // Force both software fallback levels and check the raster buffers
@@ -235,10 +251,13 @@ const { chromium } = require("playwright");
       }
       frame(step);
       const simultaneousKeys = lastButtons();
-      return { sizes, release, sequentialKeys, simultaneousKeys, separated, disconnected, resumed, power, wire, setting, occlusion, visible, restartGuide, coverage, projectionError, restored, start, middle, phase, catchupPolls, catchupTicks, motion, ball, restart, distant, close };
+      return { weatherRestored, logLength, sizes, release, sequentialKeys, simultaneousKeys, separated, disconnected, resumed, power, wire, setting, occlusion, visible, restartGuide, coverage, projectionError, restored, start, middle, phase, catchupPolls, catchupTicks, motion, ball, restart, distant, close };
     });
     console.log(result);
     assert.deepEqual(errors, []);
+    assert.equal(result.start, 1, "loading time leaked into kickoff");
+    assert.equal(result.logLength, 32, "warmup inputs leaked into match replay");
+    assert.ok(result.weatherRestored, "weather transitions changed the underlying pitch");
     assert.deepEqual(result.sizes, [640, 512, 800].map(width => [width, true, true]));
     assert.equal(result.release & 8, 0);
     assert.equal(result.sequentialKeys & 0x208, 8);

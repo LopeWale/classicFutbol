@@ -4,7 +4,7 @@
 //    18-bone skeleton, one physically based material and one per-player texture atlas) with
 //    7.5-head adult proportions & FIFA 11 Personality+ somatotypes.
 // 2. Modern WebGL Stack:
-//    - maath/easing (damp, damp3, dampAngle, dampQ) for frame-rate-independent SmoothDamp
+//    - maath/easing (damp, damp3, dampAngle) for frame-rate-independent SmoothDamp
 //      camera framing and shortest-arc quaternion skeletal blending (zero pose popping).
 //    - RoomEnvironment + PMREMGenerator physically-based stadium image-based lighting (IBL).
 //    - pmndrs/postprocessing single-pass EffectComposer (SMAA + Floodlight Bloom + Vignette + ACES).
@@ -14,6 +14,7 @@
 // 4. Zoomed-out EA FIFA 10–12 Tele Broadcast & Co-Op gantry cameras + live user zoom control.
 
 import * as THREE from "./vendor/three.module.js";
+import { dampBone } from "./bone_motion.js";
 import { SoftwareBroadcast, usesSoftwareGL } from "./software_broadcast.js";
 import {
   BloomEffect,
@@ -29,7 +30,6 @@ import {
   damp,
   damp3,
   dampAngle,
-  dampQ,
 } from "./vendor/webgl-extras.module.js";
 import {
   SOLE_HEIGHT,
@@ -1771,9 +1771,9 @@ function solveAndDampLegIK(
     kneeBone.quaternion.copy(_qKneeGoal);
     ankleBone.quaternion.copy(_qAnkleGoal);
   } else {
-    dampQ(hipBone.quaternion, _qHipGoal, smoothTime, dt);
-    dampQ(kneeBone.quaternion, _qKneeGoal, smoothTime, dt);
-    dampQ(ankleBone.quaternion, _qAnkleGoal, smoothTime, dt);
+    dampBone(hipBone.quaternion, _qHipGoal, smoothTime, dt);
+    dampBone(kneeBone.quaternion, _qKneeGoal, smoothTime, dt);
+    dampBone(ankleBone.quaternion, _qAnkleGoal, smoothTime, dt);
 
     // Project damped FK ankle vertically onto world turf if pendulum arc or bank-roll slerp dipped below floor
     if (actor) {
@@ -1966,9 +1966,9 @@ function solveAndDampArmIK(
     elBone.quaternion.copy(_qElGoal);
     wristBone.quaternion.copy(_qWristGoal);
   } else {
-    dampQ(shBone.quaternion, _qShGoal, smoothTime, dt);
-    dampQ(elBone.quaternion, _qElGoal, smoothTime, dt);
-    dampQ(wristBone.quaternion, _qWristGoal, smoothTime, dt);
+    dampBone(shBone.quaternion, _qShGoal, smoothTime, dt);
+    dampBone(elBone.quaternion, _qElGoal, smoothTime, dt);
+    dampBone(wristBone.quaternion, _qWristGoal, smoothTime, dt);
 
     if (actor) {
       _qShWorld.multiplyQuaternions(chestWorldQuat, shBone.quaternion);
@@ -2009,7 +2009,7 @@ function dampBoneEuler(bone, rx, ry, rz, smoothTime, dt) {
   if (smoothTime <= 0.001) {
     bone.quaternion.copy(_qTmp);
   } else {
-    dampQ(bone.quaternion, _qTmp, smoothTime, dt);
+    dampBone(bone.quaternion, _qTmp, smoothTime, dt);
   }
 }
 
@@ -7183,6 +7183,12 @@ export class ClassicFifa3DEngine {
     this.scene.add(this.refereeActor.root);
 
     this.setWeatherPreset(this.weatherMode);
+    // Pay the texture readback and lighting cost during scene construction,
+    // before the first live input and before starting the match clock.
+    if (this.softwareGL && this.qualityLevel === QUALITY_LEVELS.length - 1) {
+      this.broadcast ??= new SoftwareBroadcast(this.canvas);
+      this.broadcast.preparePitch(this.stadiumData, this.weatherMode);
+    }
   }
 
   /**
