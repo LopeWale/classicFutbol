@@ -1341,8 +1341,8 @@ impl MatchState {
             let pt = crate::ai::predict_ball_xy_at_ticks(self, 8);
             for p in self.players[side.index()].iter().skip(1) {
                 if !p.sent_off {
-                    let (_, t) = crate::ai::best_ball_intercept_for_player(self, side, p.index);
-                    let _ = pt;
+                    // Every candidate chases the same carried-ball prediction.
+                    let t = crate::ai::estimate_ticks_to_point(p, pt);
                     if t < best {
                         best = t;
                     }

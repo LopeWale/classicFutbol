@@ -71,6 +71,22 @@ const { chromium } = require("playwright");
       const catchupPolls = window.polls;
       const catchupTicks = packed[0] - start;
 
+      // Sample a sub-tick flick and inspect what actually reached WASM.
+      const speed = document.querySelector("#pcset-charge");
+      speed.value = "fast";
+      speed.dispatchEvent(new Event("change", { bubbles: true }));
+      const setting = document.querySelector("#cset-charge").value;
+      pad.axes[2] = 0.54;
+      frame(step / 2);
+      pad.axes[2] = 0;
+      frame(step / 2);
+      frame(step);
+      const wasm = window.__psfcDiagnostics.getWasm();
+      wasm.sim_export_input_log_json();
+      const bytes = new Uint8Array(wasm.memory.buffer, wasm.wasm_output_ptr(), wasm.wasm_output_len());
+      const pair = JSON.parse(new TextDecoder().decode(bytes)).frames_hex.slice(-64);
+      const wire = [4, 12, 36].map(i => parseInt(pair.slice(i, i + 2), 16));
+
       // Fixed, continuous 6 m/s run. At alpha 0 the current tick is
       // already on screen, then the body advances 5 cm at 120 Hz.
       const prev = packed.slice();
@@ -115,6 +131,15 @@ const { chromium } = require("playwright");
       const view = e.broadcast;
       const visible = e.broadcastActive && getComputedStyle(view.canvas).display !== "none";
       const coverage = view.depth.reduce((n, d) => n + (d > 0), 0);
+      // Force both software fallback levels and check the raster buffers
+      // follow the canvas down and back up without losing the players.
+      const sizes = [];
+      for (const level of [1, 2, 0]) {
+        view.pressure = level;
+        present();
+        sizes.push([view.width, view.depth.length === view.width * view.height,
+          view.depth.some(value => value > 0)]);
+      }
       const point = actor.root.position.clone();
       const projected = view.project(point.x, point.y, point.z);
       point.project(e.camera);
@@ -149,10 +174,82 @@ const { chromium } = require("playwright");
       present();
       const restored = webgl && e.canvas.style.visibility !== "hidden" &&
         getComputedStyle(view.canvas).display === "none";
-      return { occlusion, visible, restartGuide, coverage, projectionError, restored, start, middle, phase, catchupPolls, catchupTicks, motion, ball, restart, distant, close };
+      // Let the kickoff reach a teammate, then hold both shoulders and shoot.
+      for (let i = 0; i < 120 && packed[15] !== 0; i++) frame(step);
+      for (const i of [1, 4, 5]) pad.buttons[i] = { pressed: true, value: 1 };
+      frame(step);
+      frame(step);
+      const cue = packed[18 + packed[6] * 20 + 7 + packed[7]];
+      const power = [cue & 15, (cue >>> 4) & 255];
+      const lastButtons = () => {
+        wasm.sim_export_input_log_json();
+        const data = new Uint8Array(wasm.memory.buffer, wasm.wasm_output_ptr(), wasm.wasm_output_len());
+        const hex = JSON.parse(new TextDecoder().decode(data)).frames_hex.slice(-32);
+        return parseInt(hex.slice(10, 12) + hex.slice(8, 10), 16);
+      };
+      const press = (i, pressed) => { pad.buttons[i] = { pressed, value: Number(pressed) }; };
+      // A new button between ticks must not delay an existing shot release.
+      press(5, false);
+      frame(step);
+      press(5, true);
+      frame(step / 2);
+      press(1, false);
+      frame(step / 2);
+      const release = lastButtons();
+      for (const i of [1, 4, 5]) press(i, false);
+      frame(step);
+      // A released shoulder and a later shot never physically overlapped.
+      press(4, true);
+      frame(step / 2);
+      press(4, false);
+      press(1, true);
+      frame(step / 2);
+      const separated = lastButtons();
+      press(1, false);
+      frame(step);
+      // A sampled press from a disconnected pad cannot reach its replacement.
+      press(0, true);
+      frame(step / 2);
+      pad.connected = false;
+      frame(step / 2);
+      const disconnected = lastButtons();
+      press(0, false);
+      pad.connected = true;
+      frame(step);
+      const key = (type, code) => window.dispatchEvent(new KeyboardEvent(type, { code }));
+      key("keydown", "KeyJ");
+      key("keyup", "KeyJ");
+      document.querySelector("#btn-hud-pause").click();
+      document.querySelector("#btn-hud-pause").click();
+      frame(step);
+      const resumed = lastButtons();
+      for (const code of ["KeyQ", "KeyL"]) {
+        key("keydown", code);
+        key("keyup", code);
+      }
+      frame(step);
+      const sequentialKeys = lastButtons();
+      frame(step);
+      for (const type of ["keydown", "keyup"]) {
+        for (const code of ["KeyQ", "KeyL"]) key(type, code);
+      }
+      frame(step);
+      const simultaneousKeys = lastButtons();
+      return { sizes, release, sequentialKeys, simultaneousKeys, separated, disconnected, resumed, power, wire, setting, occlusion, visible, restartGuide, coverage, projectionError, restored, start, middle, phase, catchupPolls, catchupTicks, motion, ball, restart, distant, close };
     });
     console.log(result);
     assert.deepEqual(errors, []);
+    assert.deepEqual(result.sizes, [640, 512, 800].map(width => [width, true, true]));
+    assert.equal(result.release & 8, 0);
+    assert.equal(result.sequentialKeys & 0x208, 8);
+    assert.equal(result.simultaneousKeys & 0x208, 0x208);
+    assert.equal(result.disconnected, 0);
+    assert.equal(result.resumed, 0, "stale pass after pause");
+    assert.equal(result.separated & 0x208, 8, "released LB must not turn a later shot into a chip");
+    assert.equal(result.setting, "fast");
+    assert.deepEqual(result.power, [6, 3], "two ticks of a fast power shot");
+    assert.ok(result.wire[0] > 0.58 * 127 && result.wire[2] === 0, "flick lasts one tick");
+    assert.equal(result.wire[1] & 0x80, 0x80);
     assert.deepEqual(result.occlusion, [[false, true], [true, true]]);
     assert.equal(result.start, result.middle, "tap fell between ticks");
     assert.equal(result.phase, 1, "short pad tap took kickoff and released");

@@ -6842,6 +6842,9 @@ pub const RUN_BOX: u8 = 3;
 pub const RUN_DECOY: u8 = 4;
 /// A run called by the human carrier (`BTN_CALL_RUN`).
 pub const RUN_CALLED: u8 = 5;
+/// A call for support owns its destination but must never wait at the
+/// offside line or take priority as a forward through-ball target.
+pub const RUN_SHORT: u8 = 6;
 
 /// The through ball to a committed runner is safe when the runner's control of the landing point
 /// (he is moving toward it at the release) exceeds this [estimate].
@@ -7044,7 +7047,7 @@ fn update_run_arbiter(state: &MatchState, side: TeamSide) {
             continue;
         }
         let age = stamp.wrapping_sub(m.run_since[j]);
-        let limit = if role == RUN_CALLED { RUN_CALLED_TICKS } else { RUN_MAX_TICKS };
+        let limit = if matches!(role, RUN_CALLED | RUN_SHORT) { RUN_CALLED_TICKS } else { RUN_MAX_TICKS };
         // A loose ball (no owner, no pass of ours in flight) ends every run but a box run: the
         // pass to the runner failed or the carrier lost it; the chase and shape take over.
         let loose = state.ball.owner.is_none() && our_pass_to.is_none();
@@ -7128,7 +7131,7 @@ fn update_run_arbiter(state: &MatchState, side: TeamSide) {
     let mut scored: Vec<(Fp, usize, Vec2)> = Vec::new();
     if trigger {
         for (j, p) in players.iter().enumerate().skip(1) {
-            if j == ci || p.sent_off || matches!(m.run_role[j], RUN_BOX | RUN_CALLED | RUN_DECOY) {
+            if j == ci || p.sent_off || matches!(m.run_role[j], RUN_BOX | RUN_CALLED | RUN_SHORT | RUN_DECOY) {
                 continue;
             }
             let (rest, runner) = attack_roles(&ctx, m.slot_of.get(j).copied().unwrap_or(AI_NONE), p);
@@ -7254,6 +7257,55 @@ fn run_released(state: &MatchState, side: TeamSide, idx: usize, release: u8) -> 
 /// The carrier's facing cone for a called run: within 45 degrees of his facing (FIFA's L1 "the
 /// teammate you are facing" [official]; cone estimate).
 const CALL_RUN_CONE_COS: Fp = Fp::from_milli(707);
+
+/// Bring the most aligned teammate into a short passing lane. Never send
+/// someone already close to the ball farther away.
+pub(crate) fn call_short(state: &MatchState, side: TeamSide, stick: Vec2) {
+    let players = &state.players[side.index()];
+    let ctrl = state.controlled_idx[side.index()];
+    let carrier = &players[ctrl];
+    let aim = if stick.len() > Fp::ZERO {
+        stick.normalize_or_zero()
+    } else {
+        Vec2::from_bam(carrier.facing_bam, Fp::ONE)
+    };
+    let gap = Fp::from_milli(state.format.along(6_000));
+    let mut best = None;
+    for (i, mate) in players.iter().enumerate().skip(1) {
+        let offset = mate.pos - carrier.pos;
+        if i == ctrl || mate.sent_off || offset.len() <= gap {
+            continue;
+        }
+        let dir = offset.normalize_or_zero();
+        let score = dir.dot(aim).mul(Fp::from_int(20)) - offset.len();
+        if dir.dot(aim) > Fp::ZERO && best.is_none_or(|(old, _, _)| score > old) {
+            best = Some((score, i, carrier.pos + dir.scale(gap)));
+        }
+    }
+    if let Some((_, i, end)) = best {
+        commit_manual_run(state, side, i, RUN_SHORT, end);
+    }
+}
+
+fn commit_manual_run(state: &MatchState, side: TeamSide, idx: usize, role: u8, end: Vec2) {
+    let mut mems = state.ai_memory.borrow_mut();
+    let m = &mut mems[side.index()];
+    m.ensure_len(state.players[side.index()].len());
+    m.run_role[idx] = role;
+    m.run_since[idx] = state.tick.wrapping_add(1);
+    m.run_end[idx] = end;
+}
+
+/// The passer breaks forward in his own lane. Use the same onside hold,
+/// turnover cancellation and expiry as a manually triggered teammate run.
+pub(crate) fn start_return_run(state: &MatchState, side: TeamSide, passer: usize) {
+    let players = &state.players[side.index()];
+    let pos = players[passer].pos;
+    let sign = side.attack_sign(state.second_half_swapped());
+    let limit = state.format.half_length() - Fp::from_int(1);
+    let x = (pos.x + Fp::from_milli(sign * state.format.along(12_000))).clamp(-limit, limit);
+    commit_manual_run(state, side, passer, RUN_CALLED, Vec2::new(x, pos.y));
+}
 
 /// `BTN_CALL_RUN` (round 4): among the outfielders other than the keeper and the controlled
 /// carrier, the teammate inside the carrier's facing cone with the best Control at his 1 s

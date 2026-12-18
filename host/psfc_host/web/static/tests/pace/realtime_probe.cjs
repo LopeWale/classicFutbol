@@ -49,8 +49,25 @@ async function open(browser) {
   await page.evaluate(() => {
     const e = window.__psfcDiagnostics.engine3d;
     const rec = (window.__rec = { frames: [], keys: [] });
+    // Split software rendering into pitch, skinned players and remaining work.
+    let pitch = 0, players = 0;
+    if (e.broadcast) {
+      const view = e.broadcast;
+      const drawPitch = view.pitch.bind(view), athlete = view.athlete.bind(view);
+      view.pitch = (...args) => {
+        const start = performance.now();
+        drawPitch(...args);
+        pitch += performance.now() - start;
+      };
+      view.athlete = actor => {
+        const start = performance.now();
+        athlete(actor);
+        players += performance.now() - start;
+      };
+    }
     const orig = e.renderFrame.bind(e);
     e.renderFrame = function (packed, ...rest) {
+      pitch = players = 0;
       const t0 = performance.now();
       const r = orig(packed, ...rest);
       const t1 = performance.now();
@@ -58,7 +75,7 @@ async function open(browser) {
         const pps = packed[6], ci = packed[7];
         const b = 18 + ci * 10;
         const info = e.broadcastActive ? { calls: 0, triangles: 0 } : e.renderer.info.render;
-        rec.frames.push([t0, t1 - t0, packed[0], packed[3], packed[b + 4], packed[b + 5], packed[b + 6], packed[b + 7], packed[9], packed[10], packed[15], packed[16], ci, info.calls, info.triangles, packed[b + 9] & 0xf]);
+        rec.frames.push([t0, t1 - t0, packed[0], packed[3], packed[b + 4], packed[b + 5], packed[b + 6], packed[b + 7], packed[9], packed[10], packed[15], packed[16], ci, info.calls, info.triangles, packed[b + 9] & 0xf, pitch, players, e.broadcastActive ? e.broadcast.width : 0]);
       }
       return r;
     };
@@ -87,9 +104,9 @@ async function open(browser) {
   const remain = secs * 1000 - (Date.now() - t0);
   if (remain > 0) await wait(remain);
   const stampText = await page.evaluate(() => { const el = document.getElementById("build-stamp"); return el ? el.textContent : "(no stamp)"; });
+  const rec = await page.evaluate(() => window.__rec);
   await page.screenshot({ path: OUT.replace(/\.json$/, ".jpg"), type: "jpeg", quality: 80 }).catch(() => {});
   console.log("stamp: " + stampText);
-  const rec = await page.evaluate(() => window.__rec);
   const ua = await page.evaluate(() => {
     const c = document.createElement("canvas"); const gl = c.getContext("webgl2");
     const ext = gl && gl.getExtension("WEBGL_debug_renderer_info");
@@ -109,12 +126,17 @@ async function open(browser) {
     f.find((frame, i) => i > 0 && frame[0] >= time && frame[2] > f[i - 1][2])?.[0] - time
   ).filter(Number.isFinite).sort((a, b) => a - b);
   const mid = delays.length >> 1;
+  const p95 = index => +f.map(row => row[index]).sort((a,b) => a-b)[Math.floor(f.length * 0.95)].toFixed(2);
   const medianDelay = delays.length ? (delays[mid] + delays[(delays.length - 1) >> 1]) / 2 : null;
   console.log(JSON.stringify({
     fmt: FMT, throttle, dpr, gl: ua.renderer,
     wall_s: +span.toFixed(2), frames: f.length, fps: +((f.length - 1) / span).toFixed(1),
     sim_ticks: ticks, ticks_per_wall_s: +(ticks / span).toFixed(1), speed_vs_real: +(ticks / span / 60).toFixed(3),
     frame_ms_p50: +q(0.5).toFixed(1), frame_ms_p95: +q(0.95).toFixed(1), frame_ms_max: +dts.at(-1).toFixed(1),
+    software_widths: [...new Set(f.map(row => row[18]))],
+    gaps_over_25ms: dts.filter(ms => ms > 25).length,
+    renders_over_budget: rms.filter(ms => ms > 1000 / 60).length,
+    pitch_ms_p95: p95(16), players_ms_p95: p95(17),
     render_js_ms_p50: +rms[Math.floor(rms.length / 2)].toFixed(2),
     render_js_ms_p95: +rms[Math.floor(rms.length * 0.95)].toFixed(2),
     key_events: delays.length, key_to_tick_render_ms_p50: medianDelay === null ? null : +medianDelay.toFixed(1),

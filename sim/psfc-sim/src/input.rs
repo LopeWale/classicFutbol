@@ -25,6 +25,8 @@ pub const BTN_GK_RUSH: u16 = 1 << 14;
 /// Attack: Pace Control / Close Shield / Skill Move Modifier (`LT / L2`).
 pub const BTN_PACE_CONTROL: u16 = 1 << 15;
 
+/// Normal human gameplay only. Stored in replay input, separate from the seven sprint bits.
+pub const RESERVED_FAST_CHARGE: u16 = 0x0080;
 pub const RESERVED_SUB_FLAG: u16 = 0x8000;
 pub const RESERVED_SETTINGS_FLAG: u16 = 0x4000;
 /// Normal gameplay `reserved` bit `11` (`0x0800`): client emits context-separated Attack/Defense maps
@@ -68,7 +70,7 @@ pub const SHOT_CHARGE_TICKS: u16 = 54;
 pub const fn max_charge_ticks_for(button: u16) -> u16 {
     if (button & BTN_SHOOT) != 0 {
         SHOT_CHARGE_TICKS
-    } else if (button & BTN_LOB) != 0 {
+    } else if (button & BTN_LOB) != 0 || button & (BTN_THROUGH | BTN_CALL_RUN) == (BTN_THROUGH | BTN_CALL_RUN) {
         LOB_CHARGE_TICKS
     } else {
         PASS_CHARGE_TICKS
@@ -272,6 +274,14 @@ impl InputFrame {
     #[inline]
     pub const fn pressed(self, mask: u16) -> bool {
         (self.buttons & mask) != 0
+    }
+
+    #[inline]
+    pub fn advance_charge(self, ticks: u16, button: u16) -> u16 {
+        // 1, 3, 4, 6, ... gives 1.5x without adding a fractional clock to match state.
+        let fast = self.is_dual_map_frame() && !self.is_virtual_user_frame()
+            && self.reserved & RESERVED_FAST_CHARGE != 0;
+        (ticks + 1 + u16::from(fast && ticks % 3 == 1)).min(max_charge_ticks_for(button))
     }
 
     #[inline]

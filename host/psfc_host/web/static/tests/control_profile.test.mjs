@@ -168,6 +168,24 @@ test("glyphFor resolves action -> physical -> pad-family glyph and follows rebin
   assert.equal(cp.buildPromptEntries(two, "defense", "ps").find((e) => e.phys === "east").label, "CONTAIN/TACKLE");
 });
 
+test("radial stick response clears drift, preserves diagonals and supports shorter flicks", () => {
+  assert.deepEqual(cp.shapeStick(0.1, 0), [0, 0]);
+  assert.deepEqual(cp.shapeStick(0, -0.12, true), [0, 0]);
+  const [x, y] = cp.shapeStick(0.071, -0.071);
+  assert.equal(x, -y);
+  assert.ok(Math.hypot(Math.round(x * 127), Math.round(y * 127)) >= 10);
+  assert.ok(Math.abs(Math.hypot(...cp.shapeStick(1, -1)) - 1) < 1e-9);
+  assert.ok(cp.shapeStick(0.48, 0, true)[0] < 0.58);
+  assert.ok(cp.shapeStick(0.53, 0, true)[0] > 0.58);
+});
+
+test("classic shoulder combinations reach the simulation together", () => {
+  const prof = cp.createDefaultControlProfile("classic");
+  const bits = cp.BTN_CALL_RUN | cp.BTN_FINESSE | cp.BTN_SHOOT;
+  const buttons = { lb: true, rb: true, east: true };
+  assert.equal(cp.mapPhysicalToSimInput(physSnapshot({ buttons }), prof).btns & bits, bits);
+});
+
 const outDir = process.argv[2];
 if (outDir) {
   mkdirSync(outDir, { recursive: true });

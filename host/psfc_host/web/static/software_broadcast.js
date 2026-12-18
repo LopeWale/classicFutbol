@@ -102,6 +102,24 @@ export class SoftwareBroadcast {
     this.ctx = this.canvas.getContext("2d", { alpha: false, willReadFrequently: true });
     this.meshes = new WeakMap();
     this.atlases = new WeakMap();
+    this.pressure = 0;
+    this.stableWindows = 0;
+  }
+
+  // Called once per quality window. A single stall or a slow display
+  // alone should not lower resolution. Recover more slowly than we step down.
+  adapt(slowFrameMs, renderMs) {
+    if (slowFrameMs > 25 && renderMs > 9) {
+      this.pressure = Math.min(2, this.pressure + 1);
+      this.stableWindows = 0;
+    } else if (this.pressure && slowFrameMs < 20 && renderMs < 7) {
+      if (++this.stableWindows >= 6) {
+        this.pressure--;
+        this.stableWindows = 0;
+      }
+    } else {
+      this.stableWindows = 0;
+    }
   }
 
   pitch(camera, stadium, weather) {
@@ -204,7 +222,9 @@ export class SoftwareBroadcast {
     this.shadow(this.project(x - 0.45, 0, z - 0.43), 0.72, 0.27, 0.72);
     this.shadow(p, 0.52);
     const geo = actor.distantBody, image = actor.bodyMesh.material.map.image;
-    const indices = p.scale * 1.8 < 60 ? geo.userData.broadcastIndex : geo.index.array;
+    const pixelsHigh = p.scale * 1.8;
+    const indices = this.pressure && pixelsHigh < 32 ? geo.userData.smallIndex
+      : pixelsHigh < 60 ? geo.userData.broadcastIndex : geo.index.array;
     if (!this.meshes.has(indices)) this.meshes.set(indices, compact(geo, indices));
     if (!this.atlases.has(image)) this.atlases.set(image, pixels(image, 256, 128));
     const model = this.meshes.get(indices);
@@ -353,7 +373,8 @@ export class SoftwareBroadcast {
 
   render(engine) {
     const { camera, stadiumData: stadium, actors, ballMesh } = engine;
-    const width = Math.min(800, Math.round(450*camera.aspect));
+    const maxWidth = this.pressure === 2 ? 512 : this.pressure === 1 ? 640 : 800;
+    const width = Math.min(maxWidth, Math.round(maxWidth * 9 / 16 * camera.aspect));
     const height = Math.round(width/camera.aspect);
     if (width !== this.width || height !== this.height) {
       this.width = this.canvas.width = width;

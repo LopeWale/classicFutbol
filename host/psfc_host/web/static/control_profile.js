@@ -106,7 +106,7 @@ export const PASS_FAMILY_ACTIONS = ["pass", "throughBall", "cross"];
 export const CONTROL_PRESETS = {
   classic: {
     label: "CLASSIC (FIFA)",
-    description: "FIFA 10–12 Classic: A Pass · B Shoot · X Lob/Cross · Y Through · RT Sprint · RB Finesse · LT Pace/Skill · LB Chip/Run. Defending: A Contain · B Tackle · X Slide · Y Rush GK · RB Teammate Contain · LT Jockey · LB Switch.",
+    description: "FIFA 10–12 Classic: A Pass · B Shoot · X Lob/Cross · Y Through · RT Sprint · RB Finesse · LT Pace/Skill · LB Run · LB+A Give & Go · LB+Y Lofted Through · LB+B Chip · LB+RB+B Power Shot · Release RB alone to call short. Defending: A Contain · B Tackle · X Slide · Y Rush GK · RB Teammate Contain · LT Jockey · LB Switch.",
     attack: {
       pass: "south", // A / Cross -> Ground Pass / Header
       shoot: "east", // B / Circle -> Shoot / Volley / Clear
@@ -559,7 +559,7 @@ export const GLYPH_TABLES = {
   },
   keyboard_p2: {
     south: "Num1 / .", east: "Num2 / /", west: "Num4", north: "Num3",
-    rt: "R-Ctrl", rb: "—", lt: "—", lb: ",",
+    rt: "R-Ctrl", rb: "Num9", lt: "Num7", lb: ",",
     select: "Num0", start: "—", lstick: "Arrows", rstick: "—",
   },
 };
@@ -613,4 +613,15 @@ export function buildPromptEntries(prof, context = "attack", family = "modern") 
     });
   }
   return out;
+}
+
+// Keep the first usable left-stick sample above the sim's 10-unit drift filter.
+// The right stick crosses the sim's 58% flick threshold near half travel.
+export function shapeStick(x, y, right = false) {
+  const magnitude = Math.hypot(x, y);
+  const deadzone = right ? 0.12 : 0.10;
+  if (magnitude <= deadzone) return [0, 0];
+  const t = (Math.min(1, magnitude) - deadzone) / (1 - deadzone);
+  const strength = right ? t * (1 + 0.55 * (1 - t)) : (11 + 116 * t) / 127;
+  return [x * strength / magnitude, y * strength / magnitude];
 }
