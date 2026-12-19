@@ -2208,26 +2208,68 @@ pub fn estimate_ticks_to_point(p: &crate::state::PlayerState, target: Vec2) -> u
 /// linear pass of `step_free_ball_kinematics` (early-stopping once settled on grass), avoiding
 /// `O(T^2)` re-integration from `t = 0` across multi-player intercept evaluations.
 pub fn sample_ball_3d_waypoints(state: &MatchState) -> [Vec3; 21] {
-    let mut out = [state.ball.pos; 21];
     if let Some((owner_side, owner_idx)) = state.ball.owner {
+        let mut out = [state.ball.pos; 21];
         let p = &state.players[owner_side.index()][owner_idx];
         let half_len = state.format.half_length();
         let half_wid = state.format.half_width();
-        for (i, slot) in out.iter_mut().enumerate() {
+        // Carried-ball prediction stops at tick 18, the fifth sample.
+        for (i, slot) in out[..5].iter_mut().enumerate() {
             let t = ((i as u32 + 1) * 4).min(18);
             let dt_total = Fp::from_ratio(t as i64, 60);
             let xy = (state.ball.pos.xy() + p.vel.scale(dt_total)).clamp_box(half_len, half_wid);
             *slot = Vec3::new(xy.x, xy.y, state.ball.pos.z);
         }
+        let final_point = out[4];
+        out[5..].fill(final_point);
         return out;
     }
 
-    let mut pos = state.ball.pos;
-    let mut vel = state.ball.vel;
-    let mut spin_side = state.ball.spin_side;
-    let mut spin_top = state.ball.spin_top;
-    let half_len = state.format.half_length();
-    let half_wid = state.format.half_width();
+    // Both teams and the keeper often request the same 84 steps many
+    // times within a tick. Use all inputs, not a tick ID: a kick, rollback
+    // or another match on this thread may change them at the same tick.
+    let flight = Flight {
+        pos: state.ball.pos,
+        vel: state.ball.vel,
+        spin_side: state.ball.spin_side,
+        spin_top: state.ball.spin_top,
+        half_len: state.format.half_length(),
+        half_wid: state.format.half_width(),
+    };
+    flight.waypoints()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Flight {
+    pos: Vec3,
+    vel: Vec3,
+    spin_side: Fp,
+    spin_top: Fp,
+    half_len: Fp,
+    half_wid: Fp,
+}
+
+impl Flight {
+    fn waypoints(self) -> [Vec3; 21] {
+        thread_local! {
+            static LAST: std::cell::Cell<Option<(Flight, [Vec3; 21])>> = const { std::cell::Cell::new(None) };
+        }
+        LAST.with(|last| {
+            if let Some((flight, points)) = last.get() {
+                if flight == self {
+                    return points;
+                }
+            }
+            let points = integrate_flight(self);
+            last.set(Some((self, points)));
+            points
+        })
+    }
+}
+
+fn integrate_flight(flight: Flight) -> [Vec3; 21] {
+    let Flight { mut pos, mut vel, mut spin_side, mut spin_top, half_len, half_wid } = flight;
+    let mut out = [pos; 21];
     let mut settled = pos.z <= Fp::from_milli(10) && vel.xy().len_sq() < Fp::from_milli(25) && vel.z.abs() <= Fp::from_milli(50);
 
     for slot in &mut out {
@@ -4377,17 +4419,16 @@ pub(crate) fn compute_onside_limit_x(state: &MatchState, attacking_side: TeamSid
     }
     let min_offside_zone = crate::referee::RulesProfile::of(state).offside_zone_mm(&state.format);
     let opp_side = attacking_side.opponent();
-    let mut opp_proj: Vec<i64> = state.players[opp_side.index()]
-        .iter()
-        .filter(|p| !p.sent_off)
-        .map(|p| p.pos.x.to_milli() * attack_sign)
-        .collect();
-    opp_proj.sort_unstable();
-    let second_last_mm = if opp_proj.len() >= 2 {
-        opp_proj[opp_proj.len() - 2]
-    } else {
-        half_len.to_milli()
-    };
+    // Only the two deepest defenders matter. Equal positions count twice.
+    let (mut last, mut second_last_mm) = (i64::MIN, i64::MIN);
+    for player in state.players[opp_side.index()].iter().filter(|p| !p.sent_off) {
+        let projected = player.pos.x.to_milli() * attack_sign;
+        second_last_mm = second_last_mm.max(last.min(projected));
+        last = last.max(projected);
+    }
+    if second_last_mm == i64::MIN {
+        second_last_mm = half_len.to_milli();
+    }
     let ball_proj_mm = state.ball.pos.x.to_milli() * attack_sign;
     let line_mm = second_last_mm.max(ball_proj_mm).max(min_offside_zone) - 350;
     Fp::from_milli(attack_sign * line_mm)
@@ -8968,6 +9009,56 @@ mod difficulty_tests {
     fn monotone(name: &str, v: [i64; 5], rising: bool) {
         for w in v.windows(2) {
             assert!(if rising { w[1] >= w[0] } else { w[1] <= w[0] }, "{name} not monotone: {v:?}");
+        }
+    }
+
+    #[test]
+    fn onside_limit_counts_level_defenders_and_excludes_dismissed_players() {
+        let snap = FixtureSnapshot::sample_eleven_a_side(7);
+        let mut state = MatchSimulation::new(&snap).unwrap().state().clone();
+        state.rules.offsides_enabled = true;
+        state.ball.pos = Vec3::ZERO;
+        for side in [TeamSide::Home, TeamSide::Away] {
+            let sign = side.attack_sign(state.second_half_swapped());
+            let opp = side.opponent().index();
+            for (i, player) in state.players[opp].iter_mut().enumerate() {
+                player.sent_off = i > 2;
+                let distance = [20_000, 30_000, 30_000].get(i).copied().unwrap_or(40_000);
+                player.pos.x = Fp::from_milli(sign * distance);
+            }
+            assert_eq!(compute_onside_limit_x(&state, side), Fp::from_milli(sign * 29_650));
+            state.players[opp][2].sent_off = true;
+            assert_eq!(compute_onside_limit_x(&state, side), Fp::from_milli(sign * 19_650));
+            state.players[opp][1].sent_off = true;
+            let fallback = state.format.half_length().to_milli() - 350;
+            assert_eq!(compute_onside_limit_x(&state, side), Fp::from_milli(sign * fallback));
+        }
+    }
+
+    #[test]
+    fn changing_flight_inputs_without_advancing_time_cannot_reuse_stale_predictions() {
+        let f = Flight {
+            pos: Vec3::from_milli(9_000, 7_000, 1_200),
+            vel: Vec3::from_milli(18_000, 10_000, 2_000),
+            spin_side: Fp::ONE,
+            spin_top: Fp::ONE,
+            half_len: Fp::from_int(52),
+            half_wid: Fp::from_int(34),
+        };
+        let original = f.waypoints();
+        for changed in [
+            Flight { pos: Vec3::ZERO, ..f },
+            Flight { vel: Vec3::ZERO, ..f },
+            Flight { spin_side: -Fp::ONE, ..f },
+            Flight { spin_top: -Fp::ONE, ..f },
+            Flight { half_len: Fp::from_int(10), ..f },
+            Flight { half_wid: Fp::from_int(8), ..f },
+        ] {
+            let expected = integrate_flight(changed);
+            assert_ne!(original, expected);
+            assert_eq!(changed.waypoints(), expected);
+            assert_eq!(changed.waypoints(), expected);
+            assert_eq!(f.waypoints(), original);
         }
     }
 
