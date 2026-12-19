@@ -7188,6 +7188,10 @@ export class ClassicFifa3DEngine {
     if (this.softwareGL && this.qualityLevel === QUALITY_LEVELS.length - 1) {
       this.broadcast ??= new SoftwareBroadcast(this.canvas);
       this.broadcast.preparePitch(this.stadiumData, this.weatherMode);
+      // Include off-camera players so a pan or zoom never needs to read
+      // a starter's kit back from canvas or compact a new mesh mid-play.
+      for (const actor of this.actors) this.broadcast.prepareAthlete(actor);
+      this.broadcast.prepareAthlete(this.refereeActor);
     }
   }
 

@@ -239,6 +239,14 @@ export class SoftwareBroadcast {
     }
   }
 
+  prepareAthlete(actor) {
+    const geo = actor.distantBody, image = actor.bodyMesh.material.map.image;
+    if (!this.atlases.has(image)) this.atlases.set(image, pixels(image, 256, 128));
+    for (const indices of [geo.userData.broadcastIndex, geo.userData.smallIndex, geo.index.array]) {
+      if (!this.meshes.has(indices)) this.meshes.set(indices, compact(geo, indices));
+    }
+  }
+
   athlete(actor) {
     if (!actor?.root.visible) return;
     const { x, z } = actor.root.position, p = this.project(x, 0, z);
@@ -250,8 +258,8 @@ export class SoftwareBroadcast {
     const pixelsHigh = p.scale * 1.8;
     const indices = this.pressure && pixelsHigh < 32 ? geo.userData.smallIndex
       : pixelsHigh < 60 ? geo.userData.broadcastIndex : geo.index.array;
-    if (!this.meshes.has(indices)) this.meshes.set(indices, compact(geo, indices));
-    if (!this.atlases.has(image)) this.atlases.set(image, pixels(image, 256, 128));
+    // Substitutions and mid-match switches from WebGL can introduce new assets.
+    if (!this.atlases.has(image) || !this.meshes.has(indices)) this.prepareAthlete(actor);
     const model = this.meshes.get(indices);
     actor.root.updateMatrixWorld(true);
     actor.bodyMesh.skeleton.update();
