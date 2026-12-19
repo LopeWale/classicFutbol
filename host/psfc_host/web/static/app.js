@@ -4008,6 +4008,7 @@ function resetSimInterpState() {
 // more than a second is the tab having been suspended, not a slow frame, and is not played back.
 const MAX_SIM_STEPS_PER_FRAME = 60;
 const SIM_CATCHUP_BUDGET_MS = 150;
+const FRAME_ROUNDING_MS = 0.2;
 const FRAME_GAP_IS_SUSPEND_MS = 1000;
 let previousFrameStalled = false;
 
@@ -4066,12 +4067,18 @@ function runFrame(nowMs) {
       return;
     }
 
-    if (!paused) {
-      simAccumMs += frameDelta;
-    }
-    const steps = paused ? 0 : Math.min(MAX_SIM_STEPS_PER_FRAME, Math.floor(simAccumMs / SIM_STEP_MS));
+    let steps = 0;
     const stepStartMs = performance.now();
     if (!paused) {
+      simAccumMs += frameDelta;
+      // Rounded frame timestamps (16.6, 16.7, 16.7 ms) can otherwise
+      // produce 0, 1, 2 ticks. Borrow only near the expected boundary
+      // and keep the signed remainder so real clock drift is paid back.
+      // Two 8.3 ms frames can also leave one tick just short at 120 Hz.
+      const expected = Math.max(1, Math.round(frameDelta / SIM_STEP_MS));
+      const due = Math.abs(simAccumMs - expected * SIM_STEP_MS) <= FRAME_ROUNDING_MS
+        ? expected : Math.floor(simAccumMs / SIM_STEP_MS);
+      steps = Math.min(MAX_SIM_STEPS_PER_FRAME, Math.max(0, due));
       simAccumMs -= steps * SIM_STEP_MS;
       // Step cap hit: drop the unrecoverable backlog instead of letting it pin alpha at 1.0 and
       // force max-step frames until it drains (spiral of catch-up frames).
