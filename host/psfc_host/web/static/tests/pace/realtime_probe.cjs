@@ -140,9 +140,16 @@ async function open(browser) {
   // largest contributor without attributing browser time to the GPU or GC.
   const stalls = { render: 0, outside: 0, before_render: 0 };
   let missedRefreshes = 0;
+  const at60Hz = { intervals: 0, repeated_tick: 0, multiple_ticks: 0 };
   for (let i = 1; i < f.length; i++) {
     const prev = f[i-1], curr = f[i];
     const interval = curr[20] - prev[20];
+    if (Math.abs(interval - 1000 / 60) <= 0.2) {
+      at60Hz.intervals++;
+      const advanced = curr[2] - prev[2];
+      if (advanced === 0) at60Hz.repeated_tick++;
+      if (advanced > 1) at60Hz.multiple_ticks++;
+    }
     missedRefreshes += Math.max(0, Math.round(interval * 60 / 1000) - 1);
     if (curr[0] - prev[0] <= 25) continue;
     const render = prev[1], outside = curr[19] - prev[0] - render, before = curr[0] - curr[19];
@@ -157,13 +164,14 @@ async function open(browser) {
     sim_ticks: ticks, ticks_per_wall_s: +(ticks / span).toFixed(1), speed_vs_real: +(ticks / span / 60).toFixed(3),
     frame_ms_p50: +q(0.5).toFixed(1), frame_ms_p95: +q(0.95).toFixed(1), frame_ms_max: +dts.at(-1).toFixed(1),
     software_widths: [...new Set(f.map(row => row[18]))],
-    missed_60hz_intervals: missedRefreshes, largest_part_of_gaps_over_25ms: stalls,
+    ticks_at_60hz: at60Hz, missed_60hz_intervals: missedRefreshes, largest_part_of_gaps_over_25ms: stalls,
     gaps_over_25ms: dts.filter(ms => ms > 25).length,
     renders_over_budget: rms.filter(ms => ms > 1000 / 60).length,
     pitch_ms_p95: p95(16), players_ms_p95: p95(17),
     render_js_ms_p50: +rms[Math.floor(rms.length / 2)].toFixed(2),
     render_js_ms_p95: +rms[Math.floor(rms.length * 0.95)].toFixed(2),
     key_events: delays.length, key_to_tick_render_ms_p50: medianDelay === null ? null : +medianDelay.toFixed(1),
+    key_to_tick_render_ms_p95: delays.length ? +delays[Math.floor(delays.length * 0.95)].toFixed(1) : null,
     draw_calls: f.at(-1)[13], triangles: f.at(-1)[14],
   }));
   await browser.close();

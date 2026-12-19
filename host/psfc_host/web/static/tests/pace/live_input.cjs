@@ -41,6 +41,8 @@ const { chromium } = require("playwright");
     await page.waitForFunction(() => window.__psfcDiagnostics?.engine3d.actors.length, null, wait);
     await page.evaluate(() => {
       const e = window.__psfcDiagnostics.engine3d;
+      e.softwareGL = true;
+      e.setQualityMode("low");
       // A scene rebuild that stalls for less than the suspend threshold
       // must not advance the new fixture or record extra input frames.
       const load = e.loadSnapshotScene.bind(e);
@@ -65,6 +67,11 @@ const { chromium } = require("playwright");
     const result = await page.evaluate(() => {
       const e = window.__psfcDiagnostics.engine3d;
       const step = 1000 / 60;
+      const prepared = [...e.actors, e.refereeActor].every(actor => {
+        const geo = actor.distantBody;
+        return e.broadcast.atlases.has(actor.bodyMesh.material.map.image) &&
+          [geo.userData.broadcastIndex, geo.userData.smallIndex, geo.index.array].every(i => e.broadcast.meshes.has(i));
+      });
       frame(step + 0.01);
       const start = packed[0];
       const sim = window.__psfcDiagnostics.getWasm();
@@ -134,13 +141,16 @@ const { chromium } = require("playwright");
       const ball = [ballX(100, -1), ballX(100, 1), ballX(edge - 20, -1) - edge];
       // Verify projected vertices and real raster coverage. The visible
       // canvas must also switch back when a close shot needs WebGL.
-      e.softwareGL = true;
-      e.setQualityMode("low");
+      // A cold kit and mesh after kickoff must still populate on demand.
+      e.broadcast.atlases.delete(actor.bodyMesh.material.map.image);
+      e.broadcast.meshes.delete(actor.distantBody.userData.broadcastIndex);
       e.camera.position.set(0, 20, 28);
       e.camera.lookAt(0, 0, 0);
       e._updateSceneDetail(performance.now());
       present();
       const view = e.broadcast;
+      const recovered = view.atlases.has(actor.bodyMesh.material.map.image) &&
+        view.meshes.has(actor.distantBody.userData.broadcastIndex);
       const original = view.turf.slice();
       const base = view.baseTurf;
       for (const mode of ["rain", "day", e.weatherMode]) view.preparePitch(e.stadiumData, mode);
@@ -251,9 +261,27 @@ const { chromium } = require("playwright");
       }
       frame(step);
       const simultaneousKeys = lastButtons();
-      return { weatherRestored, logLength, sizes, release, sequentialKeys, simultaneousKeys, separated, disconnected, resumed, power, wire, setting, occlusion, visible, restartGuide, coverage, projectionError, restored, start, middle, phase, catchupPolls, catchupTicks, motion, ball, restart, distant, close };
+      // Rounded 60 Hz timestamps must not alternate a frozen frame and
+      // a double step. A real speed mismatch must still accumulate.
+      const advance = ms => {
+        const before = packed[0];
+        frame(ms);
+        return packed[0] - before;
+      };
+      const rounded = Array.from({ length: 60 }, (_, i) => advance([16.6, 16.7, 16.7][i % 3]));
+      const highHz = Array.from({ length: 120 }, (_, i) => advance([8.3, 8.3, 8.4][i % 3]));
+      const fast = Array.from({ length: 120 }, () => advance(16.5));
+      const suspend = advance(2000);
+      return { prepared, recovered, rounded, highHz, fast, suspend, weatherRestored, logLength, sizes, release, sequentialKeys, simultaneousKeys, separated, disconnected, resumed, power, wire, setting, occlusion, visible, restartGuide, coverage, projectionError, restored, start, middle, phase, catchupPolls, catchupTicks, motion, ball, restart, distant, close };
     });
-    console.log(result);
+    const { rounded, highHz, fast, ...details } = result;
+    console.log(details);
+    assert.ok(result.prepared, "first camera pan still needs to prepare a player");
+    assert.ok(result.recovered, "cold assets were not restored on demand");
+    assert.deepEqual(rounded, Array(60).fill(1), "rounded refresh repeated or skipped a tick");
+    assert.deepEqual(highHz, Array.from({ length: 120 }, (_, i) => i % 2), "120 Hz delayed a tick");
+    assert.equal(fast.reduce((sum, n) => sum + n, 0), 118, "sustained faster cadence sped up the match");
+    assert.equal(result.suspend, 1, "tab suspension caused a burst of ticks");
     assert.deepEqual(errors, []);
     assert.equal(result.start, 1, "loading time leaked into kickoff");
     assert.equal(result.logLength, 32, "warmup inputs leaked into match replay");
