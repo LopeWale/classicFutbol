@@ -4925,7 +4925,10 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
       0.16,
       Math.abs(actor.smoothAccelLat) * 0.008 + Math.abs(yawRate) * 0.025 + strafeRatio * 0.05
     );
-    const amp = (0.14 + speedNorm * 0.22) * locoWeight * (1 - backBlend * 0.25);
+    // A walking player carries the hands lower. Ease into bent elbows
+    // through the jog and shorten the swing for lateral shuffles.
+    const runWeight = smoothstep(1.25, 4.25, speed);
+    const amp = (0.14 + speedNorm * 0.22) * locoWeight * (1 - backBlend * 0.25 - strafeRatio * 0.35);
 
     // Left foot forward (`gc > 0`) -> right arm swings forward (`+Z`), left arm back (`-Z`).
     // The wrists trail shoulder rotation slightly, especially on a sprint.
@@ -4940,8 +4943,10 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
 
     // Wrist ~0.85 (knuckles ~0.77, fingertips mid-thigh) with ~15 deg elbow flexion, not at hip height.
     const idleHandY = 0.852 + idleBreathe * 1.4;
-    const runHandYL = 1.03 + speedNorm * 0.07 + fwdSwingL * 0.095 * locoWeight + armInertL * 0.14;
-    const runHandYR = 1.03 + speedNorm * 0.07 + fwdSwingR * 0.095 * locoWeight + armInertR * 0.14;
+    const carryY = 0.88 + runWeight * 0.15 + speedNorm * 0.07;
+    const swingY = (0.035 + runWeight * 0.06) * locoWeight;
+    const runHandYL = carryY + fwdSwingL * swingY + armInertL * 0.14;
+    const runHandYR = carryY + fwdSwingR * swingY + armInertR * 0.14;
 
     const idleHandZ = 0.06;
     const runHandZL = 0.13 + fwdSwingL * amp;
@@ -6881,9 +6886,9 @@ export class ClassicFifa3DEngine {
     return this.userZoom;
   }
 
-  cycleCameraPreset() {
+  cycleCameraPreset(direction = 1) {
     const idx = CAMERA_PRESETS.indexOf(this.cameraMode);
-    this.cameraMode = CAMERA_PRESETS[(idx + 1) % CAMERA_PRESETS.length];
+    this.cameraMode = CAMERA_PRESETS[(idx + direction + CAMERA_PRESETS.length) % CAMERA_PRESETS.length];
     return this.cameraMode;
   }
 
@@ -7068,9 +7073,9 @@ export class ClassicFifa3DEngine {
   }
 
   _presentScene() {
-    const useBroadcast = this.softwareGL && this.qualityLevel === QUALITY_LEVELS.length - 1 &&
-      !!this.stadiumData && this.viewMode !== "showcase" &&
-      (this.camera.position.y > 7 || (this.viewMode === "match" && this.prevSetPieceCamKey < 100));
+    // Low cameras, replays and the captains use the same animated skeletons.
+    // A camera cut must never switch a CPU-only device back to WebGL.
+    const useBroadcast = this.softwareGL && this.qualityLevel === QUALITY_LEVELS.length - 1 && !!this.stadiumData;
     if (useBroadcast && !this.broadcast) this.broadcast = new SoftwareBroadcast(this.canvas);
     if (this.broadcast && useBroadcast !== this.broadcastActive) {
       this.canvas.style.visibility = useBroadcast ? "hidden" : "";
@@ -7243,14 +7248,7 @@ export class ClassicFifa3DEngine {
   }
 
   updatePreMatchShowcase(homeRoster, awayRoster) {
-    while (this.showcaseGroup.children.length > 0) {
-      const child = this.showcaseGroup.children[0];
-      this.showcaseGroup.remove(child);
-      disposeObjectTree(child);
-    }
-    this.showcaseCaptains = null;
     if (!homeRoster || !awayRoster) return;
-
     const kits = resolveMatchKits(
       homeRoster.club_id,
       awayRoster.club_id,
@@ -7266,6 +7264,18 @@ export class ClassicFifa3DEngine {
 
     const hStar = pickStar(homeRoster);
     const aStar = pickStar(awayRoster);
+
+    // Changing format, weather or controls doesn't change a captain's
+    // appearance. Keep the animated rigs and their painted kit textures.
+    const key = JSON.stringify([kits.homeOutfield, kits.awayOutfield,
+      homeRoster.short_name, awayRoster.short_name, hStar, aStar]);
+    if (this.showcaseKey === key) return;
+    this.showcaseKey = key;
+    while (this.showcaseGroup.children.length > 0) {
+      const child = this.showcaseGroup.children[0];
+      this.showcaseGroup.remove(child);
+      disposeObjectTree(child);
+    }
 
     const homeCapt = createFootballerActor({
       kit: kits.homeOutfield,
@@ -7306,6 +7316,9 @@ export class ClassicFifa3DEngine {
     const nowSec = now * 0.001;
     const dt = Math.min(0.05, Math.max(0.002, (now - this.lastTime) / 1000));
     this.lastTime = now;
+    // Replays advance at half speed. Keep steps, strikes and ball spin
+    // in time with playback while the camera still responds in real time.
+    const motionDt = dt * (replayOpts?.playbackRate ?? 1);
 
     this.particles.step(dt);
 
@@ -7493,17 +7506,17 @@ export class ClassicFifa3DEngine {
       if (ballZ <= 0.06) {
         if (bSpeed > 0.03) {
           const rollAxis = _vTargetOff.set(ballVy, 0, -ballVx).normalize();
-          this.ballMesh.rotateOnWorldAxis(rollAxis, (bSpeed * dt) / this.ballRadius);
+          this.ballMesh.rotateOnWorldAxis(rollAxis, (bSpeed * motionDt) / this.ballRadius);
         }
       } else {
         if (bSpeed > 0.05) {
           const pitchAxis = _vTargetOff.set(ballVy, 0, -ballVx).normalize();
           const pitchOmega = spinTop * 8.5 + bSpeed * 1.4;
-          this.ballMesh.rotateOnWorldAxis(pitchAxis, pitchOmega * dt);
+          this.ballMesh.rotateOnWorldAxis(pitchAxis, pitchOmega * motionDt);
         }
         if (Math.abs(spinSide) > 0.03) {
           const yawAxis = _vPole.set(0, 1, 0);
-          this.ballMesh.rotateOnWorldAxis(yawAxis, spinSide * 4.2 * dt);
+          this.ballMesh.rotateOnWorldAxis(yawAxis, spinSide * 4.2 * motionDt);
         }
       }
 
@@ -7572,7 +7585,7 @@ export class ClassicFifa3DEngine {
           const offX = actorI.interpOffX || 0;
           const offY = actorI.interpOffY || 0;
           if (offX !== 0 || offY !== 0) {
-            const k = Math.exp(-dt / INTERP_CORRECTION_TAU_S);
+            const k = Math.exp(-motionDt / INTERP_CORRECTION_TAU_S);
             actorI.interpOffX = Math.abs(offX * k) < 1e-4 ? 0 : offX * k;
             actorI.interpOffY = Math.abs(offY * k) < 1e-4 ? 0 : offY * k;
           }
@@ -7719,7 +7732,7 @@ export class ClassicFifa3DEngine {
             celebrating,
             teleported,
           },
-          dt,
+          motionDt,
           nowSec,
           replayOpts && replayOpts.active ? null : this.particles
         );
@@ -7905,6 +7918,7 @@ export class ClassicFifa3DEngine {
     let desiredFov = 28.5;
     let camSmoothTime = 0.22;
     let setPieceCamKey = 0;
+    let proCut = false;
 
     const maxBowlX = halfL + 6.0;
     const maxBowlZNorth = halfW + 5.4;
@@ -8011,28 +8025,43 @@ export class ClassicFifa3DEngine {
           targetPos = [leadX, heightY, fz * 0.35 + distZ];
           targetLook = [fx * 0.76, 0.55, fz * 0.35 + 0.45];
         } else if (this.cameraMode === "pro") {
-          // Authentic EA FIFA "Be A Pro" / Rush End-to-End Behind-the-Runner Horizon Camera,
-          // oriented dynamically along `humanAttackSign` across halftime side swaps and P1 Home/Away selection!
+          // Frame the actual ball and the nearby controlled player. A
+          // twice-smoothed focus can trail a backpass by several metres.
           desiredFov = 36;
-          const proSide = this.proSide === 1 ? 1 : 0;
-          const humanAttackSign =
-            proSide === 0 ? Math.sign(gk1X - gk0X || 1) : Math.sign(gk0X - gk1X || -1);
-          const rawProX = fx - humanAttackSign * (is11 ? 15.2 : 11.8) * zScale;
-          const proX = Math.max(-maxBowlX, Math.min(maxBowlX, rawProX));
-          const endWallDist = humanAttackSign > 0 ? -maxBowlX - rawProX : rawProX - maxBowlX;
-          const endWallBlend = Math.min(1, Math.max(0, endWallDist / 10.0));
-          const proY = Math.min(9.6, (is11 ? 4.85 : 3.95) * zScale + endWallBlend * 2.15);
-          const proZ = Math.max(-(halfW + 4.8), Math.min(halfW + 4.8, fz * 0.68));
-          const lookLeadX =
-            humanAttackSign > 0
-              ? Math.max(proX + 5.5, fx + (is11 ? 16.0 : 12.0))
-              : Math.min(proX - 5.5, fx - (is11 ? 16.0 : 12.0));
-          targetPos = [proX, proY, proZ];
-          targetLook = [
-            lookLeadX,
-            1.32 - endWallBlend * 0.28,
-            fz * 0.42,
-          ];
+          camSmoothTime = 0.11;
+          const side = this.proSide === 1 ? 1 : 0;
+          const sign = side === 0 ? Math.sign(gk1X - gk0X || 1) : Math.sign(gk0X - gk1X || -1);
+          const player = currPacked && this.actors[side*pps + currPacked[7+side]];
+          const pos = player?.root.visible ? player.root.position : null;
+          // Keep following play if the user stays on a distant defender.
+          const dx = pos ? pos.x - ballX : 0;
+          const dz = pos ? pos.z - ballY : 0;
+          const weight = 1 - smoothstep(18, 32, Math.hypot(dx, dz));
+          const rear = sign*ballX + Math.min(0, sign*dx*weight);
+          const centerZ = ballY + dz*weight*0.5;
+          const halfSpan = Math.abs(dz)*weight*0.5 + 2;
+          const minRange = halfSpan / (0.25 * this.camera.aspect);
+          const setback = Math.max((is11 ? 15.2 : 11.8)*zScale, minRange);
+          const eye = Math.max(-maxBowlX, rear - setback);
+          const distance = Math.max(1, rear - eye);
+          // Behind our goal, lift the sightline above the crossbar.
+          const clearance = eye < -halfL
+            ? Math.min(9.6, (leftGoal.goalH + 0.65)*distance/Math.max(1, rear+halfL)) : 0;
+          // At the end wall, gain the missing range vertically so a
+          // square pass still fits. Frame a long outlet from feet to head.
+          const lift = Math.sqrt(Math.max(0, minRange*minRange - distance*distance));
+          const height = Math.max((is11 ? 4.85 : 3.95)*zScale, clearance, lift);
+          const nearPitch = Math.atan2(height, distance);
+          const farPitch = Math.atan2(height - 2, distance + Math.abs(dx)*weight);
+          const pitch = nearPitch - Math.max(0.115, (nearPitch - farPitch)*0.5);
+          desiredFov = Math.max(desiredFov, (nearPitch - farPitch)*180/Math.PI + 14);
+          targetPos = [sign*eye, height, centerZ];
+          targetLook = [sign*(eye+distance), height-distance*Math.tan(pitch), centerZ];
+          proCut = this.lastProSign !== sign || (phase === 4 && this.lastProPhase !== 4) ||
+            sign*this.camPos.x > rear - distance*0.7 ||
+            Math.abs(this.camPos.z-centerZ) + halfSpan > Math.hypot(distance, height)*this.camera.aspect*0.31;
+          this.lastProPhase = phase;
+          this.lastProSign = sign;
         } else if (this.cameraMode === "wide") {
           // Classic FIFA Co-Op / Rush Tactical (full goal-to-goal tactical overview!)
           desiredFov = 30;
@@ -8079,7 +8108,8 @@ export class ClassicFifa3DEngine {
       }
     }
 
-    if (setPieceCamKey !== (this.prevSetPieceCamKey || 0)) {
+    if (this.cameraMode !== "pro" || this.viewMode !== "match" || setPieceCamKey) this.lastProSign = 0;
+    if (proCut || setPieceCamKey !== (this.prevSetPieceCamKey || 0)) {
       this.prevSetPieceCamKey = setPieceCamKey;
       this.camPos.set(targetPos[0], targetPos[1], targetPos[2]);
       this.camLook.set(targetLook[0], targetLook[1], targetLook[2]);
