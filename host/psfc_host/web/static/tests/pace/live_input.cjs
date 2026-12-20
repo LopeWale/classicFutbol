@@ -70,7 +70,7 @@ const { chromium } = require("playwright");
       const prepared = [...e.actors, e.refereeActor].every(actor => {
         const geo = actor.distantBody;
         return e.broadcast.atlases.has(actor.bodyMesh.material.map.image) &&
-          [geo.userData.broadcastIndex, geo.userData.smallIndex, geo.index.array].every(i => e.broadcast.meshes.has(i));
+          [geo.userData.broadcastIndex, geo.userData.smallIndex, geo.index.array, actor.closeBody.index.array].every(i => e.broadcast.meshes.has(i));
       });
       frame(step + 0.01);
       const start = packed[0];
@@ -140,7 +140,7 @@ const { chromium } = require("playwright");
       }
       const ball = [ballX(100, -1), ballX(100, 1), ballX(edge - 20, -1) - edge];
       // Verify projected vertices and real raster coverage. The visible
-      // canvas must also switch back when a close shot needs WebGL.
+      // canvas must also switch back when hardware WebGL takes over.
       // A cold kit and mesh after kickoff must still populate on demand.
       e.broadcast.atlases.delete(actor.bodyMesh.material.map.image);
       e.broadcast.meshes.delete(actor.distantBody.userData.broadcastIndex);
@@ -194,12 +194,63 @@ const { chromium } = require("playwright");
       e.camera.position.z += 4;
       e._updateSceneDetail(performance.now());
       const close = actor.bodyMesh.geometry === actor.closeBody;
+      // Half-speed replay must not run two full strides per recorded stride.
+      curr[3] = prev[3] = 1;
+      curr[9] = prev[9] = 0;
+      const strideAt = playbackRate => {
+        // Start each comparison facing the velocity, with no previous turn.
+        curr[b+8] = prev[b+8] = 0;
+        actor.hasPrevPos = false;
+        actor.stridePhase = 0;
+        e.renderFrame(curr, { active: true, camMode: "orbit", orbitAngle: 0, playbackRate },
+          prev, 0.5, false, e.lastTime + step);
+        return actor.stridePhase;
+      };
+      const stride = strideAt(1);
+      const halfStride = strideAt(0.5);
+      present();
+      const orbit = e.broadcastActive;
+      const cuts = [];
+      for (const side of [0, 1]) {
+        e.cameraMode = "pro";
+        e.proSide = side;
+        const i = side * curr[6] + curr[7+side];
+        const base = 18 + i*10;
+        for (const [phase, x, z, offset = 0] of [
+          [1, 0, 0], [4, -edge+5000, 0], [1, 5000, 9000], [1, -9000, -9000],
+          // A square pass along our goal line with the camera against the end wall.
+          [1, -edge+1500, -7500, 15000],
+        ]) {
+          curr[3] = phase;
+          curr[9] = curr[base+4] = side ? -x : x;
+          curr[10] = z;
+          curr[base+5] = z + offset;
+          curr[base+6] = curr[base+7] = 0;
+          e.renderFrame(curr, null, curr, 1, true, e.lastTime + step);
+          present();
+          const ballPos = e.ballMesh.position;
+          const points = [e.actors[i].broadcastPoint, view.project(ballPos.x, ballPos.y, ballPos.z)];
+          cuts.push(points.every(p => p && p.scale > 0 && p.x > 0 && p.x < view.width && p.y > 0 && p.y < view.height));
+        }
+      }
+      // A culled actor retains an old aimWedge matrix. It must not draw
+      // an arrow from that stale position into the visible frame.
+      actor.root.position.copy(e.camera.position);
+      actor.root.position.x += 500;
+      actor.ctrlRing.visible = true;
+      present();
+      const culled = !actor.broadcastPoint;
+      e.proSide = 0;
+      e.cameraMode = "tele";
       e.setViewMode("showcase");
+      e.softwareGL = false;
       let webgl = false;
       e.renderer.render = () => { webgl = true; };
       present();
       const restored = webgl && e.canvas.style.visibility !== "hidden" &&
         getComputedStyle(view.canvas).display === "none";
+      e.softwareGL = true;
+      e.setViewMode("match");
       // Let the kickoff reach a teammate, then hold both shoulders and shoot.
       for (let i = 0; i < 120 && packed[15] !== 0; i++) frame(step);
       for (const i of [1, 4, 5]) pad.buttons[i] = { pressed: true, value: 1 };
@@ -272,10 +323,14 @@ const { chromium } = require("playwright");
       const highHz = Array.from({ length: 120 }, (_, i) => advance([8.3, 8.3, 8.4][i % 3]));
       const fast = Array.from({ length: 120 }, () => advance(16.5));
       const suspend = advance(2000);
-      return { prepared, recovered, rounded, highHz, fast, suspend, weatherRestored, logLength, sizes, release, sequentialKeys, simultaneousKeys, separated, disconnected, resumed, power, wire, setting, occlusion, visible, restartGuide, coverage, projectionError, restored, start, middle, phase, catchupPolls, catchupTicks, motion, ball, restart, distant, close };
+      return { stride, halfStride, orbit, cuts, culled, prepared, recovered, rounded, highHz, fast, suspend, weatherRestored, logLength, sizes, release, sequentialKeys, simultaneousKeys, separated, disconnected, resumed, power, wire, setting, occlusion, visible, restartGuide, coverage, projectionError, restored, start, middle, phase, catchupPolls, catchupTicks, motion, ball, restart, distant, close };
     });
     const { rounded, highHz, fast, ...details } = result;
     console.log(details);
+    assert.ok(result.orbit, "orbit replay fell through to software WebGL");
+    assert.ok(result.stride > 0 && Math.abs(result.stride - 2 * result.halfStride) < 1e-6);
+    assert.ok(result.cuts.every(Boolean), "lost the ball or controlled player after a camera cut");
+    assert.ok(result.culled, "stale marker after culling");
     assert.ok(result.prepared, "first camera pan still needs to prepare a player");
     assert.ok(result.recovered, "cold assets were not restored on demand");
     assert.deepEqual(rounded, Array(60).fill(1), "rounded refresh repeated or skipped a tick");

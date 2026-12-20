@@ -524,6 +524,7 @@ let replayBuffer = [];
 let replayActive = false;
 let replayCursor = 0.0;
 let replayCamIdx = 0;
+const REPLAY_RATE = 0.5;
 const REPLAY_CAM_MODES = ["orbit", "closeup", "broadcast"];
 const REPLAY_CAM_LABELS = {
   orbit: "CAM: ORBIT 360°",
@@ -3219,8 +3220,9 @@ function cycleMatchWeather() {
   GameAudio.uiTick(580);
 }
 
-function cycleMatchCamera() {
-  const mode = engine3d.cycleCameraPreset();
+function cycleMatchCamera(direction = 1) {
+  const mode = engine3d.cycleCameraPreset(direction === -1 ? -1 : 1);
+  document.getElementById("hud-prompt-strip").classList.toggle("pro-camera", mode === "pro");
   const label = CAMERA_LABELS[mode];
   document.getElementById("btn-hud-cam").textContent = `CAM: ${mode.toUpperCase()}`;
   document.getElementById("btn-pause-cam").textContent = `CAMERA ANGLE: ${label}`;
@@ -3455,6 +3457,7 @@ function toggleInstantReplay() {
   paused = true;
   document.getElementById("pause-modal").hidden = true;
   replayActive = true;
+  document.getElementById("hud-prompt-strip").hidden = true;
   replayCursor = Math.max(0, replayBuffer.length - 180);
   const bar = document.getElementById("replay-bar");
   const scrub = document.getElementById("replay-scrub");
@@ -4054,12 +4057,13 @@ function runFrame(nowMs) {
         {
           active: true,
           camMode,
+          playbackRate: REPLAY_RATE,
           orbitAngle: replayCursor * 0.025 + 0.65,
         },
         replayBuffer[idx0],
         rAlpha, false, nowMs
       );
-      replayCursor += (frameDelta / SIM_STEP_MS) * 0.5;
+      replayCursor += (frameDelta / SIM_STEP_MS) * REPLAY_RATE;
       if (replayCursor >= replayBuffer.length) {
         replayCursor = 0;
       }
@@ -4934,7 +4938,7 @@ document.getElementById("pm-diff-next").addEventListener("click", () => {
   renderPreMatchScreen();
 });
 document.getElementById("pm-cam-prev").addEventListener("click", () => {
-  cycleMatchCamera();
+  cycleMatchCamera(-1);
   renderPreMatchScreen();
 });
 document.getElementById("pm-cam-next").addEventListener("click", () => {

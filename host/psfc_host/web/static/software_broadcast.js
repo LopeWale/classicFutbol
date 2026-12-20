@@ -18,6 +18,10 @@ function pixels(image, width, height) {
   return new Uint32Array(ctx.getImageData(0, 0, width, height).data.buffer);
 }
 
+// Preserve the face, kit and boot detail for players close to the lens.
+const ATLAS_WIDTH = 512;
+const ATLAS_HEIGHT = 256;
+
 // Compact the distant mesh once. All its attributes normally share the
 // much larger close-up buffers, including vertices absent from the LOD.
 function compact(geo, indices) {
@@ -34,10 +38,24 @@ function compact(geo, indices) {
       for (let k = 0; k < itemSize; k++) out[dst * itemSize + k] = array[i * itemSize + k];
     }
   }
+  return prepareUVs(result);
+}
+
+// The close mesh uses the entire vertex buffer. Reuse its attributes instead
+// of copying and remapping thousands of vertices on the first camera cut.
+function closeModel(geo) {
+  const result = { index: geo.index.array, screen: new Float32Array(geo.attributes.position.count * 6) };
+  for (const key of ["position", "normal", "skinIndex", "skinWeight", "uv"]) {
+    result[key] = geo.attributes[key].array;
+  }
+  return prepareUVs(result);
+}
+
+function prepareUVs(result) {
   // Atlas coordinates are invariant across poses.
   for (let i = 0, p = 0; i < result.uv.length; i += 2, p += 6) {
-    result.screen[p+3] = result.uv[i] * 255;
-    result.screen[p+4] = (1 - result.uv[i+1]) * 127;
+    result.screen[p+3] = result.uv[i] * (ATLAS_WIDTH-1);
+    result.screen[p+4] = (1 - result.uv[i+1]) * (ATLAS_HEIGHT-1);
   }
   return result;
 }
@@ -65,7 +83,10 @@ function skin(model, bones, m, width, height) {
       Z += w * (x*bones[b+2] + y*bones[b+6] + z*bones[b+10] + bones[b+14]);
       light += w * (nx*lightDir[b] + ny*lightDir[b+1] + nz*lightDir[b+2]);
     }
-    const d = 1 / (X*m[3] + Y*m[7] + Z*m[11] + m[15]);
+    const distance = X*m[3] + Y*m[7] + Z*m[11] + m[15];
+    // Match the perspective camera's near plane. Vertices at the eye
+    // otherwise produce triangles with screen-sized raster bounds.
+    const d = distance >= 0.4 ? 1 / distance : 0;
     screen[p] = width * (0.5 + 0.5 * d * (X*m[0] + Y*m[4] + Z*m[8] + m[12]));
     screen[p+1] = height * (0.5 - 0.5 * d * (X*m[1] + Y*m[5] + Z*m[9] + m[13]));
     screen[p+2] = d;
@@ -96,7 +117,7 @@ function drawMesh({ index, screen: v }, atlas, width, height, color, depth) {
         depth[i] = d;
         const tx = (s*v[a+3]+u*v[b+3]+w*v[c+3]+0.5)|0;
         const ty = (s*v[a+4]+u*v[b+4]+w*v[c+4]+0.5)|0;
-        const rgb = atlas[ty*256+tx], light = s*v[a+5]+u*v[b+5]+w*v[c+5];
+        const rgb = atlas[ty*ATLAS_WIDTH+tx], light = s*v[a+5]+u*v[b+5]+w*v[c+5];
         color[i] = 0xff000000 | Math.min(255, (rgb&255)*light) |
           (Math.min(255, ((rgb>>8)&255)*light)<<8) | (Math.min(255, ((rgb>>16)&255)*light)<<16);
       }
@@ -217,7 +238,8 @@ export class SoftwareBroadcast {
 
   project(x, y, z) {
     const m = this.matrix;
-    const d = 1 / (x*m[3] + y*m[7] + z*m[11] + m[15]);
+    const distance = x*m[3] + y*m[7] + z*m[11] + m[15];
+    const d = distance >= 0.4 ? 1 / distance : 0;
     return {
       x: this.width * (0.5 + 0.5 * d * (x*m[0]+y*m[4]+z*m[8]+m[12])),
       y: this.height * (0.5 - 0.5 * d * (x*m[1]+y*m[5]+z*m[9]+m[13])),
@@ -241,7 +263,9 @@ export class SoftwareBroadcast {
 
   prepareAthlete(actor) {
     const geo = actor.distantBody, image = actor.bodyMesh.material.map.image;
-    if (!this.atlases.has(image)) this.atlases.set(image, pixels(image, 256, 128));
+    if (!this.atlases.has(image)) this.atlases.set(image, pixels(image, ATLAS_WIDTH, ATLAS_HEIGHT));
+    const close = actor.closeBody.index.array;
+    if (!this.meshes.has(close)) this.meshes.set(close, closeModel(actor.closeBody));
     for (const indices of [geo.userData.broadcastIndex, geo.userData.smallIndex, geo.index.array]) {
       if (!this.meshes.has(indices)) this.meshes.set(indices, compact(geo, indices));
     }
@@ -250,13 +274,17 @@ export class SoftwareBroadcast {
   athlete(actor) {
     if (!actor?.root.visible) return;
     const { x, z } = actor.root.position, p = this.project(x, 0, z);
-    const pad = 3*p.scale;
-    if (pad < 0 || p.x < -pad || p.x > this.width+pad || p.y < -pad || p.y > this.height+pad) return;
+    // Test the projected body, including its head. In a low camera the
+    // feet can be offscreen even while the shoulders fill the frame.
+    if (!(p.scale > 0)) return;
+    const pad = 1.6*p.scale;
+    if (p.x < -pad || p.x > this.width+pad || p.y < -pad || p.y > this.height+2.5*p.scale) return;
     this.shadow(this.project(x - 0.45, 0, z - 0.43), 0.72, 0.27, 0.72);
     this.shadow(p, 0.52);
     const geo = actor.distantBody, image = actor.bodyMesh.material.map.image;
     const pixelsHigh = p.scale * 1.8;
-    const indices = this.pressure && pixelsHigh < 32 ? geo.userData.smallIndex
+    const indices = pixelsHigh >= 135 ? actor.closeBody.index.array
+      : this.pressure && pixelsHigh < 32 ? geo.userData.smallIndex
       : pixelsHigh < 60 ? geo.userData.broadcastIndex : geo.index.array;
     // Substitutions and mid-match switches from WebGL can introduce new assets.
     if (!this.atlases.has(image) || !this.meshes.has(indices)) this.prepareAthlete(actor);
@@ -265,13 +293,18 @@ export class SoftwareBroadcast {
     actor.bodyMesh.skeleton.update();
     skin(model, actor.bodyMesh.skeleton.boneMatrices, this.matrix, this.width, this.height);
     drawMesh(model, this.atlases.get(image), this.width, this.height, this.color, this.depth);
+    return p;
   }
 
   goal(x, { goalHW: w, goalH: h, netHolder }) {
     const c = this.ctx, back = x + Math.sign(x)*1.9*netHolder.scale.x;
     const center = this.project(x, 0, 0);
     if (center.scale <= 0 || center.x < -6*center.scale || center.x > this.width+6*center.scale) return;
-    const line = (a, b) => { c.moveTo(a.x, a.y); c.lineTo(b.x, b.y); };
+    const line = (a, b) => {
+      if (a.scale <= 0 || b.scale <= 0) return;
+      c.moveTo(a.x, a.y);
+      c.lineTo(b.x, b.y);
+    };
     c.beginPath();
     for (let i = 0; i <= 24; i++) {
       const z = w*(i/12-1);
@@ -329,11 +362,10 @@ export class SoftwareBroadcast {
     c.globalAlpha = 1;
   }
 
-  markers(actor) {
-    if (!actor.root.visible || !(actor.ctrlRing.visible || actor.nextSwitchRing.visible)) return;
-    const c = this.ctx, {x, z} = actor.root.position, p = this.project(x,0,z);
-    if (p.scale <= 0) return;
+  markers(actor, p) {
+    const c = this.ctx, {x, z} = actor.root.position;
     const r = p.scale * 0.67;
+    if (p.x < -r || p.x > this.width+r || p.y < -r || p.y > this.height+r) return;
     c.strokeStyle = actor.ctrlRing.visible ? (actor.side ? "#38bdf8" : "#fbbf24") : "#ffffff99";
     c.lineWidth = 1.3;
     c.beginPath();
@@ -342,18 +374,26 @@ export class SoftwareBroadcast {
     if (!actor.ctrlRing.visible) return;
     c.fillStyle = c.strokeStyle;
     const top = this.project(x,actor.overheadCursor.position.y,z);
-    c.beginPath();
-    c.moveTo(top.x,top.y);
-    c.lineTo(top.x-4,top.y-6);
-    c.lineTo(top.x+4,top.y-6);
-    c.fill();
+    if (top.scale > 0) {
+      c.beginPath();
+      c.moveTo(top.x,top.y);
+      c.lineTo(top.x-4,top.y-6);
+      c.lineTo(top.x+4,top.y-6);
+      c.fill();
+    }
     const m = actor.aimWedge.matrixWorld.elements, aim = this.project(m[12],m[13],m[14]);
-    const dx = aim.x-p.x, dy = aim.y-p.y;
-    c.beginPath();
-    c.moveTo(aim.x+dx*0.4,aim.y+dy*0.4);
-    c.lineTo(aim.x-dy*0.18,aim.y+dx*0.18);
-    c.lineTo(aim.x+dy*0.18,aim.y-dx*0.18);
-    c.fill();
+    // Perspective can stretch a 70 cm arrow across the whole viewport.
+    // Bound both its offset and size, preserving its projected direction.
+    if (aim.scale > 0 && actor.aimWedge.visible) {
+      const dx = aim.x-p.x, dy = aim.y-p.y;
+      const scale = Math.min(1, this.height * 0.08 / Math.max(1, Math.hypot(dx,dy)));
+      const u = dx*scale, v = dy*scale;
+      c.beginPath();
+      c.moveTo(p.x+u*1.4,p.y+v*1.4);
+      c.lineTo(p.x+u-v*0.18,p.y+v+u*0.18);
+      c.lineTo(p.x+u+v*0.18,p.y+v-u*0.18);
+      c.fill();
+    }
     if (actor.chargeRing.visible) {
       c.strokeStyle = actor.chargeRingMat.color.getStyle();
       c.beginPath();
@@ -423,14 +463,23 @@ export class SoftwareBroadcast {
     this.pitch(camera,stadium,engine.weatherMode);
     const { x, y, z } = ballMesh.position;
     if (ballMesh.visible) this.shadow(this.project(x,0,z), 0.27, engine.ballShadowMat.opacity);
-    for (const actor of actors) this.athlete(actor);
-    this.athlete(engine.refereeActor);
+    const showcase = engine.viewMode === "showcase";
+    const players = showcase ? engine.showcaseCaptains : actors;
+    // Only use an aim matrix updated by this frame's skinning pass.
+    for (const actor of players || []) actor.broadcastPoint = this.athlete(actor);
+    if (!showcase) this.athlete(engine.refereeActor);
     const c = this.ctx;
     c.putImageData(this.frame,0,0);
     this.goal(-stadium.halfL,stadium.leftGoal);
     this.goal(stadium.halfL,stadium.rightGoal);
     if (engine.setPieceGuide.visible) this.guide(engine);
-    for (const actor of actors) this.markers(actor);
+    if (!showcase) {
+      for (const actor of actors) {
+        if (actor.broadcastPoint && (actor.ctrlRing.visible || actor.nextSwitchRing.visible)) {
+          this.markers(actor, actor.broadcastPoint);
+        }
+      }
+    }
     if (ballMesh.visible) this.ball(this.project(x,y,z), engine.ballRadius);
     if (engine.rain.lines.visible) {
       const drops = engine.rain.lines.geometry.attributes.position.array;

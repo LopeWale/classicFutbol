@@ -1,9 +1,9 @@
 // Real-time probe: plays a match in the browser with the page's own main loop running at wall-clock
 // pace and real key events, and records what a person at the keyboard would get.
-// Usage: node realtime_probe.cjs <port|https://host> <5v5|11v11> <outfile.json> [cpuThrottle=1] [dpr=1] [seconds=20]
+// Usage: node realtime_probe.cjs <port|https://host> <5v5|11v11> <outfile.json> [cpuThrottle=1] [dpr=1] [seconds=20] [camera=tele]
 const { chromium } = require("playwright");
 const fs = require("fs");
-const [PORT, FMT, OUT, THR, DPR, SECS] = process.argv.slice(2);
+const [PORT, FMT, OUT, THR, DPR, SECS, CAMERA] = process.argv.slice(2);
 const throttle = Number(THR || 1), dpr = Number(DPR || 1), secs = Number(SECS || 20);
 const BASE = /^https?:/.test(PORT) ? PORT.replace(/\/$/, "") + "/" : `http://127.0.0.1:${PORT}/`;
 // A remote address goes through the session's HTTPS proxy when one is set.
@@ -36,6 +36,7 @@ async function open(browser) {
   await cycle("#pm-side-val", "pm-side-next", "P1 HOME");
   await cycle("#pm-fmt-val", "pm-fmt-next", FMT);
   try { await cycle("#pm-diff-val", "pm-diff-next", "PROFESSIONAL"); } catch (e) { console.log("no PROFESSIONAL level: " + (await page.textContent("#pm-diff-val"))); }
+  if (CAMERA) await cycle("#pm-cam-val", "pm-cam-next", CAMERA);
   await page.evaluate(() => {
     window.__realNow = Date.now;
     Date.now = () => 1764800000000;
@@ -69,8 +70,9 @@ async function open(browser) {
       };
       view.athlete = actor => {
         const start = performance.now();
-        athlete(actor);
+        const projected = athlete(actor);
         players += performance.now() - start;
+        return projected;
       };
     }
     const orig = e.renderFrame.bind(e);
