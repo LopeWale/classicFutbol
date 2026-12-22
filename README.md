@@ -26,7 +26,7 @@ needed when you change the Rust code), `--port 9000` / `-Port 9000`, `--no-open`
 
 Open **Parallel Season → Real Results** to see scores and the time the host last checked the feed. The 2026/27 world checks Fantasy Premier League on menu entry and about once a minute while the season hub is open. If the official feed is unreachable, the host uses matching fixtures from the [steinim](https://github.com/steinim/fpl-data) and [ShmayLabs](https://github.com/ShmayLabs/fpl-data) FPL mirrors. The hub identifies the source. Mirrors can lag the match. If sources fail, the saved season remains playable.
 
-The table compares parallel points with confirmed real points. Live and provisional scores stay out of both totals. Final scores for clubs controlled by participants are for comparison only. The automatic feed covers Premier League fixtures, kickoff changes and scores. It does not import transfers, player events or cup results.
+The table compares parallel points with confirmed real points. Live and provisional scores stay out of both totals. Final scores for clubs controlled by participants are for comparison only. The automatic feed covers Premier League fixtures, kickoff changes and scores. For matching imported finals with a complete breakdown, the career table uses FPL goals, fantasy assists, saves and cards for the 220 linked catalogue players. Unknown players receive no credit. Until a verified breakdown arrives, seed statistics can include demo attributions. Transfers and cup results have separate workflows.
 
 ### Keeping the season across server restarts
 

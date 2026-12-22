@@ -153,3 +153,65 @@ def test_postgres_workers_keep_points_and_reject_stale_writes(monkeypatch):
         stale.close()
         with psycopg.connect(url) as db:
             db.execute("DELETE FROM psfc_world_snapshot WHERE name=%s", (snapshots.name,))
+
+
+def test_reschedule_crosses_takeover_boundary_in_both_directions(monkeypatch):
+    client = TestClient(create_app(db_path=":memory:"))
+    client.post(ROOT + "/assignments", json={
+        "club_id": "chelsea", "participant_id": "part-che", "display_name": "Chris",
+        "effective_from_round": 30,
+    }).raise_for_status()
+    monkeypatch.setattr(pl, "fetch_schedule", lambda: ("test", {
+        ("liverpool", "chelsea"): (1, 30, "2027-03-20T15:00:00Z", "final", [2, 1]),
+        ("arsenal", "man-city"): (2, 10, "2026-11-07T15:00:00Z", "final", [0, 2]),
+    }))
+    client.post(ROOT + "/sync-season").raise_for_status()
+    fixtures = {f["id"]: f for f in client.get(ROOT + "/overview").json()["fixtures"]}
+    assert fixtures["fix-mw15-liv-che"]["result_source"] == "played_vs_cpu"
+    assert fixtures["fix-mw15-liv-che"]["accepted_home_goals"] is None
+    assert fixtures["fix-mw12-ars-mci"]["accepted_away_goals"] == 2
+
+
+def test_disputed_stats_keep_score_but_cannot_credit_a_player(monkeypatch):
+    stats = [{"identifier": k, "h": [], "a": []} for k in pl.STAT_TYPES]
+    goals = stats[0]["h"]
+    goals.extend([{"element": 12, "value": 1}, {"element": 99001, "value": 1}])
+    events = pl._player_events(stats, [2, 0])
+    assert events == (("Goal", "ars-fwd-1"),)
+    assert pl._player_events(stats, [1, 0]) is None
+    goals[1]["element"] = 12
+    assert pl._player_events(stats, [2, 0]) is None
+    row = (1, 1, "2026-09-01T15:00:00Z", "final", [2, 0])
+    def mirror(url):
+        if url == pl.FPL:
+            raise OSError()
+        return {"fixture": (*row, events if url == pl.MIRRORS[0] else ())}
+    monkeypatch.setattr(pl, "read_feed", mirror)
+    assert pl.fetch_schedule()[1]["fixture"] == (*row, None)
+
+
+def test_feed_events_replace_demo_stats_once_and_skip_human_results():
+    from psfc_host.ledger.projections import project_player_stats
+    from psfc_host.seed import ensure_demo_world
+
+    store = pl.WorldLedgerStore()
+    cat = pl.ClubCatalogue()
+    ensure_demo_world(store, cat)
+    def totals():
+        return {p["footballer_id"]: p["inherited"] for p in
+                project_player_stats(store.list_events(DEFAULT_WORLD_ID), cat.active_footballers())}
+    before = totals()
+    schedule = {
+        ("arsenal", "coventry"): (1, 1, "2026-08-21T19:00:00Z", "final", [3, 0],
+                                  (("Goal", "ars-fwd-1"),) * 3),
+        ("man-city", "arsenal"): (2, 31, "2027-04-01T14:00:00Z", "final", [0, 3],
+                                   (("Goal", "ars-fwd-1"),) * 3),
+    }
+    pl.apply_schedule(store, cat, "test", schedule)
+    first = store.list_events(DEFAULT_WORLD_ID)
+    pl.apply_schedule(store, cat, "test", schedule)
+    assert first == store.list_events(DEFAULT_WORLD_ID)
+    assert [e["aggregate_id"] for e in first if e["type"] == "league_stats_verified"] == ["fix-mw1-ars-cov"]
+    after = totals()
+    assert sum(p["goals"] for p in before.values()) == sum(p["goals"] for p in after.values())
+    assert after["ars-fwd-1"]["goals"] > before["ars-fwd-1"]["goals"]

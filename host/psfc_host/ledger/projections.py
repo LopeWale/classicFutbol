@@ -82,10 +82,15 @@ def _resolve_active_fixture_outcomes(events: list[dict[str, Any]]) -> dict[str, 
                 "source": source,
                 "events": list(payload.get("events", [])),
             }
+        elif etype == "league_stats_verified":
+            cur = outcomes.get(payload["fixture_id"])
+            if cur and cur["source"] == "imported" and cur["seq"] == payload["result_seq"]:
+                cur["events"] = payload["events"]
+                cur["verified"] = True
         elif etype in MATCH_STAT_EVENT_TYPES:
             fid = payload["fixture_id"]
             cur = outcomes.get(fid)
-            if cur is not None and cur["seq"] > seq:
+            if cur is not None and (cur["seq"] > seq or cur.get("verified")):
                 continue
             if cur is not None:
                 cur["events"] = list(payload.get("events", []))
@@ -269,6 +274,8 @@ def project_player_stats(
                 if norm == "goal":
                     b["goals"] += 1
                     b["shots"] += 1
+                elif norm == "assist":
+                    b["assists"] += 1
                 elif norm == "shot":
                     b["shots"] += 1
                 elif norm == "save":

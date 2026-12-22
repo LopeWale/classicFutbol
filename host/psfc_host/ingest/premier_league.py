@@ -10,6 +10,7 @@ from datetime import datetime
 from urllib.request import urlopen
 
 from psfc_host.catalogue.clubs import ClubCatalogue
+from psfc_host.ingest.fpl_players import FOOTBALLERS
 from psfc_host.ingest.proposal_gate import ProposalGate
 from psfc_host.ledger.store import WorldLedgerStore, utc_now_iso
 from psfc_host.seed import (
@@ -29,6 +30,52 @@ CLUBS = dict(enumerate((
     "nottm-forest", "tottenham", "sunderland",
 ), 1))
 log = logging.getLogger(__name__)
+
+
+STAT_TYPES = {
+    "goals_scored": "Goal", "assists": "Assist", "yellow_cards": "YellowCard",
+    "red_cards": "RedCard", "saves": "Save",
+}
+
+
+def _player_events(stats, score):
+    """Only credit identifiable players from a reconciled fixture breakdown."""
+    goals = [0, 0]
+    assists = [0, 0]
+    seen = set()
+    events = []
+    sides = {}
+    try:
+        for stat in stats:
+            kind = stat["identifier"]
+            if kind not in STAT_TYPES and kind != "own_goals":
+                continue
+            if kind in seen:
+                return None
+            seen.add(kind)
+            for side, key in enumerate(("h", "a")):
+                players = set()
+                for row in stat[key]:
+                    pid, count = row["element"], row["value"]
+                    if (type(pid) is not int or pid <= 0 or pid in players
+                            or sides.setdefault(pid, side) != side
+                            or type(count) is not int or not 1 <= count <= 50):
+                        return None
+                    players.add(pid)
+                    if kind == "own_goals":
+                        goals[1-side] += count
+                        continue
+                    if kind == "goals_scored":
+                        goals[side] += count
+                    elif kind == "assists":
+                        assists[side] += count
+                    if pid in FOOTBALLERS:
+                        events.extend((STAT_TYPES[kind], FOOTBALLERS[pid]) for _ in range(count))
+    except (KeyError, TypeError):
+        return None
+    if goals != score or not seen.issuperset(STAT_TYPES) or any(a > g for a, g in zip(assists, goals)):
+        return None
+    return tuple(sorted(events))
 
 
 def normalize(rows: list[dict]) -> dict:
@@ -68,7 +115,8 @@ def normalize(rows: list[dict]) -> dict:
             )
         elif row["finished"] or row["finished_provisional"]:
             raise ValueError("Result before kickoff")
-        schedule[home, away] = (row["code"], week, kickoff, state, score)
+        events = _player_events(row.get("stats"), score) if state == "final" else None
+        schedule[home, away] = (row["code"], week, kickoff, state, score, events)
     if codes != set(range(2645195, 2645575)):
         raise ValueError("Unexpected Premier League season")
     return schedule
@@ -87,6 +135,10 @@ def fetch_schedule() -> tuple[str, dict]:
         # where the two copies disagree during a match or a reschedule.
         first, second = (read_feed(url) for url in MIRRORS)
         agreed = {pair: row for pair, row in first.items() if second.get(pair) == row}
+        # A dispute about a scorer must not suppress an agreed final score.
+        for pair, row in first.items():
+            if pair not in agreed and isinstance(row, tuple) and row[:5] == second.get(pair, ())[:5]:
+                agreed[pair] = (*row[:5], None)
         if not agreed:
             raise ValueError("Fixture mirrors disagree")
         return "FPL mirrors", agreed
@@ -102,7 +154,13 @@ def apply_schedule(store: WorldLedgerStore, catalogue: ClubCatalogue, provider: 
             raise ValueError("Inactive or different season")
         fixtures = {(f["home_club_id"], f["away_club_id"]): f
                     for f in store.list_fixtures(DEFAULT_WORLD_ID, DEFAULT_LEAGUE_ID)}
-        for (home, away), (code, week, kickoff, state, score) in schedule.items():
+        verified = {r[0] for r in store.conn.execute(
+            "SELECT aggregate_id FROM world_event WHERE world_id=? AND type='league_stats_verified'",
+            (DEFAULT_WORLD_ID,),
+        )}
+        for (home, away), row in schedule.items():
+            code, week, kickoff, state, score = row[:5]
+            events = row[5] if len(row) > 5 else None
             fx = fixtures.get((home, away))
             if not week or not kickoff:
                 continue  # A postponed fixture has no new playing window yet.
@@ -128,25 +186,46 @@ def apply_schedule(store: WorldLedgerStore, catalogue: ClubCatalogue, provider: 
                 store.append_event(world_id=DEFAULT_WORLD_ID, event_type="fixture_rescheduled",
                                    aggregate_type="fixture", aggregate_id=fid, caused_by=provider,
                                    payload={"fixture_id": fid, "round": week, "kickoff_utc": kickoff})
-            if fx["real_home_goals"] is not None:
+                if fx["round"] != week and fx["result_source"] != "admin":
+                    source = store.compute_advance_result_source(DEFAULT_WORLD_ID, home, away, league_round=week)
+                    if source != fx["result_source"]:
+                        store.conn.execute("UPDATE fixture SET result_source=? WHERE id=?", (source, fid))
+                        store.append_event(world_id=DEFAULT_WORLD_ID, event_type="result_source_assigned",
+                                           aggregate_type="fixture", aggregate_id=fid, caused_by=provider,
+                                           payload={"fixture_id": fid, "result_source": source})
+                        fx["result_source"] = source
+            if fx["real_home_goals"] is not None and [fx["real_home_goals"], fx["real_away_goals"]] != score:
                 continue
             if state != "final":
                 if score is not None:
                     ongoing[fid] = {"state": state, "score": score}
                 continue
-            store.conn.execute("UPDATE fixture SET real_home_goals=?, real_away_goals=? WHERE id=?",
-                               (*score, fid))
-            store.append_event(
-                world_id=DEFAULT_WORLD_ID, event_type="real_result_recorded",
-                aggregate_type="fixture", aggregate_id=fid, caused_by=provider,
-                payload={"fixture_id": fid, "provider_code": code, "stage": "league",
-                         "home_club_id": home, "away_club_id": away, "real_reference_score": score},
-            )
+            if fx["real_home_goals"] is None:
+                store.conn.execute("UPDATE fixture SET real_home_goals=?, real_away_goals=? WHERE id=?",
+                                   (*score, fid))
+                store.append_event(
+                    world_id=DEFAULT_WORLD_ID, event_type="real_result_recorded",
+                    aggregate_type="fixture", aggregate_id=fid, caused_by=provider,
+                    payload={"fixture_id": fid, "provider_code": code, "stage": "league",
+                             "home_club_id": home, "away_club_id": away, "real_reference_score": score},
+                )
             # Only open, unrepresented matches can contribute to parallel points.
             # A human fixture retains the reference score for comparison only.
             if fx["state"] in ("open", "scheduled") and fx["result_source"] == "imported":
                 gate.submit_fixture_result_import(world_id=DEFAULT_WORLD_ID, fixture_id=fid,
                                                   home_goals=score[0], away_goals=score[1], provider=provider)
+                fx = store.get_fixture(fid)
+            # Replace demo attributions only in the projection, never overwrite an
+            # accepted match. Bind to its event so a later correction takes priority.
+            if (events is not None and fid not in verified and fx["accepted_source"] == "imported"
+                    and [fx["accepted_home_goals"], fx["accepted_away_goals"]] == score):
+                store.append_event(
+                    world_id=DEFAULT_WORLD_ID, event_type="league_stats_verified",
+                    aggregate_type="fixture", aggregate_id=fid, caused_by=provider,
+                    payload={"fixture_id": fid, "result_seq": fx["accepted_event_seq"],
+                             "events": [{"event_type": kind, "footballer_id": player}
+                                        for kind, player in events]},
+                )
     return ongoing
 
 
