@@ -2153,6 +2153,11 @@ kbd {
   accent-color: var(--gold-champ);
 }
 
+/* Keep Chromium from grouping the scoreboard into a full-screen HUD layer. */
+body.in-live-match .tv-scorebug {
+  will-change: transform;
+}
+
 /* Avoid recomputing four backdrop blurs over moving video on every frame. */
 body.in-live-match :is(.hud-mini-btn, .fifa-player-hud, .fifa-radar-wrap) {
   backdrop-filter: none;
