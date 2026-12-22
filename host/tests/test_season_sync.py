@@ -52,6 +52,38 @@ def test_only_final_unrepresented_matches_count_once(tmp_path, monkeypatch):
     assert again.get(ROOT + "/overview").json()["total_events"] == data["total_events"]
 
 
+def test_late_fixtures_use_takeover_round_for_points(monkeypatch):
+    client = TestClient(create_app(db_path=":memory:"))
+    assert client.post(ROOT + "/assignments", json={
+        "club_id": "chelsea", "participant_id": "part-che", "display_name": "Chris",
+        "effective_from_round": 30,
+    }).status_code == 200
+    before = client.get(ROOT + "/overview").json()
+    schedule = {
+        ("chelsea", "man-city"): (1, 13, "2026-12-05T15:00:00Z", "final", [2, 1]),
+        ("man-city", "chelsea"): (2, 30, "2027-03-20T15:00:00Z", "final", [0, 2]),
+    }
+    monkeypatch.setattr(pl, "fetch_schedule", lambda: ("test", schedule))
+    client.post(ROOT + "/sync-season").raise_for_status()
+    after = client.get(ROOT + "/overview").json()
+    fixtures = {f["id"]: f for f in after["fixtures"]}
+    assert fixtures["fix-mw13-che-mci"]["accepted_home_goals"] == 2
+    assert fixtures["fix-mw30-mci-che"]["result_source"] == "played_vs_cpu"
+    assert fixtures["fix-mw30-mci-che"]["accepted_away_goals"] is None
+    old = next(x for x in before["standings"] if x["club_id"] == "chelsea")
+    new = next(x for x in after["standings"] if x["club_id"] == "chelsea")
+    assert new["points"] == old["points"] + 3
+
+    # A second, earlier takeover refreshes open fixtures without moving Chelsea's boundary.
+    client.post(ROOT + "/assignments", json={
+        "club_id": "man-city", "participant_id": "part-mci", "display_name": "Morgan",
+        "effective_from_round": 14,
+    }).raise_for_status()
+    fixtures = {f["id"]: f for f in client.get(ROOT + "/overview").json()["fixtures"]}
+    assert fixtures["fix-mw15-liv-che"]["result_source"] == "imported"
+    assert fixtures["fix-mw30-mci-che"]["result_source"] == "played_vs_friend"
+
+
 def test_unavailable_provider_preserves_saved_world(monkeypatch):
     client = TestClient(create_app(db_path=":memory:"))
     before = client.get(ROOT + "/overview").json()

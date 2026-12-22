@@ -113,7 +113,9 @@ def apply_schedule(store: WorldLedgerStore, catalogue: ClubCatalogue, provider: 
                     competition_id=DEFAULT_LEAGUE_ID, round_no=week,
                     home_club_id=home, away_club_id=away, kickoff_utc=kickoff,
                     window_open_utc=start, window_close_utc=end,
-                    result_source=store.compute_advance_result_source(DEFAULT_WORLD_ID, home, away),
+                    result_source=store.compute_advance_result_source(
+                        DEFAULT_WORLD_ID, home, away, league_round=week,
+                    ),
                     caused_by=provider,
                 )
             fid = fx["id"]
