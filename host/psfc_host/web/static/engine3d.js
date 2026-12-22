@@ -14,7 +14,7 @@
 // 4. Zoomed-out EA FIFA 10–12 Tele Broadcast & Co-Op gantry cameras + live user zoom control.
 
 import * as THREE from "./vendor/three.module.js";
-import { dampBone } from "./bone_motion.js";
+import { dampBone, dampLimbTarget } from "./bone_motion.js";
 import { SoftwareBroadcast, usesSoftwareGL } from "./software_broadcast.js";
 import {
   BloomEffect,
@@ -2657,7 +2657,7 @@ function createJumbotronScoreboard(homeShort, awayShort, homeHex, awayHex) {
   };
 
   update(0, 0, "00:00", "KICK OFF");
-  return { tex, update };
+  return { tex, update, screens: [] };
 }
 
 function createGlowSpriteTexture() {
@@ -4608,8 +4608,8 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
     actor.footGoalR.copy(_tmpFootR);
   } else {
     const goalSmoothTime = 0.020 - 0.010 * locoWeight;
-    damp3(actor.footGoalL, _tmpFootL, Math.max(0.002, goalSmoothTime * (1 - pinWL)), dt);
-    damp3(actor.footGoalR, _tmpFootR, Math.max(0.002, goalSmoothTime * (1 - pinWR)), dt);
+    dampLimbTarget(actor.footGoalL, _tmpFootL, Math.max(0.002, goalSmoothTime * (1 - pinWL)), dt);
+    dampLimbTarget(actor.footGoalR, _tmpFootR, Math.max(0.002, goalSmoothTime * (1 - pinWR)), dt);
   }
   clampBodyPointWorldFloor(actor.footGoalL, ankleWorldFloorY, actor);
   clampBodyPointWorldFloor(actor.footGoalR, ankleWorldFloorY, actor);
@@ -5074,8 +5074,8 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
     actor.handGoalL.copy(_tmpHandL);
     actor.handGoalR.copy(_tmpHandR);
   } else {
-    damp3(actor.handGoalL, _tmpHandL, 0.018, dt);
-    damp3(actor.handGoalR, _tmpHandR, 0.018, dt);
+    dampLimbTarget(actor.handGoalL, _tmpHandL, 0.018, dt);
+    dampLimbTarget(actor.handGoalR, _tmpHandR, 0.018, dt);
   }
   clampBodyPointWorldFloor(actor.handGoalL, wristWorldFloorY, actor);
   clampBodyPointWorldFloor(actor.handGoalR, wristWorldFloorY, actor);
@@ -5524,6 +5524,7 @@ class GrassBladeField {
     this.mesh.frustumCulled = false;
 
     this.detailOffsets = new Float32Array(this.detailCount * 4);
+    this.detailYaw = new Float32Array(this.detailCount * 2);
     const dummy = new THREE.Object3D();
     const cLight = new THREE.Color("#43822c");
     const cDark = new THREE.Color("#2d631d");
@@ -5561,12 +5562,13 @@ class GrassBladeField {
       dummy.scale.setScalar(this.detailOffsets[j * 4 + 3]);
       dummy.updateMatrix();
       this.mesh.setMatrixAt(idx, dummy.matrix);
+      this.detailYaw[2*j] = dummy.matrix.elements[0]; // scale * cos(yaw)
+      this.detailYaw[2*j+1] = dummy.matrix.elements[8]; // scale * sin(yaw)
       cTmp.copy(cDark).lerp(cLight, rand());
       this.mesh.setColorAt(idx, cTmp);
     }
     this.mesh.instanceMatrix.needsUpdate = true;
     if (this.mesh.instanceColor) this.mesh.instanceColor.needsUpdate = true;
-    this.dummy = dummy;
     this.lastPatchX = 999;
     this.lastPatchZ = 999;
   }
@@ -5576,18 +5578,35 @@ class GrassBladeField {
     const snapX = Math.round(focusX / 1.5) * 1.5;
     const snapZ = Math.round(focusZ / 1.5) * 1.5;
     const sway = Math.sin(nowSec * 2.4) * 0.06;
-    const dummy = this.dummy;
+    const moved = this.lastPatchX !== snapX || this.lastPatchZ !== snapZ;
+    this.lastPatchX = snapX;
+    this.lastPatchZ = snapZ;
+    const cx = Math.cos(sway), sx = Math.sin(sway);
+    const cz = Math.cos(sway * 0.5), sz = Math.sin(sway * 0.5);
+    const matrices = this.mesh.instanceMatrix, m = matrices.array;
+    // Same scaled XYZ Euler transform as Object3D. Only the wind angles
+    // change each frame, and every tuft shares them.
     for (let j = 0; j < this.detailCount; j++) {
-      const b = j * 4;
-      const wx = Math.max(-this.halfL, Math.min(this.halfL, snapX + this.detailOffsets[b + 0]));
-      const wz = Math.max(-this.halfW, Math.min(this.halfW, snapZ + this.detailOffsets[b + 1]));
-      dummy.position.set(wx, 0.001, wz);
-      dummy.rotation.set(sway, this.detailOffsets[b + 2], sway * 0.5);
-      dummy.scale.setScalar(this.detailOffsets[b + 3]);
-      dummy.updateMatrix();
-      this.mesh.setMatrixAt(this.staticCount + j, dummy.matrix);
+      const i = (this.staticCount + j) * 16, b = j * 4;
+      const u = this.detailYaw[2*j], v = this.detailYaw[2*j+1];
+      const scale = this.detailOffsets[b+3];
+      m[i]   = u*cz;
+      m[i+1] = scale*cx*sz + sx*v*cz;
+      m[i+2] = scale*sx*sz - cx*v*cz;
+      m[i+4] = -u*sz;
+      m[i+5] = scale*cx*cz - sx*v*sz;
+      m[i+6] = scale*sx*cz + cx*v*sz;
+      m[i+8] = v;
+      m[i+9] = -sx*u;
+      m[i+10] = cx*u;
+      if (moved) {
+        m[i+12] = Math.max(-this.halfL, Math.min(this.halfL, snapX + this.detailOffsets[b]));
+        m[i+14] = Math.max(-this.halfW, Math.min(this.halfW, snapZ + this.detailOffsets[b+1]));
+      }
     }
-    this.mesh.instanceMatrix.needsUpdate = true;
+    matrices.clearUpdateRanges();
+    matrices.addUpdateRange(this.staticCount * 16, this.detailCount * 16);
+    matrices.needsUpdate = true;
   }
 }
 
@@ -6243,6 +6262,7 @@ function buildStadiumWorld(snapshot, maxAnisotropy, glowTex) {
     const screen = new THREE.Mesh(new THREE.PlaneGeometry(9.1, 3.32), jumboScreenMat);
     screen.position.z = 0.3;
     jGroup.add(screen);
+    jumbotron.screens.push(screen);
     stadium.add(jGroup);
   }
 
@@ -6567,6 +6587,7 @@ export class ClassicFifa3DEngine {
     this.qualityLevel = 0;
     this.qualityMode = "auto";
     this.qualityFrames = [];
+    this.qualityMissWindows = 0;
     this.broadcastCostMs = 0;
     this.qualityHoldUntil = 0;
     this.qualityRetryAt = 0;
@@ -6733,12 +6754,19 @@ export class ClassicFifa3DEngine {
   resize() {
     const w = Math.max(320, window.innerWidth);
     const h = Math.max(240, window.innerHeight);
-    this.renderer.setSize(w, h, false);
-    if (this.fullComposer) {
-      this.fullComposer.setSize(w, h);
-    }
+    const size = this.renderer.getSize(new THREE.Vector2());
+    if (size.x !== w || size.y !== h) this.renderer.setSize(w, h, false);
+    this._syncComposerSize();
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
+  }
+
+  _syncComposerSize() {
+    if (!this.composer) return;
+    const { width, height } = this.composer.inputBuffer;
+    if (width === this.canvas.width && height === this.canvas.height) return;
+    const size = this.renderer.getSize(new THREE.Vector2());
+    this.composer.setSize(size.x, size.y);
   }
 
   /**
@@ -6751,7 +6779,10 @@ export class ClassicFifa3DEngine {
     const q = QUALITY_LEVELS[lv];
     this.qualityLevel = lv;
     const dpr = window.devicePixelRatio || 1;
-    this.renderer.setPixelRatio(Math.min(dpr * q.scale, q.maxRatio));
+    // Three's setPixelRatio calls setSize even for an unchanged ratio.
+    // Avoid resetting the drawing buffer when only effects change.
+    const ratio = Math.min(dpr * q.scale, q.maxRatio);
+    if (ratio !== this.renderer.getPixelRatio()) this.renderer.setPixelRatio(ratio);
     const wantPost = q.post && !!this.fullComposer;
     if (wantPost) {
       this.composer = this.fullComposer;
@@ -6762,7 +6793,7 @@ export class ClassicFifa3DEngine {
       this.renderer.toneMappingExposure = 1.04;
     }
     if (this.keyLight) this.keyLight.castShadow = q.shadows;
-    this.resize();
+    this._syncComposerSize();
     if (typeof this.onQualityChange === "function") this.onQualityChange(lv, q.label);
   }
 
@@ -6770,6 +6801,7 @@ export class ClassicFifa3DEngine {
   setQualityMode(mode) {
     this.qualityMode = mode === "high" || mode === "low" ? mode : "auto";
     this.qualityFrames.length = 0;
+    this.qualityMissWindows = 0;
     if (this.qualityMode === "high") this.setQualityLevel(0);
     else if (this.qualityMode === "low") this.setQualityLevel(QUALITY_LEVELS.length - 1);
   }
@@ -6799,13 +6831,10 @@ export class ClassicFifa3DEngine {
   }
 
   /**
-   * Feed one frame's wall time (ms). When the typical frame over about a second is slower than
-   * QUALITY_DROP_MS the renderer drops a rung (two when it is under half speed), so a slow device
-   * loses image quality and keeps the pace of play. If three drops in a row buy less than 8% the
-   * drawing is not what is slow (a 30 Hz display, a busy CPU): the picture is put back and not
-   * lowered again unless frames get a quarter slower than that. After a long steady stretch it
-   * tries one rung up; a rung that cannot be held is given straight back and not retried for a
-   * growing interval, so the picture does not flip back and forth.
+   * Evaluate roughly one second of display intervals. During play allow
+   * the full ladder to escape half refresh, then hold a sustainable level.
+   * Menus try at most three ineffective reductions and periodically test
+   * higher settings with backoff. A capped display keeps its original detail.
    */
   noteFrameTime(ms, nowMs) {
     if (!(ms > 0) || ms > 1000) return;
@@ -6820,13 +6849,20 @@ export class ClassicFifa3DEngine {
     const sorted = fr.slice().sort((a, b) => a - b);
     const median = sorted[sorted.length >> 1];
     const slow = sorted[Math.floor(sorted.length * 0.9)];
-    const typical = sorted.length >= 20 && slow > 25 ? slow : median;
     fr.length = 0;
     if (this.qualityMode !== "auto" || nowMs < this.qualityHoldUntil) return;
+    const live = this.viewMode === "match";
+    // Two or more missed refreshes per second can hide below p90. Require
+    // consecutive windows so a single long task or camera cut is ignored.
+    const misses = live && sorted.length >= 20 && sorted[sorted.length - 2] > 25;
+    this.qualityMissWindows = misses ? this.qualityMissWindows + 1 : 0;
+    const typical = sorted.length >= 20 && slow > 25 ? slow :
+      this.qualityMissWindows >= 2 ? sorted[sorted.length - 2] : median;
     if (this.broadcastActive && sorted.length >= 10) {
-      this.broadcast.adapt(slow, this.broadcastCostMs);
+      this.broadcast.adapt(Math.max(typical, slow), this.broadcastCostMs, live);
     }
     const settle = () => {
+      this.qualityMissWindows = 0;
       this.qualityHoldUntil = nowMs + QUALITY_SETTLE_MS;
       this.qualityRetryAt = nowMs + this.qualityBackoffMs;
     };
@@ -6843,15 +6879,20 @@ export class ClassicFifa3DEngine {
       }
       this.qualityRaisedAt = -1;
       if (this.qualityFutileMs > 0 && typical <= this.qualityFutileMs * 1.25) return;
-      const helped = this.qualityDropStartMs > 0 && typical <= this.qualityDropStartMs * 0.92;
+      // A change from 30 to 50 fps can leave p90 at 33 ms. Compare
+      // actual throughput before undoing reductions that helped.
+      const cost = live ? this.frameMs : typical;
+      const helped = this.qualityDropStartMs > 0 && cost <= this.qualityDropStartMs * 0.92;
       if (!(this.qualityDropStartMs > 0) || helped) {
         // A new run of drops is measured from here; a later "no use" verdict comes back here.
-        this.qualityDropStartMs = typical;
+        this.qualityDropStartMs = cost;
         this.qualityDropFrom = this.qualityLevel;
         this.qualityDropCount = 0;
       }
       const to = this._qualityStep(this.qualityLevel, 1, typical > QUALITY_DROP_MS * 2 ? 2 : 1);
-      if (this.qualityDropCount >= 3 || (to === this.qualityLevel && this.qualityDropCount > 0)) {
+      // Vsync can mask GPU improvements until a frame fits in 16.7 ms.
+      // In a match, try the remaining settings before declaring a display cap.
+      if ((!live && this.qualityDropCount >= 3) || (to === this.qualityLevel && this.qualityDropCount > 0)) {
         this.qualityFutileMs = typical;
         this.qualityDropStartMs = 0;
         this.qualityDropCount = 0;
@@ -6869,7 +6910,8 @@ export class ClassicFifa3DEngine {
     this.qualityDropStartMs = 0;
     this.qualityDropCount = 0;
     if (this.qualityRaisedAt >= 0 && nowMs - this.qualityRaisedAt >= QUALITY_PROBATION_MS) this.qualityRaisedAt = -1;
-    // Wait for a stable 60 Hz cadence before spending more on graphics.
+    // Retry heavier shaders and larger render targets between matches.
+    if (live) return;
     if (this.broadcastActive && this.qualityLevel === QUALITY_LEVELS.length - 1) return;
     if (typical < QUALITY_RAISE_MS && this.qualityLevel > 0 && this.qualityRaisedAt < 0 && nowMs >= this.qualityRetryAt) {
       const to = this._qualityStep(this.qualityLevel, -1, 1);
@@ -7007,6 +7049,12 @@ export class ClassicFifa3DEngine {
     this.showcaseGroup.visible = mode === "showcase";
 
     if (mode !== prevMode) {
+      // The menus and the full pitch have different GPU workloads.
+      this.qualityFrames.length = 0;
+      this.qualityMissWindows = 0;
+      this.qualityFutileMs = 0;
+      this.qualityDropStartMs = 0;
+      this.qualityDropCount = 0;
       if (mode === "showcase") {
         this.camPos.set(0, 1.55, 6.65);
         this.camLook.set(0, 0.58, 0.15);
@@ -7197,6 +7245,11 @@ export class ClassicFifa3DEngine {
       // a starter's kit back from canvas or compact a new mesh mid-play.
       for (const actor of this.actors) this.broadcast.prepareAthlete(actor);
       this.broadcast.prepareAthlete(this.refereeActor);
+    } else {
+      // A starter outside the kickoff frustum may only be seen on the first
+      // breakaway. Upload all kit atlases before the match clock starts.
+      for (const actor of this.actors) this.renderer.initTexture(actor.bodyMesh.material.map);
+      this.renderer.initTexture(this.refereeActor.bodyMesh.material.map);
     }
   }
 
@@ -7395,21 +7448,10 @@ export class ClassicFifa3DEngine {
       const lead = live && currPacked[3] === 1 && p0[3] === 1 && currPacked[0] === p0[0] + 1
         ? fraction * SIM_TICK_S : 0;
 
-      const clockTicks = currPacked[1];
       phase = currPacked[3];
-      const hScore = currPacked[4];
-      const aScore = currPacked[5];
       pps = currPacked[6];
       const homeCtrl = currPacked[7];
       const awayCtrl = currPacked[8];
-
-      // The software renderer never samples the stadium video texture.
-      if (jumbotron && !this.broadcastActive) {
-        const totSec = Math.floor(clockTicks / 60);
-        const mm = String(Math.floor(totSec / 60)).padStart(2, "0");
-        const ss = String(totSec % 60).padStart(2, "0");
-        jumbotron.update(hScore, aScore, `${mm}:${ss}`, PHASE_BANNER_TEXT[phase] || "LIVE");
-      }
 
       const bx0 = p0[9] / 1000;
       const by0 = p0[10] / 1000;
@@ -8142,6 +8184,15 @@ export class ClassicFifa3DEngine {
     }
 
     this._updateSceneDetail(now);
+    // Avoid repainting and uploading an off-camera stadium clock. Check
+    // the current frustum so the score is fresh on the first frame of a cut.
+    if (currPacked && jumbotron && !(this.softwareGL && this.qualityLevel === QUALITY_LEVELS.length - 1) &&
+        jumbotron.screens.some(screen => this.viewFrustum.intersectsObject(screen))) {
+      const seconds = Math.floor(currPacked[1] / 60);
+      const mm = String(Math.floor(seconds / 60)).padStart(2, "0");
+      const ss = String(seconds % 60).padStart(2, "0");
+      jumbotron.update(currPacked[4], currPacked[5], `${mm}:${ss}`, PHASE_BANNER_TEXT[phase] || "LIVE");
+    }
     this._presentScene();
   }
 }

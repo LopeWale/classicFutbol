@@ -133,7 +133,6 @@ async function open(browser) {
   if (remain > 0) await wait(remain);
   const stampText = await page.evaluate(() => { const el = document.getElementById("build-stamp"); return el ? el.textContent : "(no stamp)"; });
   const rec = await page.evaluate(() => window.__rec);
-  await page.screenshot({ path: OUT.replace(/\.json$/, ".jpg"), type: "jpeg", quality: 80 }).catch(() => {});
   console.log("stamp: " + stampText);
   const ua = await page.evaluate(() => {
     const c = document.createElement("canvas"); const gl = c.getContext("webgl2");

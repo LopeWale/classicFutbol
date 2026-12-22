@@ -140,11 +140,13 @@ export class SoftwareBroadcast {
 
   // Called once per quality window. A single stall or a slow display
   // alone should not lower resolution. Recover more slowly than we step down.
-  adapt(slowFrameMs, renderMs) {
+  adapt(slowFrameMs, renderMs, live = false) {
     if (slowFrameMs > 25 && renderMs > 9) {
       this.pressure = Math.min(2, this.pressure + 1);
       this.stableWindows = 0;
-    } else if (this.pressure && slowFrameMs < 20 && renderMs < 7) {
+    } else if (!live && this.pressure && slowFrameMs < 20 && renderMs < 7) {
+      // Retrying a larger canvas reallocates the color and depth buffers.
+      // Keep a sustainable size through play, retry between matches.
       if (++this.stableWindows >= 6) {
         this.pressure--;
         this.stableWindows = 0;

@@ -38,3 +38,17 @@ export function dampBone(q, goal, smoothTime, dt) {
   v[3] -= radial*w;
   q.set(x, y, z, w);
 }
+
+// Four IK targets per athlete per frame. The three axes share a time
+// constant and velocity storage, including while a foot is planted.
+export function dampLimbTarget(point, goal, smoothTime, dt) {
+  const v = point.limbVelocity ??= new Float64Array(3);
+  const omega = 2 / Math.max(0.0001, smoothTime);
+  const t = omega * dt;
+  const decay = 1 / (1 + t + 0.48*t*t + 0.235*t*t*t);
+  point.set(
+    step(point.x, goal.x, v, 0, omega, decay, dt),
+    step(point.y, goal.y, v, 1, omega, decay, dt),
+    step(point.z, goal.z, v, 2, omega, decay, dt)
+  );
+}

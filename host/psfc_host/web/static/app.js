@@ -4061,9 +4061,11 @@ function resetSimInterpState() {
 // more than a second is the tab having been suspended, not a slow frame, and is not played back.
 const MAX_SIM_STEPS_PER_FRAME = 60;
 const SIM_CATCHUP_BUDGET_MS = 150;
-// A display callback can arrive a fraction of a millisecond early even
-// at a steady refresh rate. Bound the total borrowed time, not each delta.
+// A nominal 60 Hz Chrome clock advances by 16,666 us. Allow its drift
+// plus a small scheduling wobble, keeping the full signed time debt.
+// Sub-tick refreshes only need rounding tolerance (e.g. 8.3 + 8.3 ms).
 const FRAME_ROUNDING_MS = 1;
+const FRAME_JITTER_MS = 3;
 const FRAME_GAP_IS_SUSPEND_MS = 1000;
 let previousFrameStalled = false;
 let longestGapMs = 0;
@@ -4138,7 +4140,8 @@ function runFrame(nowMs) {
       // and keep the signed remainder so real clock drift is paid back.
       // Two 8.3 ms frames can also leave one tick just short at 120 Hz.
       const expected = Math.max(1, Math.round(frameDelta / SIM_STEP_MS));
-      const due = Math.abs(simAccumMs - expected * SIM_STEP_MS) <= FRAME_ROUNDING_MS
+      const tolerance = frameDelta >= SIM_STEP_MS - FRAME_JITTER_MS ? FRAME_JITTER_MS : FRAME_ROUNDING_MS;
+      const due = Math.abs(simAccumMs - expected * SIM_STEP_MS) <= tolerance
         ? expected : Math.floor(simAccumMs / SIM_STEP_MS);
       steps = Math.min(MAX_SIM_STEPS_PER_FRAME, Math.max(0, due));
       simAccumMs -= steps * SIM_STEP_MS;

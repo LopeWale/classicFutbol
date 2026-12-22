@@ -328,6 +328,17 @@ const { chromium } = require("playwright");
         const ticks = advance(step + (i % 300 === 298 ? -0.6 : i % 300 === 299 ? 0.6 : 0));
         if (ticks !== 1) jitter.push([i, ticks]);
       }
+      // Chromium's 16,666 us cadence slowly drifts relative to 1000/60.
+      // Combine it with rounded timestamps and a scheduling wobble every 5 s.
+      let prevTime = 0;
+      for (let i = 1; i <= 1800; i++) {
+        const time = Math.round(i * 166.66) / 10 - (i % 300 === 299 ? 1.5 : 0);
+        const ticks = advance(time - prevTime);
+        if (ticks !== 1) jitter.push([i, ticks]);
+        prevTime = time;
+      }
+      // Return to the exact 60 Hz timeline before testing replay.
+      advance(step + 1800 * step - prevTime);
       const lastTick = packed[0];
       document.getElementById("btn-hud-replay").click();
       frame(step);

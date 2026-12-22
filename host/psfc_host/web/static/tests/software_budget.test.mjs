@@ -20,6 +20,20 @@ test("software detail stays bounded and recovers only after sustained headroom",
   assert.equal(view.pressure, 0);
 });
 
+test("six good seconds never trigger repeated software canvas resizes during play", () => {
+  const view = Object.assign(Object.create(SoftwareBroadcast.prototype), {
+    pressure: 0, stableWindows: 0,
+  });
+  view.adapt(33, 12, true);
+  assert.equal(view.pressure, 1);
+  for (let i = 0; i < 60; i++) {
+    view.adapt(16.7, 5, true);
+    assert.equal(view.pressure, 1);
+  }
+  for (let i = 0; i < 6; i++) view.adapt(16.7, 5, false);
+  assert.equal(view.pressure, 0);
+});
+
 test("near-plane crossings cannot stretch an aim indicator across the pitch", () => {
   const segments = [];
   const vertices = [];

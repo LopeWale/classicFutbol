@@ -1,7 +1,7 @@
 // Browser checks for the pace of play and for starting up when things around the game are slow
 // or broken. Needs a running host (uvicorn psfc_host.api.app:app) and Playwright's Chromium.
 //
-//   node pace_checks.cjs <port|https://host> [ladder|api-down|api-slow|tap|switching|all]
+//   node pace_checks.cjs <port|https://host> [ladder|webgl|api-down|api-slow|tap|switching|all]
 //
 // ladder    the render-quality ladder, fed made-up frame times: a fast device keeps FULL, single
 //           long frames change nothing, a slow device settles and stays, a 30 Hz display is put
@@ -76,7 +76,7 @@ async function ladder(browser) {
         e.setQualityMode("auto"); e.setQualityLevel(0);
         Object.assign(e, { qualityHoldUntil: 0, qualityRetryAt: 0, qualityRaisedAt: -1, qualityRaisedFrom: 0,
           qualityBackoffMs: 20000, qualityDropStartMs: 0, qualityDropFrom: 0, qualityDropCount: 0,
-          qualityFutileMs: 0 });
+          qualityFutileMs: 0, qualityMissWindows: 0 });
         e.qualityFrames.length = 0;
       };
       // frameFor(level, tMs, frameIndex) -> ms; runs `seconds` of made-up time.
@@ -108,10 +108,35 @@ async function ladder(browser) {
       // Very slow at every rung (this build machine's software renderer).
       const sw = [500, 500, 500, 420, 300, 200, 150];
       out.software = run(120, (lv) => sw[lv]);
-      fresh();
+      // Simulate a laptop GPU which only escapes half refresh after shadows
+      // are off. A 2x display can spend three reductions stuck at 30 fps.
+      e.viewMode = "match";
+      e.broadcastActive = false;
+      out.halfRefresh = run(120, lv => lv < 4 ? 33.3 : 16.7);
+      out.partial = run(120, (lv, t, i) => lv < 4 || i % 5 === 0 ? 33.3 : 16.7);
+      out.sparse = run(120, (lv, t, i) => lv === 0 && i % 22 === 0 ? 33.3 : 16.7);
+      out.isolated = run(120, (lv, t, i) => i % 300 === 299 ? 33.3 : 16.7);
+      out.burst = run(120, (lv, t, i) => i < 5 ? 33.3 : 16.7);
+      out.stable = run(120, (lv, t) => t < 1500 && lv === 0 ? 33.3 : 16.7);
+      e.setQualityLevel(2);
+      let resizes = 0;
+      const resize = e.renderer.setSize.bind(e.renderer);
+      e.renderer.setSize = (...args) => { resizes++; resize(...args); };
+      for (const lv of [3, 4, 3, 2]) e.setQualityLevel(lv);
+      out.resizes = resizes;
+      e.setQualityLevel(6);
+      e.setQualityLevel(0);
+      out.size = [e.canvas.width, e.canvas.height, e.composer.inputBuffer.width, e.composer.inputBuffer.height];
       return out;
     });
     const tag = `dpr ${dpr}`;
+    check(`${tag}: live play escapes a 30 fps plateau and holds`, res.halfRefresh.level === 4 && res.halfRefresh.changes <= 4, JSON.stringify(res.halfRefresh));
+    check(`${tag}: 50 fps is not mistaken for a 30 Hz cap`, res.partial.level === 4, JSON.stringify(res.partial));
+    check(`${tag}: repeated missed refreshes below p90 are handled`, res.sparse.changes === 1, JSON.stringify(res.sparse));
+    check(`${tag}: no graphics churn for isolated misses or a short burst`, !res.isolated.changes && !res.burst.changes);
+    check(`${tag}: no expensive upgrades during play`, res.stable.changes === 1, JSON.stringify(res.stable));
+    check(`${tag}: post and shadow switches keep the drawing buffer`, res.resizes === 0, String(res.resizes));
+    check(`${tag}: returning from low restores full buffer resolution`, res.size.every((v,i) => v === (i%2 ? 540 : 960)*dpr), String(res.size));
     check(`${tag}: 60 fps for 2 min keeps FULL`, res.fast.level === 0 && res.fast.changes === 0, JSON.stringify(res.fast));
     check(`${tag}: 144 fps for 2 min keeps FULL`, res.hz144.level === 0 && res.hz144.changes === 0, JSON.stringify(res.hz144));
     check(`${tag}: a 350 ms hitch every 5 s keeps FULL`, res.hitches.level === 0 && res.hitches.changes === 0, JSON.stringify(res.hitches));
@@ -123,6 +148,66 @@ async function ladder(browser) {
     check(`${tag}: a rung that cannot be held is given straight back, tried at most 3 times in 10 min`, res.cliff.level === 4 && res.cliff.changes <= 8, JSON.stringify(res.cliff));
     check(`${tag}: very slow device reaches the lowest rung within 2 min`, res.software.level === 6, JSON.stringify(res.software));
     await ctx.close();
+  }
+}
+
+// Exercise real WebGL submission, even on a CI host that defaults to the
+// software broadcast. This is a correctness check, not a GPU timing test.
+async function webgl(browser) {
+  const page = await browser.newPage({ viewport: { width: 640, height: 360 } });
+  try {
+    await page.addInitScript(() => {
+      localStorage.clear();
+      window.requestAnimationFrame = cb => { window.nextFrame = cb; };
+    });
+    await page.goto(URL);
+    const wait = { polling: 50, timeout: 90000 };
+    await page.waitForFunction(() => window.__psfcDiagnostics?.engine3d.actors.length, null, wait);
+    await page.evaluate(() => {
+      const e = window.__psfcDiagnostics.engine3d;
+      e.softwareGL = false;
+      e.setQualityLevel(4);
+      document.getElementById("btn-pm-kickoff").click();
+    });
+    await page.waitForFunction(() => !document.getElementById("screen-match").hidden, null, wait);
+    const result = await page.evaluate(() => {
+      const e = window.__psfcDiagnostics.engine3d;
+      const players = [...e.actors, e.refereeActor];
+      const ready = players.filter(a => {
+        const map = a.bodyMesh.material.map;
+        return e.renderer.properties.get(map).__version === map.version;
+      }).length;
+      const field = e.stadiumData.grassField;
+      const attr = field.mesh.instanceMatrix;
+      const ref = new e.scene.constructor();
+      let maxError = 0;
+      // Same patch with wind, then jump to the pitch boundary.
+      for (const [x,z,t] of [[0,0,0.1], [0.3,-0.3,0.5], [21,12,1.9]]) {
+        field.updateFocus(x,z,t);
+        const sway = Math.sin(t * 2.4) * 0.06;
+        for (let j = 0; j < field.detailCount; j++) {
+          const [dx,dz,yaw,scale] = field.detailOffsets.subarray(j*4, j*4+4);
+          ref.position.set(Math.max(-field.halfL, Math.min(field.halfL, Math.round(x/1.5)*1.5+dx)),
+            0.001, Math.max(-field.halfW, Math.min(field.halfW, Math.round(z/1.5)*1.5+dz)));
+          ref.rotation.set(sway,yaw,sway*0.5);
+          ref.scale.setScalar(scale);
+          ref.updateMatrix();
+          for (let k = 0; k < 16; k++) {
+            maxError = Math.max(maxError, Math.abs(ref.matrix.elements[k] - attr.array[(field.staticCount+j)*16+k]));
+          }
+        }
+      }
+      const range = attr.updateRanges.length === 1 && attr.updateRanges[0].start === field.staticCount*16 &&
+        attr.updateRanges[0].count === field.detailCount*16;
+      window.nextFrame(performance.now());
+      const gl = e.renderer.getContext();
+      return { ready, maxError, range, calls: e.renderer.info.render.calls, error: gl.getError() };
+    });
+    check("5v5 starters and referee kits uploaded before first frame", result.ready === 11, String(result.ready));
+    check("grass transforms match Three.js and exclude static uploads", result.maxError < 0.00001 && result.range, String(result.maxError));
+    check("WebGL submits the match without errors", result.calls > 0 && !result.error, JSON.stringify(result));
+  } finally {
+    await page.close();
   }
 }
 
@@ -295,7 +380,7 @@ async function switching(browser) {
 
 (async () => {
   const browser = await chromium.launch(LAUNCH);
-  const run = { ladder, "api-down": apiDown, "api-slow": apiSlow, tap, switching };
+  const run = { ladder, webgl, "api-down": apiDown, "api-slow": apiSlow, tap, switching };
   for (const [name, fn] of Object.entries(run)) {
     if (WHICH !== "all" && WHICH !== name) continue;
     console.log(`== ${name}`);
