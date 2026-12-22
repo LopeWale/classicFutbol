@@ -117,3 +117,39 @@ def test_invalid_schedule_rejected_before_import(bad, monkeypatch):
     rows[0].update(bad)
     with pytest.raises(ValueError):
         pl.normalize(rows)
+
+
+def test_postgres_workers_keep_points_and_reject_stale_writes(monkeypatch):
+    import os
+    import uuid
+    import psycopg
+    from psfc_host.ledger.postgres import WorldSnapshots
+
+    url = os.getenv("PSFC_TEST_DATABASE_URL")
+    if not url:
+        pytest.skip("Requires a disposable PostgreSQL database")
+    branch = "test-" + uuid.uuid4().hex
+    monkeypatch.delenv("PSFC_DB_PATH", raising=False)
+    monkeypatch.setenv("PSFC_DATABASE_URL", url)
+    monkeypatch.setenv("VERCEL_ENV", "preview")
+    monkeypatch.setenv("VERCEL_GIT_COMMIT_REF", branch)
+    snapshots = WorldSnapshots(url, "preview/" + branch)
+    first = TestClient(create_app())
+    before = first.get(ROOT + "/overview").json()
+    revision, stale = snapshots.load(b"")
+    try:
+        monkeypatch.setattr(pl, "fetch_schedule", lambda: ("test", {
+            ("chelsea", "man-city"): (1, 13, "2026-12-05T15:00:00Z", "final", [2, 1]),
+        }))
+        assert first.post(ROOT + "/sync-season").json()["available"]
+        assert not snapshots.save(revision, stale)
+        second = TestClient(create_app())
+        assert second.post(ROOT + "/sync-season").json()["available"]
+        after = second.get(ROOT + "/overview").json()
+        def points(data):
+            return next(row["points"] for row in data["standings"] if row["club_id"] == "chelsea")
+        assert points(after) == points(before) + 3
+    finally:
+        stale.close()
+        with psycopg.connect(url) as db:
+            db.execute("DELETE FROM psfc_world_snapshot WHERE name=%s", (snapshots.name,))

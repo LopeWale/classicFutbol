@@ -9,6 +9,9 @@ from pathlib import Path
 from urllib.parse import quote
 from typing import Any
 
+import psycopg
+from starlette.concurrency import run_in_threadpool
+from fastapi.responses import JSONResponse
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -24,6 +27,7 @@ from psfc_host.ingest.premier_league import SeasonSync
 from psfc_host.ingest.proposal_gate import ProposalGate
 from psfc_host.ledger.projections import project_player_stats, project_standings
 from psfc_host.ledger.store import WorldLedgerStore
+from psfc_host.ledger.postgres import RequestServices, WorldSnapshots
 from psfc_host.match.lobby import OnlineLobbyService
 from psfc_host.match.relay import MatchInputRelayRecorder
 from psfc_host.match.validator import (
@@ -277,9 +281,21 @@ def create_app(
         ),
     )
 
-    state_holder: dict[str, Any] = {}
+    # An explicit local path always wins, including isolated tests and Docker.
+    remote = None
+    if db_path is None and not os.environ.get("PSFC_DB_PATH"):
+        url = os.environ.get("PSFC_DATABASE_URL")
+        if url:
+            name = os.environ.get("VERCEL_ENV", "local")
+            if name == "preview":
+                name += "/" + os.environ.get("VERCEL_GIT_COMMIT_REF", "preview")
+            remote = WorldSnapshots(url, name)
+    state_holder = RequestServices() if remote else {}
+    ephemeral = bool(os.environ.get("VERCEL") and not remote and str(resolved_db).startswith("/tmp/"))
 
     def _is_demo_reset_enabled() -> bool:
+        if remote or os.environ.get("VERCEL"):
+            return False
         if enable_demo_reset is not None:
             return enable_demo_reset
         if os.environ.get("PSFC_ENV", "development").lower() == "production":
@@ -288,8 +304,7 @@ def create_app(
             return os.environ["PSFC_ENABLE_DEMO_RESET"].lower() in ("1", "true", "yes")
         return str(resolved_db) in (":memory:", "/tmp/psfc_world.db")
 
-    def _init_services() -> None:
-        store = WorldLedgerStore(resolved_db)
+    def _init_services(store: WorldLedgerStore) -> None:
         catalogue = ClubCatalogue()
         gate = ProposalGate(store, catalogue)
         sessions = MatchSessionService(store, catalogue)
@@ -330,7 +345,37 @@ def create_app(
         state_holder["relay"] = relay
         state_holder["competition_engine"] = competition_engine
 
-    _init_services()
+    if remote is None:
+        _init_services(WorldLedgerStore(resolved_db))
+    else:
+        state_holder.current.set({})
+        seed = WorldLedgerStore()
+        _init_services(seed)
+        initial = seed.conn.serialize()
+        seed.close()
+
+        @app.middleware("http")
+        async def persistent_world(request, call_next):
+            if not request.url.path.startswith("/api/") or request.url.path in ("/api/health", "/api/build"):
+                return await call_next(request)
+            token = state_holder.current.set({})
+            store = None
+            try:
+                revision, store = await run_in_threadpool(remote.load, initial)
+                await run_in_threadpool(_init_services, store)
+                response = await call_next(request)
+                if response.status_code < 400 and store.conn.total_changes:
+                    if not await run_in_threadpool(remote.save, revision, store):
+                        season_sync.next_check = 0
+                        return JSONResponse({"detail": "Season changed elsewhere. Refresh and retry."}, status_code=409)
+                return response
+            except psycopg.Error:
+                season_sync.next_check = 0
+                return JSONResponse({"detail": "Season storage unavailable. Retry later."}, status_code=503)
+            finally:
+                if store is not None:
+                    store.close()
+                state_holder.current.reset(token)
 
     def _world_catalogue(world_id: str | None) -> ClubCatalogue:
         store: WorldLedgerStore = state_holder["store"]
@@ -368,7 +413,8 @@ def create_app(
             "status": "ok",
             "gameplay_version": GAMEPLAY_VERSION,
             "default_format": "5v5 (4 outfield + 1 GK)",
-            "replay_verifier_ready": replay_ok,
+            "replay_verifier_ready": replay_ok or (STATIC_DIR / "wasm/psfc_wasm.wasm").is_file(),
+            "season_storage": "postgres" if remote else "temporary" if ephemeral else "sqlite",
             "replay_binary": replay_path,
             "wasm_client_ready": wasm_ok,
         }
@@ -485,6 +531,7 @@ def create_app(
 
         return {
             "world": world,
+            "temporary_storage": ephemeral,
             "competitions": store.list_competitions(world_id),
             "clubs": list(clubs.values()),
             "rosters": rosters,

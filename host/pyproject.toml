@@ -5,8 +5,10 @@ description = "Parallel Season FC authoritative world host, event-sourced ledger
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.110.0",
+    "psycopg[binary]>=3.2,<4",
     "pydantic>=2.7.0",
     "uvicorn>=0.29.0",
+    "wasmtime>=30,<40",
 ]
 
 [project.optional-dependencies]

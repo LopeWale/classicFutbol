@@ -551,3 +551,23 @@ def test_browser_wasm_client_routes_serve_bundle() -> None:
     r_wasm = client.get("/wasm/psfc_wasm.wasm")
     assert r_wasm.status_code == 200
     assert r_wasm.content[:4] == b"\x00asm"
+
+
+def test_serverless_verifier_rejects_altered_input_and_stale_checkpoint(monkeypatch):
+    from psfc_host.match import validator
+    snapshot = ClubCatalogue().build_fixture_snapshot(
+        "wasm-verify", "man-utd", "arsenal", seed=33, format_name="5v5", half_duration_ticks=120,
+    )
+    log = _simulate_frames_for_snapshot(snapshot)
+    service = validator.MatchSessionService(WorldLedgerStore(), ClubCatalogue())
+    def missing():
+        raise FileNotFoundError()
+    monkeypatch.setattr(validator, "resolve_replay_binary", missing)
+    report = service.run_replay_verifier(snapshot, dict(log, claimed_score=[99, 99]))
+    assert report["finished"] and report["score"] == log["claimed_score"]
+    for changes in ({"frames_hex": "00" * (60 * 16) + log["frames_hex"][60 * 32:]},
+                    {"claimed_final_hash_hex": "bad"},
+                    {"hash_checkpoints": [{"tick": 60, "hash_hex": "bad"}]},
+                    {"frames_hex": log["frames_hex"][:-1]}):
+        with pytest.raises(validator.ReplayValidationError):
+            service.run_replay_verifier(snapshot, {**log, **changes})
