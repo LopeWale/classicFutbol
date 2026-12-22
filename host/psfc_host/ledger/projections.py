@@ -125,9 +125,9 @@ def project_standings(
             "form": [],
         }
 
-    # Compute Real-World reference points from league `fixture_created` real_reference_score
+    # Each reference score is recorded once, either at creation or after full time.
     for ev in events:
-        if ev["type"] == "fixture_created":
+        if ev["type"] in ("fixture_created", "real_result_recorded"):
             pl = ev["payload"]
             if pl.get("stage", "league") != "league":
                 continue

@@ -20,6 +20,7 @@ from psfc_host.community.appointments import AppointmentService
 from psfc_host.community.cartridge import CartridgeSyncService
 from psfc_host.competition.engine import CompetitionEngine
 from psfc_host.ingest.adapters import ProviderFeedAdapter
+from psfc_host.ingest.premier_league import SeasonSync
 from psfc_host.ingest.proposal_gate import ProposalGate
 from psfc_host.ledger.projections import project_player_stats, project_standings
 from psfc_host.ledger.store import WorldLedgerStore
@@ -439,6 +440,18 @@ def create_app(
     def get_proposals(world_id: str) -> dict[str, Any]:
         gate: ProposalGate = state_holder["gate"]
         return {"world_id": world_id, "proposals": gate.list_proposals(world_id)}
+
+    season_sync = SeasonSync()
+
+    @app.post("/api/worlds/{world_id}/sync-season")
+    def sync_season(world_id: str) -> dict[str, Any]:
+        store = state_holder["store"]
+        if world_id != DEFAULT_WORLD_ID or not any(
+            w["id"] == world_id and w["season_label"] == "2026/27" and w["status"] == "active"
+            for w in store.list_worlds()
+        ):
+            raise HTTPException(status_code=409, detail="No live feed for this world")
+        return season_sync.refresh(store, state_holder["catalogue"])
 
     @app.get("/api/worlds/{world_id}/overview")
     def get_world_overview(world_id: str) -> dict[str, Any]:
@@ -1057,6 +1070,7 @@ def create_app(
         store.reset_world_for_demo(world_id)
         fresh_catalogue = ClubCatalogue()
         ensure_demo_world(store, fresh_catalogue)
+        season_sync.next_check = 0
         state_holder["catalogue"] = fresh_catalogue
         state_holder["gate"] = ProposalGate(store, fresh_catalogue)
         state_holder["sessions"] = MatchSessionService(store, fresh_catalogue)

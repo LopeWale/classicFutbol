@@ -7403,7 +7403,8 @@ export class ClassicFifa3DEngine {
       const homeCtrl = currPacked[7];
       const awayCtrl = currPacked[8];
 
-      if (jumbotron) {
+      // The software renderer never samples the stadium video texture.
+      if (jumbotron && !this.broadcastActive) {
         const totSec = Math.floor(clockTicks / 60);
         const mm = String(Math.floor(totSec / 60)).padStart(2, "0");
         const ss = String(totSec % 60).padStart(2, "0");

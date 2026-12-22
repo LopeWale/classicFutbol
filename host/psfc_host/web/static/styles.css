@@ -1298,6 +1298,7 @@ kbd {
 
 .comp-pills {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -1336,6 +1337,13 @@ kbd {
   letter-spacing: 0.04em;
 }
 
+#season-feed {
+  color: var(--text-secondary);
+  background: var(--glass-dark);
+  padding: 6px 12px;
+  border-left: 3px solid var(--gold-champ);
+}
+
 .season-fixtures-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
@@ -1343,6 +1351,8 @@ kbd {
 }
 
 .fixture-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 106px;
   background: rgba(13, 23, 42, 0.88);
   border: 1px solid rgba(255, 255, 255, 0.1);
   border-radius: 6px;

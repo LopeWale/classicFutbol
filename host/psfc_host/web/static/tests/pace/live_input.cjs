@@ -321,12 +321,29 @@ const { chromium } = require("playwright");
       };
       const rounded = Array.from({ length: 60 }, (_, i) => advance([16.6, 16.7, 16.7][i % 3]));
       const highHz = Array.from({ length: 120 }, (_, i) => advance([8.3, 8.3, 8.4][i % 3]));
+      // A slightly early callback followed by a late one every five seconds.
+      // Keep a full replay ring wrapping throughout the live 5v5 match.
+      const jitter = [];
+      for (let i = 0; i < 1200; i++) {
+        const ticks = advance(step + (i % 300 === 298 ? -0.6 : i % 300 === 299 ? 0.6 : 0));
+        if (ticks !== 1) jitter.push([i, ticks]);
+      }
+      const lastTick = packed[0];
+      document.getElementById("btn-hud-replay").click();
+      frame(step);
+      const playbackTick = packed[0];
+      document.getElementById("btn-replay-exit").click();
+      frame(step);
+      const resumeTick = packed[0];
       const fast = Array.from({ length: 120 }, () => advance(16.5));
       const suspend = advance(2000);
-      return { stride, halfStride, orbit, cuts, culled, prepared, recovered, rounded, highHz, fast, suspend, weatherRestored, logLength, sizes, release, sequentialKeys, simultaneousKeys, separated, disconnected, resumed, power, wire, setting, occlusion, visible, restartGuide, coverage, projectionError, restored, start, middle, phase, catchupPolls, catchupTicks, motion, ball, restart, distant, close };
+      return { jitter, lastTick, playbackTick, resumeTick, stride, halfStride, orbit, cuts, culled, prepared, recovered, rounded, highHz, fast, suspend, weatherRestored, logLength, sizes, release, sequentialKeys, simultaneousKeys, separated, disconnected, resumed, power, wire, setting, occlusion, visible, restartGuide, coverage, projectionError, restored, start, middle, phase, catchupPolls, catchupTicks, motion, ball, restart, distant, close };
     });
     const { rounded, highHz, fast, ...details } = result;
     console.log(details);
+    assert.deepEqual(result.jitter, [], "periodic display jitter repeated or doubled a simulation tick");
+    assert.equal(result.playbackTick, result.lastTick - 178, "replay wrapped out of order");
+    assert.equal(result.resumeTick, result.lastTick + 1, "replay changed the live clock");
     assert.ok(result.orbit, "orbit replay fell through to software WebGL");
     assert.ok(result.stride > 0 && Math.abs(result.stride - 2 * result.halfStride) < 1e-6);
     assert.ok(result.cuts.every(Boolean), "lost the ball or controlled player after a camera cut");

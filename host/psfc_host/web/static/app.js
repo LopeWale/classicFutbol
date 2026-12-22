@@ -392,6 +392,10 @@ let focusedBladeIdx = 0;
 let activeWorldId = DEFAULT_WORLD_ID;
 let activeCompFilter = "all";
 let latestOverview = null;
+let feedStatus = null;
+let feedRequest = null;
+let seasonTimer;
+let overviewRevision = 0;
 let currentSnapshot = null;
 let isAttractMatch = true;
 let matchSessionSeq = 0;
@@ -471,7 +475,9 @@ const contextPassLatches = [createContextPassLatch(), createContextPassLatch()];
 let lastPrimaryInputKind = "keyboard";
 let lastPrimaryPadIndex = 0;
 
+let controlRevision = 0;
 function saveControlProfile() {
+  controlRevision++;
   try {
     // Persist the canonical snake_case schema form (sanitizeControlProfile reads both spellings)
     localStorage.setItem(CONTROL_PROFILE_STORAGE_KEY, JSON.stringify(profileToCanonical(controlProfile)));
@@ -520,7 +526,25 @@ function enqueueControlSettingsSync() {
 }
 
 // Instant Replay Theater
-let replayBuffer = [];
+// Keep one copy per replay slot. The oldest slot is always well outside
+// the previous/current pair used for interpolation when we recycle it.
+const replayBuffer = [];
+let replayHead = 0;
+function recordReplayFrame(words) {
+  if (replayBuffer.length < REPLAY_CAPACITY) {
+    const frame = new Int32Array(words);
+    replayBuffer.push(frame);
+    return frame;
+  }
+  let frame = replayBuffer[replayHead];
+  if (frame.length !== words.length) frame = replayBuffer[replayHead] = new Int32Array(words.length);
+  frame.set(words);
+  replayHead = (replayHead + 1) % REPLAY_CAPACITY;
+  return frame;
+}
+function replayFrame(index) {
+  return replayBuffer[(replayHead + index) % REPLAY_CAPACITY];
+}
 let replayActive = false;
 let replayCursor = 0.0;
 let replayCamIdx = 0;
@@ -596,6 +620,9 @@ function navigateTo(screen) {
   });
 
   const topbar = document.getElementById("console-topbar");
+  clearTimeout(seasonTimer);
+  if (screen === "season" || screen === "menu") refreshLiveSeason();
+
   const showTopbar = screen !== "title" && screen !== "match";
   topbar.hidden = !showTopbar;
   if (showTopbar) {
@@ -2679,7 +2706,8 @@ function setupLiveMatchHud(snapshot, contextLabel) {
   isAttractMatch = false;
   paused = false;
   fulltimeShown = false;
-  replayBuffer = [];
+  replayBuffer.length = replayHead = 0;
+  longestGapMs = lateFrames = 0;
   replayActive = false;
   goalBannerTicks = 0;
   lastShootoutScore = null;
@@ -2780,7 +2808,6 @@ async function launchSelectedMatch() {
     };
     const etTag = payload.snapshot.rules.extra_time_enabled ? " · ET + PENS" : "";
     setupLiveMatchHud(payload.snapshot, `OFFICIAL ${fx.stageLabel} · ${payload.snapshot.format.name}${etTag}`);
-    refreshWorldOverview();
     return;
   }
 
@@ -3604,6 +3631,7 @@ function setHudText(id, text) {
   if (node.textContent !== text) node.textContent = text;
 }
 
+const cornerCache = [{}, {}];
 function updatePlayerCornerHuds(packed) {
   if (!currentSnapshot) return;
   const pps = packed[6];
@@ -3638,6 +3666,12 @@ function updatePlayerCornerHuds(packed) {
 
     const team = side === 0 ? currentSnapshot.home : currentSnapshot.away;
     const member = team.starters && team.starters[ctrlIdx];
+    const cache = cornerCache[side];
+    if (cache.member === member && cache.shirt === shirt && cache.flags === flags && cache.cue === cueWord) return;
+    cache.member = member;
+    cache.shirt = shirt;
+    cache.flags = flags;
+    cache.cue = cueWord;
     const surname = member && member.name ? member.name.trim().split(/\s+/).slice(-1)[0].toUpperCase() : `PLAYER ${shirt}`;
 
     setHudText(`hud-${prefix}-num`, String(shirt));
@@ -3671,15 +3705,9 @@ function updatePlayerCornerHuds(packed) {
   updateCorner(1, awayCtrl, "away");
 }
 
-function drawPitchRadar(packed) {
-  if (!currentSnapshot) return;
-  const W = radarCanvas.width;
-  const H = radarCanvas.height;
-  const halfL = currentSnapshot.format.pitch_length_mm / 2000;
-  const halfW = currentSnapshot.format.pitch_width_mm / 2000;
-
-  radarCtx.clearRect(0, 0, W, H);
-
+const radarBase = document.createElement("canvas");
+let radarPitch;
+function drawRadarBase(radarCtx, W, H, halfL, halfW) {
   // Alternating botanical mower stripes (`IMG_0350.webp`!)
   const stripes = 8;
   const sw = (W - 8) / stripes;
@@ -3708,7 +3736,6 @@ function drawPitchRadar(packed) {
   radarCtx.strokeRect(W - 4 - boxW, (H - boxH) * 0.5, boxW, boxH);
 
   const mapX = (wx) => 4 + ((wx + halfL) / (halfL * 2)) * (W - 8);
-  const mapY = (wy) => 4 + ((wy + halfW) / (halfW * 2)) * (H - 8);
 
   if ((currentSnapshot.format.players_per_side || 5) <= 6) {
     radarCtx.save();
@@ -3724,6 +3751,27 @@ function drawPitchRadar(packed) {
     }
     radarCtx.restore();
   }
+}
+
+function drawPitchRadar(packed) {
+  if (!currentSnapshot) return;
+  const W = radarCanvas.width;
+  const H = radarCanvas.height;
+  const halfL = currentSnapshot.format.pitch_length_mm / 2000;
+  const halfW = currentSnapshot.format.pitch_width_mm / 2000;
+
+  // The markings and stripes only change on a new pitch or radar resize.
+  if (radarPitch !== currentSnapshot.format || radarBase.width !== W || radarBase.height !== H) {
+    radarPitch = currentSnapshot.format;
+    radarBase.width = W;
+    radarBase.height = H;
+    drawRadarBase(radarBase.getContext("2d"), W, H, halfL, halfW);
+  }
+  radarCtx.clearRect(0, 0, W, H);
+  radarCtx.drawImage(radarBase, 0, 0);
+  const mapX = (wx) => 4 + ((wx + halfL) / (halfL * 2)) * (W - 8);
+  const mapY = (wy) => 4 + ((wy + halfW) / (halfW * 2)) * (H - 8);
+
 
   const kits = engine3d.stadiumData ? engine3d.stadiumData.kits : null;
   const homeCol = kits ? kits.homeOutfield.shirt : "#ef4444";
@@ -3924,7 +3972,9 @@ function updateHudPromptStrip(packed) {
     ctx: sideAttackingFromPacked(packed, r.side) ? "attack" : "defense",
     family: promptFamilyForSlot(r.slot),
   }));
-  const key = JSON.stringify([resolved, controlProfile.attack, controlProfile.defense]);
+  // Bindings change on profile edits, not on every rendered frame.
+  const key = [controlRevision, sideMode, resolved[0].ctx, resolved[0].family,
+    resolved[1]?.ctx, resolved[1]?.family].join("|");
   if (key === hudPromptCacheKey && !strip.hidden) return;
   hudPromptCacheKey = key;
   strip.innerHTML = "";
@@ -4011,9 +4061,13 @@ function resetSimInterpState() {
 // more than a second is the tab having been suspended, not a slow frame, and is not played back.
 const MAX_SIM_STEPS_PER_FRAME = 60;
 const SIM_CATCHUP_BUDGET_MS = 150;
-const FRAME_ROUNDING_MS = 0.2;
+// A display callback can arrive a fraction of a millisecond early even
+// at a steady refresh rate. Bound the total borrowed time, not each delta.
+const FRAME_ROUNDING_MS = 1;
 const FRAME_GAP_IS_SUSPEND_MS = 1000;
 let previousFrameStalled = false;
+let longestGapMs = 0;
+let lateFrames = 0;
 
 function mainLoop(nowMs) {
   // One hardware sample per display frame, including multi-tick catch-up.
@@ -4030,6 +4084,10 @@ function mainLoop(nowMs) {
 
 function runFrame(nowMs) {
   const rawDelta = Math.max(0, nowMs - lastLoopMs);
+  if (currentScreen === "match" && !paused && rawDelta > 25 && rawDelta <= FRAME_GAP_IS_SUSPEND_MS) {
+    longestGapMs = Math.max(longestGapMs, rawDelta);
+    lateFrames++;
+  }
   const frameDelta = rawDelta > FRAME_GAP_IS_SUSPEND_MS ? SIM_STEP_MS : rawDelta;
   lastLoopMs = nowMs;
   // A single suspend must not lower quality. Repeated slow frames in a
@@ -4053,14 +4111,14 @@ function runFrame(nowMs) {
       const rAlpha = Math.max(0, Math.min(1, replayCursor - idx0));
       const camMode = REPLAY_CAM_MODES[replayCamIdx];
       engine3d.renderFrame(
-        replayBuffer[idx1],
+        replayFrame(idx1),
         {
           active: true,
           camMode,
           playbackRate: REPLAY_RATE,
           orbitAngle: replayCursor * 0.025 + 0.65,
         },
-        replayBuffer[idx0],
+        replayFrame(idx0),
         rAlpha, false, nowMs
       );
       replayCursor += (frameDelta / SIM_STEP_MS) * REPLAY_RATE;
@@ -4171,15 +4229,12 @@ function runFrame(nowMs) {
           wasm.sim_tick(hIn.mx, hIn.my, hIn.ax, hIn.ay, hBtns, aIn.mx, aIn.my, aIn.ax, aIn.ay, aBtns);
           const subPacked = readPackedState();
           if (subPacked) {
-            currSimPacked = new Int32Array(subPacked);
+            currSimPacked = subPacked[3] === 12 ? new Int32Array(subPacked) : recordReplayFrame(subPacked);
             if (simInterpPairBroken(prevSimPacked, currSimPacked)) {
               prevSimPacked = currSimPacked;
             }
           }
           if (subPacked && subPacked[3] !== 12) {
-            if (replayBuffer.length >= REPLAY_CAPACITY) replayBuffer.shift();
-            // currSimPacked is already an immutable copy outside WASM memory.
-            replayBuffer.push(currSimPacked);
             if (subPacked[15] === 0) {
               if (subPacked[3] === 1) homePossTicks++;
               lastKnownOwnerSide = 0;
@@ -4482,6 +4537,42 @@ async function saveActiveClubLineup() {
 
 // --- Parallel Season World Hub Sync ---
 
+// Never poll the season API or rebuild hundreds of fixture cards during play.
+async function refreshLiveSeason() {
+  clearTimeout(seasonTimer);
+  const world = activeWorldId;
+  if (currentScreen !== "season" && currentScreen !== "menu") return;
+  const status = document.getElementById("season-feed");
+  status.hidden = world !== DEFAULT_WORLD_ID;
+  if (world === DEFAULT_WORLD_ID) {
+    if (!feedStatus) status.textContent = "Checking Premier League fixtures…";
+    if (!feedRequest) {
+      feedRequest = fetchWithDeadline(`/api/worlds/${world}/sync-season`, { method: "POST" }, 12000)
+        .then(res => res.ok ? res.json() : null).catch(() => null).finally(() => { feedRequest = null; });
+    }
+    feedStatus = await feedRequest;
+  }
+  if (world !== activeWorldId || !["season", "menu"].includes(currentScreen)) return;
+  try {
+    await refreshWorldOverview();
+  } catch {
+    status.textContent = "Season host offline · Showing last available data";
+  }
+  if (currentScreen === "season" && activeWorldId === DEFAULT_WORLD_ID) {
+    clearTimeout(seasonTimer);
+    seasonTimer = setTimeout(refreshLiveSeason, 61000);
+  }
+}
+
+function canPlayOfficial(fx) {
+  if (!["played_vs_friend", "played_vs_cpu"].includes(fx.result_source)) return false;
+  if (fx.state === "in_session") return true;
+  const now = Date.now();
+  return ["open", "scheduled"].includes(fx.state) &&
+    (!fx.window_open_utc || now >= Date.parse(fx.window_open_utc)) &&
+    (!fx.window_close_utc || now <= Date.parse(fx.window_close_utc));
+}
+
 async function refreshWorldsDropdown() {
   const res = await fetch("/api/worlds");
   if (!res.ok) return;
@@ -4491,7 +4582,7 @@ async function refreshWorldsDropdown() {
   for (const w of data.worlds) {
     const opt = document.createElement("option");
     opt.value = w.id;
-    opt.textContent = `${w.season_label} · ${w.name} (${w.status})`;
+    opt.textContent = w.name.includes(w.season_label) ? w.name : `${w.season_label} · ${w.name}`;
     if (w.id === activeWorldId) opt.selected = true;
     sel.appendChild(opt);
   }
@@ -4508,9 +4599,8 @@ function buildFixtureCardElement(fx) {
           ? "src-generated"
           : "src-imported";
 
-  const isPlayable =
-    fx.state !== "accepted" &&
-    (fx.result_source === "played_vs_friend" || fx.result_source === "played_vs_cpu");
+  const isPlayable = canPlayOfficial(fx);
+  const live = fx.liveReference;
   const isGeneratable = fx.state !== "accepted" && fx.result_source === "generated";
   const isAdminPending = fx.state === "awaiting_admin";
 
@@ -4534,10 +4624,15 @@ function buildFixtureCardElement(fx) {
       ? "FA CUP SEMI-FINAL"
       : fx.stage === "cup_final"
         ? "FA CUP FINAL"
-        : `PREMIER LEAGUE R${fx.round}`;
+        : `PL R${fx.round} · ${fx.kickoff_utc.slice(0, 10)}`;
 
-  const realNote =
-    fx.real_home_goals !== null && fx.real_away_goals !== null
+  const resultsOnly = activeCompFilter === "results" && !isCup;
+  if (resultsOnly) {
+    scoreText = live ? live.score.join(" - ") : `${fx.real_home_goals} - ${fx.real_away_goals}`;
+  }
+  const realNote = live
+    ? `Real ${live.state} · ${live.score.join("-")}`
+    : fx.real_home_goals !== null && fx.real_away_goals !== null
       ? `Real Football: ${fx.real_home_goals}-${fx.real_away_goals}`
       : isCup
         ? "Parallel-Only Divergent Tie"
@@ -4548,9 +4643,11 @@ function buildFixtureCardElement(fx) {
       ? fx.accepted_source === "imported"
         ? "Inherited"
         : "Verified"
-      : "Awaiting Real Kickoff"
+      : live ? "Awaiting confirmation" : fx.result_source === "imported" ? "Awaiting result" : "Outside playing window"
   }</span>`;
-  if (isPlayable) {
+  if (resultsOnly) {
+    actionHtml = "<span>Premier League</span>";
+  } else if (isPlayable) {
     actionHtml = `<button class="console-btn console-btn-primary btn-play-fx" type="button" style="font-size:14px;padding:6px 14px">
       ${fx.state === "in_session" ? "RESUME MATCH ▶" : "PLAY OFFICIAL ▶"}
     </button>`;
@@ -4564,8 +4661,8 @@ function buildFixtureCardElement(fx) {
   card.className = `fixture-card${isCup ? " cup-card" : ""}`;
   card.innerHTML = `
     <div class="fx-top">
-      <span>${stageBadge} · ${fx.state.toUpperCase()}</span>
-      <span class="fx-source ${srcClass}">${fx.result_source.replace(/_/g, " ")}</span>
+      <span>${stageBadge} · ${resultsOnly ? (live?.state || "final").toUpperCase() : fx.state.toUpperCase()}</span>
+      <span class="fx-source ${srcClass}">${resultsOnly ? "REAL" : fx.result_source.replace(/_/g, " ")}</span>
     </div>
     <div class="fx-mid">
       <span>${fx.home_club.name}</span>
@@ -4573,7 +4670,7 @@ function buildFixtureCardElement(fx) {
       <span>${fx.away_club.name}</span>
     </div>
     <div class="fx-bottom">
-      <span>${realNote}</span>
+      <span>${resultsOnly ? (live ? "Awaiting confirmation" : "Confirmed") : realNote}</span>
       ${actionHtml}
     </div>
   `;
@@ -4622,11 +4719,26 @@ function buildFixtureCardElement(fx) {
 }
 
 async function refreshWorldOverview() {
+  const revision = ++overviewRevision;
+  const world = activeWorldId;
   await refreshWorldsDropdown();
-  const res = await fetch(`/api/worlds/${encodeURIComponent(activeWorldId)}/overview`);
-  if (!res.ok) return;
+  const res = await fetch(`/api/worlds/${encodeURIComponent(world)}/overview`);
+  if (!res.ok) throw new Error("Season overview unavailable");
+  if (currentScreen === "match") return;
   const data = await res.json();
+  if (revision !== overviewRevision || world !== activeWorldId || currentScreen === "match") return;
   latestOverview = data;
+  if (world === DEFAULT_WORLD_ID) {
+    const status = document.getElementById("season-feed");
+    const league = data.fixtures.filter(fx => fx.stage === "league");
+    const finals = league.filter(fx => fx.real_home_goals != null).length;
+    const ongoing = feedStatus?.ongoing || {};
+    for (const fx of league) fx.liveReference = ongoing[fx.id];
+    const source = feedStatus?.available
+      ? `${feedStatus.provider} · checked ${new Date(feedStatus.checked).toLocaleString()} · ${feedStatus.coverage}/380 fixtures`
+      : "Feed unavailable · Saved season";
+    status.textContent = `${source} · ${finals} confirmed · ${Object.keys(ongoing).length} awaiting confirmation`;
+  }
 
   const hasSeasonInName = String(data.world.name || "").includes(String(data.world.season_label || ""));
   document.getElementById("top-world-chip").textContent = hasSeasonInName
@@ -4643,17 +4755,14 @@ async function refreshWorldOverview() {
 
   // Main Menu Spotlight Card (Next Playable Official Fixture chronologically by kickoff_utc + Mini Standings)
   const nextPlayable = data.fixtures
-    .filter(
-      (fx) =>
-        fx.state !== "accepted" &&
-        (fx.result_source === "played_vs_friend" || fx.result_source === "played_vs_cpu")
-    )
+    .filter(canPlayOfficial)
     .sort((a, b) => String(a.kickoff_utc || "").localeCompare(String(b.kickoff_utc || "")))[0];
   const hubMatchup = document.getElementById("hub-next-matchup");
   const hubMeta = document.getElementById("hub-next-meta");
   const hubPlayBtn = document.getElementById("btn-hub-play-official");
 
   if (nextPlayable) {
+    hubPlayBtn.textContent = "PLAY OFFICIAL MATCH ▶";
     const stg =
       nextPlayable.stage === "cup_sf"
         ? "FA Parallel Cup Semi-Final"
@@ -4676,8 +4785,8 @@ async function refreshWorldOverview() {
       navigateTo("prematch");
     };
   } else {
-    hubMatchup.textContent = "ALL MATCHDAYS PLAYED";
-    hubMeta.textContent = "Advance FA Parallel Cup or Roll Over Season in Hub";
+    hubMatchup.textContent = "NO OPEN MATCH";
+    hubMeta.textContent = "Check playing windows and fixtures in the season hub";
     hubPlayBtn.disabled = false;
     hubPlayBtn.textContent = "OPEN PARALLEL SEASON HUB ▶";
     hubPlayBtn.onclick = () => navigateTo("season");
@@ -4714,6 +4823,12 @@ async function refreshWorldOverview() {
   }
   miniTbody.innerHTML = miniRows.join("");
 
+  if (currentScreen !== "season") {
+    if (currentScreen === "prematch") renderPreMatchScreen();
+    if (currentScreen === "squad") renderSquadBuilder();
+    return;
+  }
+
   // Honours banner
   const honStrip = document.getElementById("honours-strip");
   if (data.honours && data.honours.length > 0) {
@@ -4730,6 +4845,7 @@ async function refreshWorldOverview() {
   fxGrid.innerHTML = "";
   const filtered = data.fixtures
     .filter((fx) => {
+      if (activeCompFilter === "results") return fx.stage === "league" && (fx.liveReference || fx.real_home_goals != null);
       if (activeCompFilter === "upcoming") return fx.state !== "accepted";
       if (activeCompFilter === "league") return fx.stage === "league";
       if (activeCompFilter === "knockout") return fx.stage !== "league";
@@ -4737,6 +4853,8 @@ async function refreshWorldOverview() {
     })
     .slice()
     .sort((a, b) => {
+      if (activeCompFilter === "results") return b.kickoff_utc.localeCompare(a.kickoff_utc);
+      if (!!a.liveReference !== !!b.liveReference) return a.liveReference ? -1 : 1;
       const aDone = a.state === "accepted" ? 1 : 0;
       const bDone = b.state === "accepted" ? 1 : 0;
       if (aDone !== bDone) return aDone - bDone;
@@ -4772,6 +4890,7 @@ async function refreshWorldOverview() {
           <td>${r.inherited_points}</td>
           <td>${r.earned_points}</td>
           <td><strong>${r.points}</strong></td>
+          <td>${r.real_reference_points}</td>
           <td>${dHtml}</td>
         </tr>`;
     })
@@ -4820,8 +4939,6 @@ async function refreshWorldOverview() {
     .map((ev) => `<li><span>#${ev.seq} <strong>${ev.type}</strong></span><span>${ev.aggregate_id}</span></li>`)
     .join("");
 
-  if (currentScreen === "prematch") renderPreMatchScreen();
-  if (currentScreen === "squad") renderSquadBuilder();
 }
 
 // --- UI Event Wiring ---
@@ -5065,7 +5182,7 @@ document.querySelectorAll(".comp-pill").forEach((pill) => {
 document.getElementById("world-select").addEventListener("change", (ev) => {
   activeWorldId = ev.currentTarget.value;
   Object.keys(draftLineups).forEach((k) => delete draftLineups[k]);
-  refreshWorldOverview();
+  refreshLiveSeason();
 });
 
 document.getElementById("btn-advance-cup").addEventListener("click", async () => {
@@ -5133,8 +5250,8 @@ document.getElementById("btn-reset-world").addEventListener("click", async () =>
     return;
   }
   activeWorldId = DEFAULT_WORLD_ID;
-  box.textContent = "Demo world reset to 2026/27 Premier League Matchweek 11.";
-  await refreshWorldOverview();
+  box.textContent = "Demo world reset. Refreshing Premier League fixtures…";
+  await refreshLiveSeason();
 });
 
 document.getElementById("btn-season-back").addEventListener("click", () => {
@@ -5463,6 +5580,9 @@ async function bootGame() {
     let text = stampBase;
     if (qualityLabel) text += ` · GRAPHICS ${qualityLabel}`;
     if (fps > 0 && (alwaysPerf || fps < 50)) text += ` · ${fps} FPS`;
+    if (alwaysPerf && currentScreen === "match") {
+      text += ` · ${lateFrames} GAPS >25ms · MAX ${Math.round(longestGapMs)}ms`;
+    }
     if (stamp.textContent !== text) stamp.textContent = text;
   };
   engine3d.onQualityChange = (level, label) => {
@@ -5518,8 +5638,7 @@ window.__psfcDiagnostics = {
       const p = readPackedState();
       if (!p) break;
       if (p[3] !== 12) {
-        if (replayBuffer.length >= REPLAY_CAPACITY) replayBuffer.shift();
-        replayBuffer.push(new Int32Array(p));
+        recordReplayFrame(p);
       }
       if (p[17] > 0) drainLiveMatchEvents(p);
       if (p[3] === 12) break;

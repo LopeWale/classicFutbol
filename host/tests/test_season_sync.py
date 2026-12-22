@@ -1,0 +1,87 @@
+"""Negative cases for the automatic Premier League feed. No network required."""
+import pytest
+from fastapi.testclient import TestClient
+
+from psfc_host.api.app import create_app
+from psfc_host.ingest import premier_league as pl
+from psfc_host.seed import DEFAULT_WORLD_ID
+
+ROOT = f"/api/worlds/{DEFAULT_WORLD_ID}"
+
+
+def test_only_final_unrepresented_matches_count_once(tmp_path, monkeypatch):
+    client = TestClient(create_app(db_path=tmp_path / "season.db"))
+    baseline = client.get(ROOT + "/overview").json()
+    schedule = {
+        ("hull", "brighton"): (1, 11, "2026-11-22T14:00:00Z", "final", [0, 2]),
+        ("liverpool", "man-utd"): (2, 11, "2026-11-22T16:30:00Z", "final", [1, 3]),
+        ("brentford", "everton"): (3, 11, "2026-11-23T20:00:00Z", "provisional", [1, 2]),
+        ("arsenal", "coventry"): (4, 1, "2026-08-21T19:00:00Z", "final", [0, 9]),
+        ("man-city", "arsenal"): (5, 31, "2027-04-01T14:00:00Z", "scheduled", None),
+        ("liverpool", "chelsea"): (6, 34, "2027-05-01T14:00:00Z", "scheduled", None),
+    }
+    calls = []
+    def fetch():
+        calls.append(True)
+        return "test", schedule
+    monkeypatch.setattr(pl, "fetch_schedule", fetch)
+    assert client.post("/api/worlds/other/sync-season").status_code == 409
+    assert not calls
+    result = client.post(ROOT + "/sync-season").json()
+    assert result["ongoing"]["fix-mw11-bre-eve"]["state"] == "provisional"
+    assert client.post(ROOT + "/sync-season").json() == result
+    assert len(calls) == 1
+    data = client.get(ROOT + "/overview").json()
+    fixtures = {f["id"]: f for f in data["fixtures"]}
+    assert len(fixtures) == len(baseline["fixtures"]) + 1
+    assert fixtures["fix-mw15-liv-che"]["round"] == 34
+    assert fixtures["fix-mw31-mci-ars"]["result_source"] == "played_vs_cpu"
+    assert fixtures["fix-mw11-hul-bha"]["accepted_away_goals"] == 2
+    assert fixtures["fix-mw11-liv-mun"]["accepted_home_goals"] is None
+    assert fixtures["fix-mw11-liv-mun"]["real_away_goals"] == 3
+    assert fixtures["fix-mw11-bre-eve"]["real_home_goals"] is None
+    assert fixtures["fix-mw1-ars-cov"]["accepted_home_goals"] == 3
+    old = {x["club_id"]: x for x in baseline["standings"]}
+    new = {x["club_id"]: x for x in data["standings"]}
+    assert new["man-utd"]["points"] == old["man-utd"]["points"]
+    assert new["man-utd"]["real_reference_points"] == old["man-utd"]["real_reference_points"] + 3
+    assert new["brighton"]["points"] == old["brighton"]["points"] + 3
+    # Retry after a cold start. No second fixture, proposal or points.
+    again = TestClient(create_app(db_path=tmp_path / "season.db"))
+    again.post(ROOT + "/sync-season")
+    assert again.get(ROOT + "/overview").json()["total_events"] == data["total_events"]
+
+
+def test_unavailable_provider_preserves_saved_world(monkeypatch):
+    client = TestClient(create_app(db_path=":memory:"))
+    before = client.get(ROOT + "/overview").json()
+    def fail():
+        raise TimeoutError()
+    monkeypatch.setattr(pl, "fetch_schedule", fail)
+    assert client.post(ROOT + "/sync-season").json() == {"available": False}
+    assert client.get(ROOT + "/overview").json()["fixtures"] == before["fixtures"]
+
+
+def test_mirrors_cannot_decide_disputed_score(monkeypatch):
+    def mirror(url):
+        if url == pl.FPL:
+            raise OSError()
+        return {"agreed": 1, "disputed": url}
+    monkeypatch.setattr(pl, "read_feed", mirror)
+    assert pl.fetch_schedule()[1] == {"agreed": 1}
+
+
+@pytest.mark.parametrize("bad", [
+    {"team_a": 1}, {"team_a": 3}, {"code": 999}, {"kickoff_time": "2025-09-01T10:00:00Z"},
+    {"finished": True}, {"started": True, "team_h_score": -1, "team_a_score": 2},
+])
+def test_invalid_schedule_rejected_before_import(bad, monkeypatch):
+    monkeypatch.setattr(pl, "utc_now_iso", lambda: "2026-12-01T00:00:00Z")
+    pairs = [(i, j) for i in pl.CLUBS for j in pl.CLUBS if i != j]
+    rows = [dict(team_h=h, team_a=a, code=2645195+i, event=1, kickoff_time="2026-09-01T10:00:00Z",
+                 started=False, finished=False, finished_provisional=False)
+            for i, (h, a) in enumerate(pairs)]
+    assert len(pl.normalize(rows)) == 380
+    rows[0].update(bad)
+    with pytest.raises(ValueError):
+        pl.normalize(rows)

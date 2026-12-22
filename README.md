@@ -22,6 +22,16 @@ needed when you change the Rust code), `--port 9000` / `-Port 9000`, `--no-open`
 `.local/psfc_world.db`.
 
 
+### Live Premier League season
+
+Open **Parallel Season → Real Results** to see scores and the time the host last checked the feed. The 2026/27 world checks Fantasy Premier League on menu entry and about once a minute while the season hub is open. If the official feed is unreachable, the host uses matching fixtures from the [steinim](https://github.com/steinim/fpl-data) and [ShmayLabs](https://github.com/ShmayLabs/fpl-data) FPL mirrors. The hub identifies the source. Mirrors can lag the match. If sources fail, the saved season remains playable.
+
+The table compares parallel points with confirmed real points. Live and provisional scores stay out of both totals. Final scores for clubs controlled by participants are for comparison only. The automatic feed covers Premier League fixtures, kickoff changes and scores. It does not import transfers, player events or cup results.
+
+### Checking 5v5 frame pacing
+
+Open the game with `?perf=1` to show the running count of display gaps over 25 ms and the largest such gap during play. For a local 60-second run with Playwright and Chromium installed, use `node host/psfc_host/web/static/tests/pace/realtime_probe.cjs 8800 5v5 /tmp/5v5.json 1 1 60 tele active` with your host port in place of 8800. The report includes the worst refresh interval in each five-second window and the times of late refreshes.
+
 Complete product vision, gameplay requirements, profile-cartridge system, and technical architecture
 
 Parallel Season FC is a fully 3D, controller-driven football game inspired by the playing experience of classic FIFA titles from approximately 2009–2012, built around a shared season that you and your friends change by playing your clubs’ actual fixtures.
