@@ -3710,6 +3710,10 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
   const gkSpreadSave = actor.isGk && !gkHoldingBall && action === SIM_ACTION_GK_SPREAD;
 
   const stationaryFactor = 1.0 - smoothstep(0.25, 2.4, speed);
+  // The sim locks power on release. Unwind the hip and start bringing the
+  // boot down before departure, including when a skipped frame shortens the swing.
+  const toContact = action === 1 && (actionTicks & 128) ? actionTicks & 127 : 0;
+  const approach = toContact ? smoothstep(0, 5, 5 - toContact + subTick) : 0;
   const chargeCockBlend =
     !isThrowInTaker && (action === 1 || (charge > 0.02 && ballDistHoriz < 1.75))
       ? Math.min(1, smoothstep(0.02, 0.74, charge) * (0.56 + 0.44 * stationaryFactor))
@@ -4093,7 +4097,7 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
       spineRy = -0.22;
       spineRz = -0.10;
     } else if (chargeCockBlend > 0.01) {
-      spineRy += actor.activeKickFoot * 0.22 * chargeCockBlend;
+      spineRy += actor.activeKickFoot * (0.22 - 0.30 * approach) * chargeCockBlend;
       spineRx += (actor.lastKickKind === 3 || actor.lastKickKind === 5 ? -0.06 : 0.04) * chargeCockBlend;
     } else if (whipArc > 0.01) {
       spineRx -= (actor.lastKickKind >= 3 ? 0.13 : 0.06) * whipArc;
@@ -4513,12 +4517,17 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
           (isPower ? 0.38 : 0.22) * chargeCockBlend,
         -(isPower ? 0.40 : 0.26) * sDirZ * chargeCockBlend
       );
-      const cockPitch = (isPower ? 0.68 : 0.34) * chargeCockBlend;
+      if (approach > 0) {
+        const x = kSign * Math.max(0.055, Math.min(0.20, kSign * ballLocalX));
+        cockFoot.lerp(_auxVecB.set(x, minBodyYForWorldFloor(x, ankleWorldFloorY, actor) + 0.035,
+          Math.max(0.12, Math.min(0.42, ballLocalZ - 0.13))), approach);
+      }
+      const cockPitch = (isPower ? 0.68 : 0.34) * chargeCockBlend * (1 - approach);
       const cockYaw =
         actor.lastKickKind === 1 ? -kSign * 0.52 * chargeCockBlend : kSign * 0.16 * chargeCockBlend;
 
       if (kSign > 0) {
-        _tmpFootL.lerp(cockFoot, chargeCockBlend);
+        _tmpFootL.lerp(cockFoot, Math.max(chargeCockBlend, approach));
         pitchL = pitchL * (1 - chargeCockBlend) + cockPitch;
         yawL = cockYaw;
         if (stationaryFactor > 0.25) {
@@ -4533,7 +4542,7 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
           pitchR = -0.05 * chargeCockBlend;
         }
       } else {
-        _tmpFootR.lerp(cockFoot, chargeCockBlend);
+        _tmpFootR.lerp(cockFoot, Math.max(chargeCockBlend, approach));
         pitchR = pitchR * (1 - chargeCockBlend) + cockPitch;
         yawR = cockYaw;
         if (stationaryFactor > 0.25) {
@@ -4561,9 +4570,14 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
       const crossBodyX = isInsidePass ? -kSign * 0.04 : -kSign * 0.13;
 
       const strikeX = kSign * 0.09 * (1 - whipArc) + (sDirX * followSpan * 0.55 + crossBodyX) * whipArc;
+      // The follow-through rises after the instep reaches the ball, not
+      // before it. Keep high volleys at their own contact height.
+      const rise = smoothstep(0.28, 0.56, swingProgress);
+      const impactLift = Math.max(0.025, actor.lastKickBallY - 0.13);
       const strikeFoot = _auxVecA.set(
         strikeX,
-        minBodyYForWorldFloor(strikeX, ankleWorldFloorY, actor) + followLift * whipArc,
+        minBodyYForWorldFloor(strikeX, ankleWorldFloorY, actor) +
+          (impactLift * (1 - rise) + followLift * rise) * whipArc,
         -0.10 * (1 - whipArc) + sDirZ * followSpan * whipArc
       );
       const blendW = Math.min(1, whipArc * 1.35);

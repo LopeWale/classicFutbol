@@ -132,6 +132,8 @@ export class SoftwareBroadcast {
     this.canvas.style.display = "none";
     original.after(this.canvas);
     this.ctx = this.canvas.getContext("2d", { alpha: false, willReadFrequently: true });
+    this.projected = [];
+    this.pointCount = 0;
     this.meshes = new WeakMap();
     this.atlases = new WeakMap();
     this.pressure = 0;
@@ -242,11 +244,13 @@ export class SoftwareBroadcast {
     const m = this.matrix;
     const distance = x*m[3] + y*m[7] + z*m[11] + m[15];
     const d = distance >= 0.4 ? 1 / distance : 0;
-    return {
-      x: this.width * (0.5 + 0.5 * d * (x*m[0]+y*m[4]+z*m[8]+m[12])),
-      y: this.height * (0.5 - 0.5 * d * (x*m[1]+y*m[5]+z*m[9]+m[13])),
-      scale: d * this.focal,
-    };
+    // Net strands and rain can project hundreds of endpoints per frame.
+    // Keep each point valid through markers and the final overlay pass.
+    const p = this.projected ? (this.projected[this.pointCount++] ??= {}) : {};
+    p.x = this.width * (0.5 + 0.5 * d * (x*m[0]+y*m[4]+z*m[8]+m[12]));
+    p.y = this.height * (0.5 - 0.5 * d * (x*m[1]+y*m[5]+z*m[9]+m[13]));
+    p.scale = d * this.focal;
+    return p;
   }
 
   shadow(p, size, strength = 0.53, stretch = 1) {
@@ -416,7 +420,7 @@ export class SoftwareBroadcast {
     const x1 = Math.min(this.width, Math.ceil(p.x+r+1));
     const y0 = Math.max(0, Math.floor(p.y-r-1));
     const y1 = Math.min(this.height, Math.ceil(p.y+r+1));
-    const visible = new Path2D();
+    let visible;
     for (let y = y0; y < y1; y++) {
       let start = x0;
       for (let x = x0; x < x1; x++) {
@@ -425,13 +429,17 @@ export class SoftwareBroadcast {
         const offset = ((x+0.5-p.x)**2 + (y+0.5-p.y)**2) / (r*r);
         const near = distance - radius * Math.sqrt(Math.max(0, 1-offset));
         if (depth * near < 1) continue;
+        if (!visible) {
+          visible = new Path2D();
+          if (y > y0) visible.rect(x0, y0, x1-x0, y-y0);
+        }
         if (x > start) visible.rect(start, y, x-start, 1);
         start = x+1;
       }
-      if (start < x1) visible.rect(start, y, x1-start, 1);
+      if (visible && start < x1) visible.rect(start, y, x1-start, 1);
     }
     c.save();
-    c.clip(visible);
+    if (visible) c.clip(visible);
     const ball = c.createRadialGradient(p.x-r*0.3,p.y-r*0.4,0,p.x,p.y,r);
     ball.addColorStop(0, "white");
     ball.addColorStop(0.63, "#fcfcff");
@@ -447,6 +455,7 @@ export class SoftwareBroadcast {
   }
 
   render(engine) {
+    this.pointCount = 0;
     const { camera, stadiumData: stadium, actors, ballMesh } = engine;
     const maxWidth = this.pressure === 2 ? 512 : this.pressure === 1 ? 640 : 800;
     const width = Math.min(maxWidth, Math.round(maxWidth * 9 / 16 * camera.aspect));

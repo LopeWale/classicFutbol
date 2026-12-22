@@ -391,7 +391,8 @@ function torsoPoint(theta, y, collarTilt) {
     z += 0.0085 * gauss(y - 1.285, 0.05) * gauss(ax - 0.062, 0.05) * c;
     z -= 0.002 * gauss(y - 1.215, 0.03) * gauss(ax, 0.06) * c; // under-pec fold
   } else {
-    z -= 0.0065 * gauss(y - 1.33, 0.06) * gauss(ax - 0.07, 0.04) * c;
+    // Shoulder blades project behind the rib cage, away from the +Z chest.
+    z += 0.0065 * gauss(y - 1.33, 0.06) * gauss(ax - 0.07, 0.04) * c;
     z += 0.0035 * gauss(ax, 0.012) * smoothstep(1.02, 1.15, y) * (1 - smoothstep(1.38, 1.44, y)) * -c; // groove
   }
   x += Math.sign(x) * 0.006 * gauss(y - 1.24, 0.06) * gauss(Math.abs(s) - 1, 0.35); // lats
@@ -960,7 +961,7 @@ export function legCanvasFy(y) {
   return clamp01((LEG_Y_TOP - y) / (LEG_Y_TOP - LEG_Y_BOTTOM));
 }
 
-function legWeights(y) {
+function legWeights(y, ph) {
   if (y > 0.545) {
     const t = smoothstep(0.76, 0.8, y) * 0.3;
     return [
@@ -969,7 +970,10 @@ function legWeights(y) {
     ];
   }
   if (y > 0.445) {
-    const t = smoothstep(0.445, 0.545, y);
+    // Keep the kneecap with the lower leg through deep flexion. The back
+    // of the joint folds higher into the hamstrings without pinching the front.
+    const patella = Math.max(0, Math.cos(ph)) ** 2;
+    const t = smoothstep(0.445 + 0.022 * patella, 0.545, y);
     return [
       [B_HIP_L, t],
       [B_KNEE_L, 1 - t],
@@ -1045,7 +1049,7 @@ function buildLegs(acc) {
     const R = rows[r];
     const ph = -Math.PI / 2 + (Math.PI * 2 * c) / cols; // medial seam
     const [x, z] = legPoint(ph, R.y, R.b || 0);
-    return [x, R.y, z, regionUV(AT.legL, c / cols, legCanvasFy(R.y)), legWeights(R.y)];
+    return [x, R.y, z, regionUV(AT.legL, c / cols, legCanvasFy(R.y)), legWeights(R.y, ph)];
   });
   mirrorAccRange(acc, startV, startI, MIRROR_BONES);
   const nNew = (acc.pos.length / 3 - startV) / 2;

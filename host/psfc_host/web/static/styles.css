@@ -2048,12 +2048,15 @@ kbd {
   height: 100%;
   width: 100%;
   background: #22c55e;
-  transition: width 0.1s linear;
+  transform-origin: left;
+  transition: transform 0.1s linear;
 }
 
 .fph-power-fill {
   height: 100%;
-  width: 0%;
+  width: 100%;
+  transform: scaleX(0);
+  transform-origin: left;
   background: linear-gradient(90deg, #22c55e 0%, #facc15 62%, #ef4444 100%);
 }
 

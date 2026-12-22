@@ -7228,7 +7228,23 @@ fn update_run_arbiter(state: &MatchState, side: TeamSide) {
     let pen = assign(m, RUN_PENETRATE, incumbent_pen, scored.first().copied());
     let sup_pick = scored.iter().find(|e| Some(e.1) != pen).copied().map(|(sc, j, end)| {
         let depth = Fp::from_milli(fmt.along(RUN_SUPPORT_DEPTH_MM));
-        (sc, j, Vec2::new(onside_x - s.mul(depth), end.y.mul(Fp::from_milli(600))))
+        // Stagger the second runner on the other shoulder of the carrier
+        // when both would otherwise occupy the same passing lane.
+        let x = onside_x - s.mul(depth);
+        let mut y = end.y.mul(Fp::from_milli(600));
+        if let Some(first) = pen {
+            let primary = m.run_end[first] - c;
+            let lane = Vec2::new(x, y) - c;
+            if primary.normalize_or_zero().dot(lane.normalize_or_zero()) > Fp::from_milli(920) {
+                let width = Fp::from_milli(fmt.across(7_000));
+                let alt_y = if primary.y >= Fp::ZERO { c.y - width } else { c.y + width };
+                let alt = Vec2::new(x, alt_y);
+                if alt_y.abs() < half_wid - Fp::from_int(2) && segment_clear(state, side, c, alt) {
+                    y = alt_y;
+                }
+            }
+        }
+        (sc, j, Vec2::new(x, y))
     });
     let incumbent_sup = incumbent_sup.filter(|&j| Some(j) != pen && m.run_role[j] == RUN_SUPPORT);
     let _sup = assign(m, RUN_SUPPORT, incumbent_sup, sup_pick);
@@ -7355,17 +7371,22 @@ pub(crate) fn start_return_run(state: &MatchState, side: TeamSide, passer: usize
 /// owned point there, 9 m ahead of him toward goal), committed for [`RUN_CALLED_TICKS`] with the
 /// same hold-and-release as an arbiter run. Writes the run into the team memory and returns the
 /// runner, for the caller to set his `run_boost_ticks`.
-pub(crate) fn assign_called_run(state: &MatchState, side: TeamSide) -> Option<usize> {
+pub(crate) fn assign_called_run(state: &MatchState, side: TeamSide, stick: Vec2) -> Option<usize> {
     let s_idx = side.index();
     let ctrl = state.controlled_idx[s_idx];
     let players = &state.players[s_idx];
     let carrier = players.get(ctrl)?;
-    let facing = Vec2::from_bam(carrier.facing_bam, Fp::ONE);
+    let directed = stick.len() > Fp::from_milli(300);
+    let facing = if directed {
+        stick.normalize_or_zero()
+    } else {
+        Vec2::from_bam(carrier.facing_bam, Fp::ONE)
+    };
     let attack_sign = side.attack_sign(state.second_half_swapped());
     let onside_x = compute_onside_limit_x(state, side);
     let defs = opp_movers(state, side);
     let c = carrier.pos;
-    // (in cone, onside, control or alignment) ordered lexicographically.
+    // Prefer onside teammates. Explicit stick direction wins over a more open neighbour.
     let mut best: Option<((bool, bool, Fp), usize)> = None;
     for (j, p) in players.iter().enumerate() {
         if j == 0 || j == ctrl || p.sent_off {
@@ -7378,7 +7399,7 @@ pub(crate) fn assign_called_run(state: &MatchState, side: TeamSide) -> Option<us
         let la = lookahead(p);
         let me = crate::space::Mover::new(p.pos, p.vel);
         let ctl = crate::space::control(la, la.dist(c).div(SUP_BALL_SPEED), &[me], &defs);
-        let key = (in_cone, onside, if in_cone { ctl } else { align });
+        let key = (onside, in_cone, if in_cone && !directed { ctl } else { align });
         if best.is_none_or(|(bk, _)| key > bk) {
             best = Some((key, j));
         }
@@ -7509,17 +7530,17 @@ fn update_near_support(state: &MatchState, side: TeamSide) {
     m.ensure_len(state.players[side.index()].len());
     m.near_eval = stamp;
     let Some(ci) = carrier.filter(|_| matches!(state.phase, MatchPhase::OpenPlay)) else {
-        m.near_idx = vec![AI_NONE; 2];
+        m.near_idx.fill(AI_NONE);
         return;
     };
     let active = m.near_idx.iter().any(|&j| j != AI_NONE) && m.near_carrier == ci as u8;
     let held = stamp.wrapping_sub(m.near_since);
     if active && held >= NEAR_COMMIT_TICKS && n_open >= NEAR_DROP_AT {
-        m.near_idx = vec![AI_NONE; 2];
+        m.near_idx.fill(AI_NONE);
         return;
     }
     if !active && n_open >= NEAR_NEED_BELOW {
-        m.near_idx = vec![AI_NONE; 2];
+        m.near_idx.fill(AI_NONE);
         return;
     }
     if active && !held.is_multiple_of(SUP_RESCORE_TICKS) {
@@ -7541,6 +7562,10 @@ fn update_near_support(state: &MatchState, side: TeamSide) {
         .map(|(j, p)| (p.pos.dist(c), j))
         .filter(|&(d, _)| d <= Fp::from_milli(fmt.spacing(NEAR_RECRUIT_MM)))
         .collect();
+    if near.is_empty() {
+        m.near_idx.fill(AI_NONE);
+        return;
+    }
     near.sort_unstable();
     let pair: Vec<usize> = near.iter().take(2).map(|&(_, j)| j).collect();
     let defs = opp_movers(state, side);
@@ -7990,7 +8015,13 @@ fn outfield_shape_intent(state: &MatchState, side: TeamSide, idx: usize) -> AiMo
                 // follows his man away from the zone (FIFA 12 Marking slider: "how tightly the
                 // defenders mark their opponents").
                 let lp = level_profile(side_difficulty(state, side));
-                let mark_pt = opp.pos + shadow.scale(Fp::from_milli(lp.mark_dist_mm));
+                // Read a goal-bound run before the attacker crosses the line. Better
+                // positioning and faster decisions extend anticipation, never reach.
+                let closing = opp.vel.dot(to_goal).max(Fp::ZERO);
+                let read_ms = (i64::from(p.attributes.positioning) * 3
+                    - i64::from(lp.cp_react_ticks) * 10).clamp(0, 270);
+                let lead = closing.mul(Fp::from_milli(read_ms)).min(Fp::from_milli(1_650));
+                let mark_pt = opp.pos + shadow.scale(Fp::from_milli(lp.mark_dist_mm)) + to_goal.scale(lead);
                 let runner = back_line && line_prog != 0 && ctx.prog(opp.pos.x) < line_prog;
                 let w = if runner {
                     // A runner in behind is tracked regardless of the block anchor.

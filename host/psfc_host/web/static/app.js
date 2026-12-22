@@ -584,12 +584,18 @@ function wasmWriteInputText(str) {
   new Uint8Array(wasm.memory.buffer, ptr, bytes.length).set(bytes);
 }
 
+let packedView;
 function readPackedState() {
   if (!wasm) return null;
   const count = wasm.sim_pack_render_state();
   if (!count) return null;
   const ptr = wasm.wasm_packed_state_ptr();
-  return new Int32Array(wasm.memory.buffer, ptr, count);
+  // A simulation step may grow WASM memory or move the packed buffer.
+  // Replay frames own their copies, this view only survives until the next pack.
+  if (packedView?.buffer !== wasm.memory.buffer || packedView.byteOffset !== ptr || packedView.length !== count) {
+    packedView = new Int32Array(wasm.memory.buffer, ptr, count);
+  }
+  return packedView;
 }
 
 // --- Screen Router ---
@@ -776,6 +782,7 @@ function getConnectedPads() {
       // Ignore transient Gamepad API access error
     }
   }
+  if (!webHidPads.length) return browserPads;
   const out = browserPads.slice();
   const consumedBrowserSlots = new Set();
   for (let i = 0; i < webHidPads.length; i++) {
@@ -1180,7 +1187,7 @@ function updateGamepadBadges() {
 
 function syncGamepadConnectionState() {
   const pads = getConnectedPads();
-  const sig = pads.map((p) => `${p.index}:${p.id}`).join("|");
+  const sig = pads.length ? pads.map((p) => `${p.index}:${p.id}`).join("|") : "";
   if (sig !== lastGamepadSig) {
     padEdges.length = 0;
     lastGamepadSig = sig;
@@ -2656,8 +2663,9 @@ function getOfficialFixtureRepresentation(fx) {
   const assignments = (latestOverview && latestOverview.assignments) || [];
   const homeClubId = fx.homeClubId || (fx.home_club && fx.home_club.club_id) || fx.home_club_id;
   const awayClubId = fx.awayClubId || (fx.away_club && fx.away_club.club_id) || fx.away_club_id;
-  const homeAsgn = assignments.find((a) => a.club_id === homeClubId) || null;
-  const awayAsgn = assignments.find((a) => a.club_id === awayClubId) || null;
+  const effective = a => fx.stage !== "league" || a.effective_from_round <= fx.round;
+  const homeAsgn = assignments.find(a => a.club_id === homeClubId && effective(a)) || null;
+  const awayAsgn = assignments.find(a => a.club_id === awayClubId && effective(a)) || null;
   const homeRep = Boolean(homeAsgn);
   const awayRep = Boolean(awayAsgn);
   const actorId =
@@ -3703,11 +3711,16 @@ function updatePlayerCornerHuds(packed) {
     const team = side === 0 ? currentSnapshot.home : currentSnapshot.away;
     const member = team.starters && team.starters[ctrlIdx];
     const cache = cornerCache[side];
-    if (cache.member === member && cache.shirt === shirt && cache.flags === flags && cache.cue === cueWord) return;
+    // Ignore facing, animation ticks and imperceptible stamina differences.
+    // Only a changed percentage or badge needs a style or text update.
+    const bars = Math.round(stamina * 100) * 128 + Math.round(charge * 100);
+    const badge = (cueWord & 15) | (sentOff << 4) | (hasYellow << 5) | ((charge > 0.01) << 6)
+      | ((stamina < 0.3) << 7) | ((stamina < 0.55) << 8);
+    if (cache.member === member && cache.shirt === shirt && cache.bars === bars && cache.badge === badge) return;
     cache.member = member;
     cache.shirt = shirt;
-    cache.flags = flags;
-    cache.cue = cueWord;
+    cache.bars = bars;
+    cache.badge = badge;
     const surname = member && member.name ? member.name.trim().split(/\s+/).slice(-1)[0].toUpperCase() : `PLAYER ${shirt}`;
 
     setHudText(`hud-${prefix}-num`, String(shirt));
@@ -3718,16 +3731,16 @@ function updatePlayerCornerHuds(packed) {
       cardEl.classList.toggle("card-red", sentOff);
     }
     const stamEl = document.getElementById(`hud-${prefix}-stam`);
-    stamEl.style.width = `${Math.round(stamina * 100)}%`;
+    stamEl.style.transform = `scaleX(${stamina})`;
     stamEl.style.background = stamina < 0.3 ? "#ef4444" : stamina < 0.55 ? "#facc15" : "#22c55e";
-    document.getElementById(`hud-${prefix}-pow`).style.width = `${Math.round(charge * 100)}%`;
+    document.getElementById(`hud-${prefix}-pow`).style.transform = `scaleX(${charge})`;
 
     const kickEl = document.getElementById(`hud-${prefix}-kick`);
     if (kickEl) {
       if (charge > 0.01 && kickKind > 0) {
         const isChip = kickKind === 5;
         const isFinesse = !isChip && kickFinesse && kickKind === 4;
-        kickEl.textContent = isFinesse ? "FINESSE" : KICK_BADGE_LABELS[kickKind] || "KICK";
+        setHudText(kickEl.id, isFinesse ? "FINESSE" : KICK_BADGE_LABELS[kickKind] || "KICK");
         kickEl.classList.toggle("badge-finesse", isFinesse);
         kickEl.classList.toggle("badge-chip", isChip);
         kickEl.hidden = false;
@@ -3948,6 +3961,7 @@ function projectInputToCameraBasis(inObj, slotIdx) {
   }
   st.prevBasis = liveBasis;
 
+  if (moveBasis.basisKey === "rail" && liveBasis.basisKey === "rail") return inObj;
   const [mx, my] = projectStickAxes(inObj.mx || 0, inObj.my || 0, moveBasis);
   const [ax, ay] = projectStickAxes(inObj.ax || 0, inObj.ay || 0, liveBasis);
   return { ...inObj, mx, my, ax, ay };
@@ -3994,32 +4008,31 @@ function updateHudPromptStrip(packed) {
   const strip = document.getElementById("hud-prompt-strip");
   if (!strip) return;
   const sideMode = SIDE_MODES[pmSideIdx]?.id || "home_vs_cpu";
-  const rows = [];
-  if (sideMode === "home_vs_cpu" || sideMode === "local_2p") rows.push({ side: 0, slot: 0 });
-  if (sideMode === "away_vs_cpu") rows.push({ side: 1, slot: 0 });
-  if (sideMode === "local_2p") rows.push({ side: 1, slot: 1 });
-  if (!hudPromptsEnabled || !rows.length || replayActive) {
+  if (!hudPromptsEnabled || sideMode === "cpu_vs_cpu" || replayActive) {
     strip.hidden = true;
     hudPromptCacheKey = "";
     return;
   }
-  const resolved = rows.map((r) => ({
-    ...r,
-    ctx: sideAttackingFromPacked(packed, r.side) ? "attack" : "defense",
-    family: promptFamilyForSlot(r.slot),
-  }));
-  // Bindings change on profile edits, not on every rendered frame.
-  const key = [controlRevision, sideMode, resolved[0].ctx, resolved[0].family,
-    resolved[1]?.ctx, resolved[1]?.family].join("|");
+  // Rebuild only on possession, device or binding changes. Avoid a map,
+  // spread objects and a second array on every live frame.
+  const first = sideMode === "away_vs_cpu" ? 1 : 0;
+  const local = sideMode === "local_2p";
+  const ctx = sideAttackingFromPacked(packed, first) ? "attack" : "defense";
+  const family = promptFamilyForSlot(0);
+  const otherCtx = local && sideAttackingFromPacked(packed, 1) ? "attack" : "defense";
+  const otherFamily = local ? promptFamilyForSlot(1) : "";
+  const key = `${controlRevision}|${sideMode}|${ctx}|${family}|${otherCtx}|${otherFamily}`;
   if (key === hudPromptCacheKey && !strip.hidden) return;
   hudPromptCacheKey = key;
+  const resolved = [{ slot: 0, ctx, family }];
+  if (local) resolved.push({ slot: 1, ctx: otherCtx, family: otherFamily });
   strip.innerHTML = "";
   for (const r of resolved) {
     const row = document.createElement("div");
     row.className = `hud-prompt-row hud-prompt-${r.ctx}`;
     const tag = document.createElement("span");
     tag.className = "hud-prompt-tag";
-    tag.textContent = `${rows.length > 1 ? `P${r.slot + 1} ` : ""}${r.ctx === "attack" ? "ATTACK" : "DEFEND"}`;
+    tag.textContent = `${local ? `P${r.slot + 1} ` : ""}${r.ctx === "attack" ? "ATTACK" : "DEFEND"}`;
     row.appendChild(tag);
     for (const e of buildPromptEntries(controlProfile, r.ctx, r.family)) {
       const item = document.createElement("span");
@@ -4319,8 +4332,9 @@ function runFrame(nowMs) {
           const ss = String(totalSec % 60).padStart(2, "0");
           setHudText("sb-time", `${mm}:${ss}`);
           // Kick-off prompt resolved from the live profile: action -> physical -> glyph for the active device
-          const passGlyph = glyphFor(controlProfile, "pass", "attack", promptFamilyForSlot(0));
-          setHudText("sb-phase", phase === 0 ? `KICK OFF · PRESS PASS [${passGlyph}]` : PHASE_LABELS[phase] || "OPEN PLAY");
+          setHudText("sb-phase", phase === 0
+            ? `KICK OFF · PRESS PASS [${glyphFor(controlProfile, "pass", "attack", promptFamilyForSlot(0))}]`
+            : PHASE_LABELS[phase] || "OPEN PLAY");
           updateHudPromptStrip(packed);
 
           updatePlayerCornerHuds(packed);
@@ -4727,6 +4741,8 @@ function buildFixtureCardElement(fx) {
         id: fx.id,
         homeClubId: fx.home_club.club_id || fx.home_club_id,
         awayClubId: fx.away_club.club_id || fx.away_club_id,
+        stage: fx.stage,
+        round: fx.round,
         result_source: fx.result_source,
         stageLabel: stageBadge,
       };
@@ -4782,7 +4798,8 @@ async function refreshWorldOverview() {
     const source = feedStatus?.available
       ? `${feedStatus.provider} · checked ${new Date(feedStatus.checked).toLocaleString()} · ${feedStatus.coverage}/380 fixtures`
       : "Feed unavailable · Saved season";
-    status.textContent = `${source} · ${finals} confirmed · ${Object.keys(ongoing).length} awaiting confirmation`;
+    const storage = data.temporary_storage ? " · Temporary server storage — career changes may expire" : "";
+    status.textContent = `${source} · ${finals} confirmed · ${Object.keys(ongoing).length} awaiting confirmation${storage}`;
   }
 
   const hasSeasonInName = String(data.world.name || "").includes(String(data.world.season_label || ""));
@@ -4822,6 +4839,8 @@ async function refreshWorldOverview() {
         id: nextPlayable.id,
         homeClubId: nextPlayable.home_club.club_id || nextPlayable.home_club_id,
         awayClubId: nextPlayable.away_club.club_id || nextPlayable.away_club_id,
+        stage: nextPlayable.stage,
+        round: nextPlayable.round,
         result_source: nextPlayable.result_source,
         stageLabel: stg.toUpperCase(),
       };

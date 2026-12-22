@@ -106,7 +106,7 @@ export const PASS_FAMILY_ACTIONS = ["pass", "throughBall", "cross"];
 export const CONTROL_PRESETS = {
   classic: {
     label: "CLASSIC (FIFA)",
-    description: "FIFA 10–12 Classic: A Pass · B Shoot · X Lob/Cross · Y Through · RT Sprint · RB Finesse · LT Pace/Skill · LB Run · LB+A Give & Go · LB+Y Lofted Through · LB+B Chip · LB+RB+B Power Shot · Release RB alone to call short. Defending: A Contain · B Tackle · X Slide · Y Rush GK · RB Teammate Contain · LT Jockey · LB Switch.",
+    description: "FIFA 10–12 Classic: A Pass · B Shoot (tap for low, or press again just after releasing a charged shot for low driven) · X Lob/Cross · Y Through · RT Sprint · RB Finesse · LT Pace/Skill · LB Run · LB+A Give & Go · LB+Y Lofted Through · LB+B Chip · LB+RB+B Power Shot · Release RB alone to call short. Defending: A Contain · B Tackle · X Slide · Y Rush GK · RB Teammate Contain · LT Jockey · LB Switch.",
     attack: {
       pass: "south", // A / Cross -> Ground Pass / Header
       shoot: "east", // B / Circle -> Shoot / Volley / Clear
