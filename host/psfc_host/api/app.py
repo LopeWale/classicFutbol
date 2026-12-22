@@ -367,7 +367,10 @@ def create_app(
                 if response.status_code < 400 and store.conn.total_changes:
                     if not await run_in_threadpool(remote.save, revision, store):
                         season_sync.next_check = 0
-                        return JSONResponse({"detail": "Season changed elsewhere. Refresh and retry."}, status_code=409)
+                        return JSONResponse({
+                            "code": "world_revision_conflict",
+                            "detail": "Season changed elsewhere. Refresh and retry.",
+                        }, status_code=409)
                 return response
             except psycopg.Error:
                 season_sync.next_check = 0

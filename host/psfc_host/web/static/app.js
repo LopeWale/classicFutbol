@@ -2947,7 +2947,8 @@ async function submitOfficialSessionResult() {
   lastShootoutScore = summary.shootout_score || null;
 
   const btn = document.getElementById("btn-submit-session");
-  activeOfficialSession.submitting = true;
+  const session = activeOfficialSession;
+  session.submitting = true;
   btn.textContent = "VERIFYING REPLAY LOG…";
 
   wasm.sim_export_input_log_json();
@@ -2955,22 +2956,32 @@ async function submitOfficialSessionResult() {
   const verifyBanner = document.getElementById("verify-banner");
 
   try {
-    const res = await fetch(`/api/sessions/${encodeURIComponent(activeOfficialSession.sessionId)}/complete`, {
+    const url = `/api/sessions/${encodeURIComponent(session.sessionId)}/complete`;
+    const request = {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        actor_id: activeOfficialSession.actorId || "part-alex",
+        actor_id: session.actorId || "part-alex",
         frames_hex: log.frames_hex,
         claimed_final_hash_hex: log.claimed_final_hash_hex,
         claimed_score: log.claimed_score,
         hash_checkpoints: log.hash_checkpoints,
       }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.detail || "Host psfc-replay unavailable or rejected log");
+    };
+    let res = await fetch(url, request);
+    let data = await res.json();
+    // A concurrent feed refresh can win the database write. Completion
+    // is idempotent. Retry the same log once, never a rejected replay.
+    if (res.status === 409 && data.code === "world_revision_conflict") {
+      res = await fetch(url, request);
+      data = await res.json();
     }
-    activeOfficialSession.completed = true;
+    if (!res.ok) throw new Error(data.detail || "Host could not verify this match");
+    session.completed = true;
+    if (session !== activeOfficialSession) {
+      if (currentScreen === "season" || currentScreen === "menu") await refreshWorldOverview();
+      return;
+    }
     btn.hidden = true;
     const ar = data.accepted_result;
     const penTag =
@@ -2980,14 +2991,14 @@ async function submitOfficialSessionResult() {
           ? " (AET)"
           : "";
     verifyBanner.hidden = false;
-    verifyBanner.innerHTML = `<strong>OFFICIAL RESULT VERIFIED &amp; RECORDED:</strong> ${currentSnapshot.home.short_name} ${ar.home_goals} - ${ar.away_goals} ${currentSnapshot.away.short_name}${penTag}`;
-    await refreshWorldOverview();
+    verifyBanner.textContent = `OFFICIAL RESULT VERIFIED · ${currentSnapshot.home.short_name} ${ar.home_goals} - ${ar.away_goals} ${currentSnapshot.away.short_name}${penTag}`;
   } catch (err) {
+    if (session !== activeOfficialSession) return;
     verifyBanner.hidden = false;
-    verifyBanner.innerHTML = `<strong>Verification Notice:</strong> ${err.message}`;
+    verifyBanner.textContent = `Verification failed · ${err.message}`;
   } finally {
-    activeOfficialSession.submitting = false;
-    btn.textContent = "VERIFY & RECORD OFFICIAL RESULT";
+    session.submitting = false;
+    if (session === activeOfficialSession) btn.textContent = "VERIFY & RECORD OFFICIAL RESULT";
   }
 }
 
@@ -3591,6 +3602,8 @@ function openFullTimeSummaryModal() {
     : "<li>Clean tactical contest — no goals recorded in regulation.</li>";
 
   const submitBtn = document.getElementById("btn-submit-session");
+  document.getElementById("btn-ft-rematch").hidden = !!activeOfficialSession;
+  submitBtn.textContent = "VERIFY & RECORD OFFICIAL RESULT";
   submitBtn.hidden = !(activeOfficialSession && !activeOfficialSession.completed);
   document.getElementById("fulltime-modal").hidden = false;
 
