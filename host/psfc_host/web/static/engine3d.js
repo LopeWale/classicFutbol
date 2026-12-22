@@ -3580,6 +3580,7 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
   const chargeReleasedStrike =
     !hasAuthoritativeKickCue && actor.prevAction === 1 && action !== 1 && action !== 7;
 
+  let strikeContact = false;
   // An authoritative strike cue while airborne IS the header contact (bullet / clearing / headed pass):
   // whip the torso & head through the ball instead of swinging a leg in mid-air.
   const airborneHeaderStrike =
@@ -3590,19 +3591,30 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
     if (isThrowInTaker || actor.throwFollowTimer > 0.01) {
       actor.throwFollowTimer = 0.25;
     } else {
-      if (authoritativeStrike || actor.prevAction !== 1) {
+      // The strike cue marks ball departure. Its new position may already
+      // be on the other side of the body. Keep the foot and contact height
+      // chosen during the wind-up, including a pass across the body.
+      const woundUp = actor.prevAction === 1 && actor.prevCharge > 0.02;
+      if (!woundUp) {
+        actor.activeKickFoot = ballLocalX >= 0.03 ? 1 : -1;
+        actor.lastKickFinesse = 0;
+        actor.lastKickBallY = Math.max(SOLE_HEIGHT + 0.02, Math.min(0.74, ballZ + 0.075));
+      }
+      // Keep the direction of the actual shot even after a late aim change.
+      if (authoritativeStrike || !woundUp) {
         const bVelLocX = ballVx * leftX + ballVy * leftZ;
         const bVelLocZ = ballVx * fwdX + ballVy * fwdZ;
-        actor.activeKickFoot = ballLocalX >= 0.03 ? 1 : -1;
         actor.lastKickKind =
           recentKickKind > 0 ? recentKickKind : ballVz > 3.2 || ballSpeedHoriz > 17.5 ? 4 : 1;
         actor.lastKickRelYaw = Math.max(
           -0.92,
           Math.min(0.92, Math.atan2(bVelLocX, Math.max(0.15, bVelLocZ)))
         );
-        actor.lastKickBallY = Math.max(SOLE_HEIGHT + 0.02, Math.min(0.74, ballZ + 0.075));
       }
-      actor.kickSwingTimer = 0.28;
+      // Start at contact, then follow through. Starting the entire swing
+      // here used to put peak extension 140 ms after the ball left.
+      actor.kickSwingTimer = 0.20;
+      strikeContact = true;
       // Inject 2nd-order cross-body balance arm whip & slight chest recoil!
       if (actor.activeKickFoot > 0) {
         actor.armImpulseR.v += 2.4;
@@ -3625,7 +3637,7 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
   actor.prevAction = action;
   actor.prevCharge = charge;
   actor.prevBallSpeed = ballSpeedHoriz;
-  if (actor.kickSwingTimer > 0) {
+  if (!strikeContact && actor.kickSwingTimer > 0) {
     actor.kickSwingTimer = Math.max(0, actor.kickSwingTimer - dt);
   }
   if (actor.throwFollowTimer > 0 && !isThrowInTaker) {
@@ -4603,13 +4615,19 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
   const plantBlendR = 1.0 - smoothstep(0.012, 0.09, _vFloorWorldTmp.y - ankleWorldFloorY);
   rollR = -actor.smoothBankRoll * (0.35 + 0.50 * plantBlendR) * Math.cos(yawR);
 
+  // On the contact frame, shorten the two filters on the striking leg
+  // together. Preserve the support foot's ground constraint and damping.
+  const strikeL = strikeContact && actor.activeKickFoot > 0;
+  const strikeR = strikeContact && actor.activeKickFoot < 0;
+  const contactGoalTime = Math.min(0.006, dt * 0.36);
+  const contactLegTime = Math.min(0.008, dt * 0.48);
   if (discontinuousMove) {
     actor.footGoalL.copy(_tmpFootL);
     actor.footGoalR.copy(_tmpFootR);
   } else {
     const goalSmoothTime = 0.020 - 0.010 * locoWeight;
-    dampLimbTarget(actor.footGoalL, _tmpFootL, Math.max(0.002, goalSmoothTime * (1 - pinWL)), dt);
-    dampLimbTarget(actor.footGoalR, _tmpFootR, Math.max(0.002, goalSmoothTime * (1 - pinWR)), dt);
+    dampLimbTarget(actor.footGoalL, _tmpFootL, strikeL ? contactGoalTime : Math.max(0.002, goalSmoothTime * (1 - pinWL)), dt);
+    dampLimbTarget(actor.footGoalR, _tmpFootR, strikeR ? contactGoalTime : Math.max(0.002, goalSmoothTime * (1 - pinWR)), dt);
   }
   clampBodyPointWorldFloor(actor.footGoalL, ankleWorldFloorY, actor);
   clampBodyPointWorldFloor(actor.footGoalR, ankleWorldFloorY, actor);
@@ -4623,7 +4641,7 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
     actor.footGoalL,
     _dynPoleL,
     pitchL,
-    discontinuousMove ? 0 : legSmoothTime * (1 - FOOT_PIN_IK_BYPASS * pinWL),
+    discontinuousMove ? 0 : strikeL ? contactLegTime : legSmoothTime * (1 - FOOT_PIN_IK_BYPASS * pinWL),
     dt,
     yawL,
     rollL,
@@ -4640,7 +4658,7 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
     actor.footGoalR,
     _dynPoleR,
     pitchR,
-    discontinuousMove ? 0 : legSmoothTime * (1 - FOOT_PIN_IK_BYPASS * pinWR),
+    discontinuousMove ? 0 : strikeR ? contactLegTime : legSmoothTime * (1 - FOOT_PIN_IK_BYPASS * pinWR),
     dt,
     yawR,
     rollR,
@@ -7440,13 +7458,13 @@ export class ClassicFifa3DEngine {
     if (currPacked) {
       const p0 = prevPacked && prevPacked.length === currPacked.length ? prevPacked : currPacked;
       // In a human match show the tick that just consumed the input.
-      // Between ticks advance only continuous motion, for less than 16.7 ms.
-      // Restarts, collisions, replay and paused frames never predict a new play.
+      // Only continuous motion follows the signed display offset. Keep
+      // input, possession, impacts and restart decisions on the current tick.
       const fraction = Math.max(0, Math.min(1, alpha));
       const live = liveInput && !replayOpts && this.viewMode === "match";
       const tInterp = live ? 1 : fraction;
       const lead = live && currPacked[3] === 1 && p0[3] === 1 && currPacked[0] === p0[0] + 1
-        ? fraction * SIM_TICK_S : 0;
+        ? Math.max(-1, Math.min(1, alpha)) * SIM_TICK_S : 0;
 
       phase = currPacked[3];
       pps = currPacked[6];

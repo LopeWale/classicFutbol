@@ -611,6 +611,7 @@ function navigateTo(screen) {
   if (currentScreen !== screen && currentScreen !== "match" && currentScreen !== "title") {
     previousScreen = currentScreen;
   }
+  if (currentScreen === "match" && screen !== "match") resetMatchKeys();
   currentScreen = screen;
 
   document.querySelectorAll(".game-screen").forEach((el) => {
@@ -1484,16 +1485,21 @@ function samplePhysicalGamepad(logicalSlot) {
 // High-refresh displays can poll a whole button tap between two sim ticks.
 // Remember rising edges only: releasing a charged shot must never cost a
 // further tick. Keep brief flicks too, but use live movement and trigger pressure.
-function latchPadPresses() {
+function latchPadPresses(deadline) {
   for (let i = 0; i < framePads.length; i++) {
     const phys = samplePhysicalGamepad(i);
-    if (!phys) continue;
-    const state = padEdges[i] ??= { previous: {}, pending: new Set() };
+    // A newly reported controller state cannot apply to an earlier tick.
+    // Retain the last sampled values until the hardware timestamp. Pads
+    // without timestamps keep the original immediate sampling behavior.
+    if (!phys || phys.rawPad.timestamp > deadline) continue;
+    const state = padEdges[i] ??= { pending: new Set() };
+    if (state.sample === phys) continue;
+    const previous = state.sample?.buttons;
     const active = Math.hypot(Math.round(phys.rx * 127), Math.round(phys.ry * 127)) > 0.58 * 127;
     if (active && !state.active) state.flick = { rx: phys.rx, ry: phys.ry };
     state.active = active;
     for (const key of Object.keys(phys.buttons)) {
-      if (key !== "start" && phys.buttons[key] && !state.previous[key]) {
+      if (key !== "start" && phys.buttons[key] && !previous?.[key]) {
         // Preserve only overlapping edges. A released LB followed by Shoot
         // must not become a chip, and held buttons must release immediately.
         for (const old of state.pending) {
@@ -1502,7 +1508,7 @@ function latchPadPresses() {
         state.pending.add(key);
       }
     }
-    state.previous = phys.buttons;
+    state.sample = phys;
   }
 }
 
@@ -1774,9 +1780,9 @@ function mapPhysicalToSimInput(phys, prof = controlProfile, isAttacking = true) 
 }
 
 function sampleRawGamepad(logicalSlot, isAttacking = true, gameplay = false) {
-  const phys = samplePhysicalGamepad(logicalSlot);
-  if (!phys) return null;
   const edge = gameplay && padEdges[logicalSlot];
+  const phys = gameplay ? edge?.sample : samplePhysicalGamepad(logicalSlot);
+  if (!phys) return null;
   if (edge?.pending?.size || edge?.flick) {
     const buttons = { ...phys.buttons };
     for (const key of edge.pending) buttons[key] = true;
@@ -2083,22 +2089,11 @@ window.addEventListener("keydown", (ev) => {
     return;
   }
   GameAudio.ensureCtx();
-  if (!keysDown.has(ev.code)) {
-    // A separate action supersedes a released tap on this seat only.
-    const seat = keyboardActionSeat(ev.code);
-    if (seat) {
-      for (const code of keysReleasePending) {
-        if (keyboardActionSeat(code) !== seat) continue;
-        keysDown.delete(code);
-        keysReleasePending.delete(code);
-        keysUnsampled.delete(code);
-      }
-    }
-    keysUnsampled.add(ev.code);
+  if (currentScreen === "match" && !paused && !replayActive) {
+    if (!ev.repeat) keyChanges.push({ at: ev.timeStamp, code: ev.code, down: true });
+  } else {
+    keysDown.add(ev.code);
   }
-  keysDown.add(ev.code);
-  // Pressed again before the tap's buffered release ran: the key is held now, so it stays down.
-  keysReleasePending.delete(ev.code);
 
   if (currentScreen === "title") {
     if (["Enter", "Space"].includes(ev.code)) {
@@ -2231,8 +2226,48 @@ function keyboardActionSeat(code) {
   if (/^(Numpad[0123479]|Comma|Period|Slash)$/.test(code)) return 2;
   return 0;
 }
+// DOM timestamps share the display clock. Keep the order of transitions
+// even when Chrome delivers multiple ticks' worth before one callback.
+const keyChanges = [];
 const keysUnsampled = new Set();
 const keysReleasePending = new Set();
+
+function applyKeyDown(code) {
+  if (!keysDown.has(code)) {
+    // A separate action supersedes a released tap on this seat only.
+    const seat = keyboardActionSeat(code);
+    if (seat) {
+      for (const released of keysReleasePending) {
+        if (keyboardActionSeat(released) !== seat) continue;
+        keysDown.delete(released);
+        keysReleasePending.delete(released);
+        keysUnsampled.delete(released);
+      }
+    }
+    keysUnsampled.add(code);
+  }
+  keysDown.add(code);
+  // Pressed again before the tap's buffered release ran: the key is held now, so it stays down.
+  keysReleasePending.delete(code);
+}
+
+function sampleKeysThrough(deadline) {
+  if (!keyChanges.length) return;
+  let count = 0;
+  while (count < keyChanges.length && keyChanges[count].at <= deadline) {
+    const { code, down } = keyChanges[count++];
+    if (down) applyKeyDown(code);
+    else if (keysUnsampled.has(code)) keysReleasePending.add(code);
+    else keysDown.delete(code);
+  }
+  if (count === keyChanges.length) keyChanges.length = 0;
+  else if (count) keyChanges.splice(0, count);
+}
+
+function resetMatchKeys() {
+  sampleKeysThrough(Infinity);
+  releaseSampledKeys();
+}
 function releaseSampledKeys() {
   for (const code of keysReleasePending) keysDown.delete(code);
   keysReleasePending.clear();
@@ -2240,11 +2275,12 @@ function releaseSampledKeys() {
 }
 window.addEventListener("keyup", (ev) => {
   const inMatch = currentScreen === "match" && !paused && !replayActive;
-  if (inMatch && keysUnsampled.has(ev.code)) keysReleasePending.add(ev.code);
+  if (inMatch) keyChanges.push({ at: ev.timeStamp, code: ev.code, down: false });
   else keysDown.delete(ev.code);
 });
 window.addEventListener("blur", () => {
   padEdges.length = 0;
+  keyChanges.length = 0;
   keysDown.clear();
   keysUnsampled.clear();
   keysReleasePending.clear();
@@ -2701,7 +2737,7 @@ function resolvePreMatchControllers() {
 function setupLiveMatchHud(snapshot, contextLabel) {
   ++matchSessionSeq;
   currentSnapshot = snapshot;
-  releaseSampledKeys();
+  resetMatchKeys();
   padEdges.length = 0;
   isAttractMatch = false;
   paused = false;
@@ -3257,7 +3293,7 @@ function cycleMatchCamera(direction = 1) {
 }
 
 function togglePauseModal() {
-  releaseSampledKeys();
+  resetMatchKeys();
   padEdges.length = 0;
   paused = !paused;
   const modal = document.getElementById("pause-modal");
@@ -3479,7 +3515,7 @@ function toggleInstantReplay() {
     exitInstantReplay();
     return;
   }
-  releaseSampledKeys();
+  resetMatchKeys();
   padEdges.length = 0;
   paused = true;
   document.getElementById("pause-modal").hidden = true;
@@ -4103,8 +4139,7 @@ function runFrame(nowMs) {
   syncGamepadConnectionState();
   pollGamepadMenuActions(nowMs);
   updateControllerVisualizer();
-  if (currentScreen === "match" && !paused && !replayActive) latchPadPresses();
-  else padEdges.length = 0;
+  if (currentScreen !== "match" || paused || replayActive) padEdges.length = 0;
 
   if (wasm && currentSnapshot) {
     if (currentScreen === "match" && replayActive && replayBuffer.length > 0) {
@@ -4149,9 +4184,10 @@ function runFrame(nowMs) {
       // force max-step frames until it drains (spiral of catch-up frames).
       if (simAccumMs >= SIM_STEP_MS) simAccumMs = SIM_STEP_MS * 0.999;
     }
-    // CPU playback interpolates the last pair. Live input uses this same
-    // residual fraction to advance continuous motion from the latest tick.
-    const interpAlpha = paused ? 1.0 : Math.min(1.0, Math.max(0.0, simAccumMs / SIM_STEP_MS));
+    // Preserve the sign. A borrowed tick is slightly ahead of display time.
+    // Clamping here makes the player and ball take a short step every time
+    // a near-60 Hz display drifts across a simulation boundary.
+    const interpAlpha = paused ? 1.0 : simAccumMs / SIM_STEP_MS;
 
     // Advance simulation ticks at deterministic 60.0 Hz wall-clock pace
     if (isAttractMatch) {
@@ -4174,6 +4210,7 @@ function runFrame(nowMs) {
       }
       engine3d.renderFrame(p, null, prevSimPacked || p, interpAlpha, false, nowMs);
     } else {
+      if (!paused && currentScreen === "match" && steps === 0) latchPadPresses(Infinity);
       if (!paused && currentScreen === "match" && steps > 0) {
         const sideMode = SIDE_MODES[pmSideIdx].id;
         const homeHuman = sideMode === "home_vs_cpu" || sideMode === "local_2p";
@@ -4184,6 +4221,13 @@ function runFrame(nowMs) {
         for (let s = 0; s < steps; s++) {
           if (s >= 6 && performance.now() - stepStartMs > SIM_CATCHUP_BUDGET_MS) break;
           if (currSimPacked) prevSimPacked = currSimPacked;
+          // Reconstruct earlier tick boundaries from the signed remainder.
+          // The final tick always accepts the newest available input, even
+          // when its event was delivered after the rAF timestamp.
+          const remaining = steps - s - 1;
+          const deadline = remaining ? nowMs - simAccumMs - remaining * SIM_STEP_MS : Infinity;
+          sampleKeysThrough(deadline);
+          latchPadPresses(deadline);
           const ownerNow = currSimPacked ? currSimPacked[15] : -1;
           const effOwner = ownerNow === 0 || ownerNow === 1 ? ownerNow : lastKnownOwnerSide;
           const ppsNow = currSimPacked ? currSimPacked[6] : 0;
@@ -4249,13 +4293,11 @@ function runFrame(nowMs) {
           if (subPacked && subPacked[17] > 0) {
             drainLiveMatchEvents(subPacked);
           }
-          if (s === 0) {
-            releaseSampledKeys();
-            for (const state of padEdges) {
-              if (!state) continue;
-              state.pending.clear();
-              state.flick = null;
-            }
+          releaseSampledKeys();
+          for (const state of padEdges) {
+            if (!state) continue;
+            state.pending.clear();
+            state.flick = null;
           }
         }
       }
