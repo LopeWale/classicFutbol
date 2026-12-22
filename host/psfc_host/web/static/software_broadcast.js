@@ -75,13 +75,25 @@ function skin(model, bones, m, width, height) {
   for (let i = 0, j = 0, p = 0; i < position.length; i += 3, j += 4, p += 6) {
     const x = position[i], y = position[i+1], z = position[i+2];
     const nx = normal[i], ny = normal[i+1], nz = normal[i+2];
-    let X = 0, Y = 0, Z = 0, light = 0;
-    for (let n = j; n < j + 4 && skinWeight[n] > 0; n++) {
-      const b = skinIndex[n] * 16, w = skinWeight[n];
-      X += w * (x*bones[b] + y*bones[b+4] + z*bones[b+8] + bones[b+12]);
-      Y += w * (x*bones[b+1] + y*bones[b+5] + z*bones[b+9] + bones[b+13]);
-      Z += w * (x*bones[b+2] + y*bones[b+6] + z*bones[b+10] + bones[b+14]);
-      light += w * (nx*lightDir[b] + ny*lightDir[b+1] + nz*lightDir[b+2]);
+    // A rigid vertex needs one transform. Skin weights are packed
+    // contiguously, so only the blended joints need a second pass.
+    const bone = skinIndex[j] * 16;
+    let X = x*bones[bone] + y*bones[bone+4] + z*bones[bone+8] + bones[bone+12];
+    let Y = x*bones[bone+1] + y*bones[bone+5] + z*bones[bone+9] + bones[bone+13];
+    let Z = x*bones[bone+2] + y*bones[bone+6] + z*bones[bone+10] + bones[bone+14];
+    let light = nx*lightDir[bone] + ny*lightDir[bone+1] + nz*lightDir[bone+2];
+    if (skinWeight[j] !== 1) {
+      X *= skinWeight[j];
+      Y *= skinWeight[j];
+      Z *= skinWeight[j];
+      light *= skinWeight[j];
+      for (let n = j+1; n < j+4 && skinWeight[n] > 0; n++) {
+        const b = skinIndex[n] * 16, w = skinWeight[n];
+        X += w * (x*bones[b] + y*bones[b+4] + z*bones[b+8] + bones[b+12]);
+        Y += w * (x*bones[b+1] + y*bones[b+5] + z*bones[b+9] + bones[b+13]);
+        Z += w * (x*bones[b+2] + y*bones[b+6] + z*bones[b+10] + bones[b+14]);
+        light += w * (nx*lightDir[b] + ny*lightDir[b+1] + nz*lightDir[b+2]);
+      }
     }
     const distance = X*m[3] + Y*m[7] + Z*m[11] + m[15];
     // Match the perspective camera's near plane. Vertices at the eye
@@ -105,11 +117,13 @@ function drawMesh({ index, screen: v }, atlas, width, height, color, depth) {
     if (x0 > x1) continue;
     const y0 = Math.max(0, Math.ceil(Math.min(y, v[b+1], v[c+1]) - 0.5));
     const y1 = Math.min(height-1, Math.floor(Math.max(y, v[b+1], v[c+1]) - 0.5));
+    if (y0 > y1) continue;
+    const invArea = 1 / area;
     for (let row = y0; row <= y1; row++) {
       for (let col = x0; col <= x1; col++) {
         const dx = col+0.5-x, dy = row+0.5-y;
-        const u = (dy*cx - dx*cy) / area;
-        const w = (dx*by - dy*bx) / area;
+        const u = (dy*cx - dx*cy) * invArea;
+        const w = (dx*by - dy*bx) * invArea;
         if (u < 0 || w < 0 || u+w > 1) continue;
         const s = 1-u-w, i = row*width+col;
         const d = s*v[a+2]+u*v[b+2]+w*v[c+2];

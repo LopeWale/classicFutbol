@@ -19,6 +19,22 @@ struct WasmSession {
     checkpoints: Vec<HashCheckpointDto>,
 }
 
+impl WasmSession {
+    fn new(snapshot: FixtureSnapshot, sim: MatchSimulation) -> Self {
+        // Both exhibition and frozen league matches need room for inputs.
+        // Bound the initial allocation even for an untrusted local snapshot.
+        let half = snapshot.rules.half_duration_ticks.min(36_000) as usize;
+        let periods = if snapshot.rules.extra_time_enabled { 3 } else { 2 };
+        let capacity = half * periods + 512;
+        Self {
+            snapshot,
+            sim,
+            frames: Vec::with_capacity(capacity),
+            checkpoints: Vec::with_capacity(capacity / 60),
+        }
+    }
+}
+
 #[derive(Clone, Serialize)]
 struct HashCheckpointDto {
     tick: u32,
@@ -171,12 +187,7 @@ pub extern "C" fn sim_init_preset(
             let json = serde_json::to_vec(&snapshot).unwrap_or_default();
             set_output_bytes(json);
             SESSION.with(|s| {
-                *s.borrow_mut() = Some(WasmSession {
-                    snapshot,
-                    sim,
-                    frames: Vec::with_capacity((half_ticks as usize) * 2 + 512),
-                    checkpoints: Vec::new(),
-                });
+                *s.borrow_mut() = Some(WasmSession::new(snapshot, sim));
             });
             1
         }
@@ -205,12 +216,7 @@ pub extern "C" fn sim_init_from_snapshot_json() -> i32 {
             let json = serde_json::to_vec(&snapshot).unwrap_or_default();
             set_output_bytes(json);
             SESSION.with(|s| {
-                *s.borrow_mut() = Some(WasmSession {
-                    snapshot,
-                    sim,
-                    frames: Vec::new(),
-                    checkpoints: Vec::new(),
-                });
+                *s.borrow_mut() = Some(WasmSession::new(snapshot, sim));
             });
             1
         }

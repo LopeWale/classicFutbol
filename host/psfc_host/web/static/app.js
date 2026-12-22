@@ -529,17 +529,23 @@ function enqueueControlSettingsSync() {
 // Keep one copy per replay slot. The oldest slot is always well outside
 // the previous/current pair used for interpolation when we recycle it.
 const replayBuffer = [];
+let replayCount = 0;
 let replayHead = 0;
-function recordReplayFrame(words) {
-  if (replayBuffer.length < REPLAY_CAPACITY) {
-    const frame = new Int32Array(words);
-    replayBuffer.push(frame);
-    return frame;
+function prepareReplayBuffer(length) {
+  if (replayBuffer[0]?.length === length) return;
+  // Allocate one contiguous block at match setup, including the views.
+  // Only slots written in the current match are eligible for playback.
+  const words = new Int32Array(REPLAY_CAPACITY * length);
+  for (let i = 0; i < REPLAY_CAPACITY; i++) {
+    replayBuffer[i] = words.subarray(i * length, (i + 1) * length);
   }
-  let frame = replayBuffer[replayHead];
-  if (frame.length !== words.length) frame = replayBuffer[replayHead] = new Int32Array(words.length);
+  replayCount = replayHead = 0;
+}
+function recordReplayFrame(words) {
+  const frame = replayBuffer[(replayHead + replayCount) % REPLAY_CAPACITY];
   frame.set(words);
-  replayHead = (replayHead + 1) % REPLAY_CAPACITY;
+  if (replayCount < REPLAY_CAPACITY) replayCount++;
+  else replayHead = (replayHead + 1) % REPLAY_CAPACITY;
   return frame;
 }
 function replayFrame(index) {
@@ -672,7 +678,7 @@ let customPadMap = (() => {
 
 const webHidPads = [];
 const padAxisBaselines = new Map();
-let lastGamepadSig = "";
+const connectedSlots = [];
 let framePads = null;
 let framePhysical = null;
 const padEdges = [];
@@ -1187,10 +1193,17 @@ function updateGamepadBadges() {
 
 function syncGamepadConnectionState() {
   const pads = getConnectedPads();
-  const sig = pads.length ? pads.map((p) => `${p.index}:${p.id}`).join("|") : "";
-  if (sig !== lastGamepadSig) {
+  let changed = pads.length !== connectedSlots.length;
+  for (let i = 0; i < pads.length; i++) {
+    const p = pads[i], last = connectedSlots[i];
+    if (!last || p.index !== last.index || p.id !== last.id) {
+      connectedSlots[i] = { index: p.index, id: p.id };
+      changed = true;
+    }
+  }
+  if (changed) {
+    connectedSlots.length = pads.length;
     padEdges.length = 0;
-    lastGamepadSig = sig;
     updateGamepadBadges();
   }
 }
@@ -2750,7 +2763,7 @@ function setupLiveMatchHud(snapshot, contextLabel) {
   isAttractMatch = false;
   paused = false;
   fulltimeShown = false;
-  replayBuffer.length = replayHead = 0;
+  replayCount = replayHead = 0;
   longestGapMs = lateFrames = 0;
   replayActive = false;
   goalBannerTicks = 0;
@@ -3518,7 +3531,7 @@ function renderPauseSubsPanel() {
 }
 
 function toggleInstantReplay() {
-  if (replayBuffer.length < 2) return;
+  if (replayCount < 2) return;
   if (replayActive) {
     exitInstantReplay();
     return;
@@ -3529,10 +3542,10 @@ function toggleInstantReplay() {
   document.getElementById("pause-modal").hidden = true;
   replayActive = true;
   document.getElementById("hud-prompt-strip").hidden = true;
-  replayCursor = Math.max(0, replayBuffer.length - 180);
+  replayCursor = Math.max(0, replayCount - 180);
   const bar = document.getElementById("replay-bar");
   const scrub = document.getElementById("replay-scrub");
-  scrub.max = String(Math.max(1, replayBuffer.length - 1));
+  scrub.max = String(Math.max(1, replayCount - 1));
   scrub.value = String(Math.floor(replayCursor));
   bar.hidden = false;
   document.getElementById("radar-wrap").hidden = true;
@@ -4097,6 +4110,7 @@ function resetSimInterpState() {
   }
   const p = readPackedState();
   if (p) {
+    prepareReplayBuffer(p.length);
     currSimPacked = new Int32Array(p);
     prevSimPacked = new Int32Array(p);
   } else {
@@ -4155,9 +4169,9 @@ function runFrame(nowMs) {
   if (currentScreen !== "match" || paused || replayActive) padEdges.length = 0;
 
   if (wasm && currentSnapshot) {
-    if (currentScreen === "match" && replayActive && replayBuffer.length > 0) {
-      const idx0 = Math.min(replayBuffer.length - 1, Math.floor(replayCursor));
-      const idx1 = Math.min(replayBuffer.length - 1, idx0 + 1);
+    if (currentScreen === "match" && replayActive && replayCount > 0) {
+      const idx0 = Math.min(replayCount - 1, Math.floor(replayCursor));
+      const idx1 = Math.min(replayCount - 1, idx0 + 1);
       const rAlpha = Math.max(0, Math.min(1, replayCursor - idx0));
       const camMode = REPLAY_CAM_MODES[replayCamIdx];
       engine3d.renderFrame(
@@ -4172,7 +4186,7 @@ function runFrame(nowMs) {
         rAlpha, false, nowMs
       );
       replayCursor += (frameDelta / SIM_STEP_MS) * REPLAY_RATE;
-      if (replayCursor >= replayBuffer.length) {
+      if (replayCursor >= replayCount) {
         replayCursor = 0;
       }
       document.getElementById("replay-scrub").value = String(Math.floor(replayCursor));
