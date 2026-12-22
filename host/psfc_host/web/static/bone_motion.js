@@ -15,6 +15,15 @@ function step(value, target, velocity, i, omega, decay, dt) {
   return result;
 }
 
+// Scalar pose channels share one velocity array per actor. Keep the
+// unbounded SmoothDamp response without looking up a velocity key by name.
+export function dampScalar(value, target, velocity, channel, smoothTime, dt) {
+  const omega = 2 / Math.max(0.0001, smoothTime);
+  const t = omega * dt;
+  const decay = 1 / (1 + t + 0.48*t*t + 0.235*t*t*t);
+  return step(value, target, velocity, channel, omega, decay, dt);
+}
+
 export function dampBone(q, goal, smoothTime, dt) {
   const v = q.boneVelocity ??= new Float64Array(4);
   const sign = q.dot(goal) > 0 ? 1 : -1;

@@ -14,7 +14,7 @@
 // 4. Zoomed-out EA FIFA 10–12 Tele Broadcast & Co-Op gantry cameras + live user zoom control.
 
 import * as THREE from "./vendor/three.module.js";
-import { dampBone, dampLimbTarget } from "./bone_motion.js";
+import { dampBone, dampLimbTarget, dampScalar } from "./bone_motion.js";
 import { SoftwareBroadcast, usesSoftwareGL } from "./software_broadcast.js";
 import {
   BloomEffect,
@@ -2980,6 +2980,36 @@ function createFootballerActor(spec) {
     side,
     scale,
     phaseSeed,
+    // Keep the same fields on keepers, runners and the referee. A player's
+    // first contact, charge or dive must not change the animation data layout.
+    pose: {
+      wx: 0, wy: 0, vx: 0, vy: 0, axTick: 0, ayTick: 0, facingRad: 0, aimRad: null,
+      action: 0, charge: 0, jumpZ: 0, jumpVel: 0, inWall: false, isThrowInTaker: false,
+      refSignal: 0, isControlled: false, isNextSwitch: false, isBallCarrier: false,
+      gkHoldTicks: 0, dribbleTouchCd: 0, kickKind: 0, kickFinesse: false, skillKind: 0,
+      recentKickKind: 0, hasAuthoritativeKickCue: false, actionTicks: 0, actionDirRad: null,
+      diveKind: 0, subTick: 1, simStepped: true, hasContactWord: false, contactWord: 0,
+      ballX: 0, ballY: 0, ballZ: 0, ballVx: 0, ballVy: 0, ballVz: 0,
+      oppDist: 99, oppWorldDx: 0, oppWorldDy: 0, celebrating: false, teleported: false,
+    },
+    motionVelocity: new Float64Array(9),
+    smoothContactFull: 0,
+    smoothLoco: 0,
+    prevYielded: false,
+    prevRecentKickKind: 0,
+    prevPoseAction: 0,
+    recoverTimer: 0,
+    gaitDuty: 0.5,
+    lastDiveKind: 0,
+    lastDiveLatDir: 1,
+    saveStaleAction: -1,
+    saveStaleTicks: 0,
+    saveStaleCount: 0,
+    diveHoldL: new THREE.Vector3(0.4, 0.6, 0.3),
+    diveHoldR: new THREE.Vector3(-0.4, 0.6, 0.3),
+    interpOffX: 0,
+    interpOffY: 0,
+    broadcastPoint: null,
     stridePhase: phaseSeed,
     prevAction: 0,
     prevCharge: 0,
@@ -3313,6 +3343,9 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
   actor.prevWy = wy;
   actor.hasPrevPos = true;
   if (discontinuousMove) {
+    // Drop any impact and takeoff momentum left over before a cut.
+    actor.motionVelocity.fill(0);
+    actor.smoothContactFull = 0;
     actor.footPinL.active = false;
     actor.footPinR.active = false;
   }
@@ -3369,8 +3402,8 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
   // Athlete local horizontal basis (`+Z` = forward, `+X` = athlete left)
   const fwdX = Math.sin(actor.smoothYaw);
   const fwdZ = Math.cos(actor.smoothYaw);
-  const leftX = Math.cos(actor.smoothYaw);
-  const leftZ = -Math.sin(actor.smoothYaw);
+  const leftX = fwdZ;
+  const leftZ = -fwdX;
 
   const vFwd = vx * fwdX + vy * fwdZ;
   const vLat = vx * leftX + vy * leftZ;
@@ -3380,10 +3413,11 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
   // the sim brakes at ~30 m/s^2, so raw speed drops through the 0.68 m/s blend band inside one or
   // two ticks and the whole run pose used to collapse into idle in a single frame.
   const rawLocoWeight = smoothstep(0.04, 0.68, speed);
-  if (discontinuousMove || actor.smoothLoco === undefined) {
+  if (discontinuousMove) {
     actor.smoothLoco = rawLocoWeight;
   } else {
-    damp(actor, "smoothLoco", rawLocoWeight, rawLocoWeight > actor.smoothLoco ? 0.05 : LOCO_RELEASE_S, dt);
+    const smoothTime = rawLocoWeight > actor.smoothLoco ? 0.05 : LOCO_RELEASE_S;
+    actor.smoothLoco = dampScalar(actor.smoothLoco, rawLocoWeight, actor.motionVelocity, 0, smoothTime, dt);
   }
   const locoWeight = Math.max(rawLocoWeight, actor.smoothLoco);
   const strafeRatio = speed > 0.12 ? Math.abs(vLat) / speed : 0;
@@ -3391,8 +3425,8 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
 
   const rawAccelFwd = Math.max(-22, Math.min(22, axTick * fwdX + ayTick * fwdZ));
   const rawAccelLat = Math.max(-22, Math.min(22, axTick * leftX + ayTick * leftZ));
-  damp(actor, "smoothAccelFwd", rawAccelFwd, ACCEL_SMOOTH_S, dt);
-  damp(actor, "smoothAccelLat", rawAccelLat, ACCEL_SMOOTH_S, dt);
+  actor.smoothAccelFwd = dampScalar(actor.smoothAccelFwd, rawAccelFwd, actor.motionVelocity, 1, ACCEL_SMOOTH_S, dt);
+  actor.smoothAccelLat = dampScalar(actor.smoothAccelLat, rawAccelLat, actor.motionVelocity, 2, ACCEL_SMOOTH_S, dt);
 
   // Physical Opponent Jostling (`IMG_0363.jpeg` — shoulder lean + non-penetrating shielding arm IK!)
   // Round 5: with the sim's contact word the pose follows real contact (report "Renderer targets"): ease the
@@ -3413,8 +3447,9 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
   if (contactDriven) {
     const ease = 1.0 - smoothstep(0.6, 0.8, oppDist);
     const full = cInContact || oppDist < 0.6 ? 1 : 0;
-    damp(actor, "smoothContactFull", full, full > (actor.smoothContactFull || 0) ? 0.05 : 0.14, dt);
-    const fullW = actor.smoothContactFull || 0;
+    const smoothTime = full > actor.smoothContactFull ? 0.05 : 0.14;
+    actor.smoothContactFull = dampScalar(actor.smoothContactFull, full, actor.motionVelocity, 3, smoothTime, dt);
+    const fullW = actor.smoothContactFull;
     jostleWeight = Math.max(ease * 0.6, fullW);
     jostleLean = 0.087 * ease * (1 - fullW) + (0.175 + 0.175 * Math.min(1, cStrength)) * fullW;
     if (cInContact || cStrength > 0) {
@@ -3490,7 +3525,7 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
               skillRollExtra
           )
         );
-  damp(actor, "smoothBankRoll", goalBankRoll, 0.072, dt);
+  actor.smoothBankRoll = dampScalar(actor.smoothBankRoll, goalBankRoll, actor.motionVelocity, 4, 0.072, dt);
   actor.bodyScaleGroup.rotation.z = actor.smoothBankRoll;
 
   // Dynamic Match Sweat & Progressive Turf-Dirt Smudges (`IMG_0366.webp`)
@@ -3906,8 +3941,8 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
     }
   }
 
-  damp(actor, "smoothJumpY", targetJumpLift, 0.040, dt);
-  damp(actor, "smoothJumpVel", jumpVel, 0.065, dt);
+  actor.smoothJumpY = dampScalar(actor.smoothJumpY, targetJumpLift, actor.motionVelocity, 5, 0.040, dt);
+  actor.smoothJumpVel = dampScalar(actor.smoothJumpVel, jumpVel, actor.motionVelocity, 6, 0.065, dt);
   actor.bodyScaleGroup.position.y = actor.smoothJumpY;
   const airborneBlend =
     action === SIM_ACTION_DIVING || action === SIM_ACTION_GETTING_UP ? 0 : smoothstep(0.05, 0.30, actor.smoothJumpY);
@@ -3928,7 +3963,7 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
       headerIntentTarget *= smoothstep(-0.05, 0.3, ballLocalZ);
     }
   }
-  damp(actor, "smoothHeaderIntent", headerIntentTarget, 0.05, dt);
+  actor.smoothHeaderIntent = dampScalar(actor.smoothHeaderIntent, headerIntentTarget, actor.motionVelocity, 7, 0.05, dt);
   // Legacy replays without the authoritative kick cue: fall back to proximity-triggered snap.
   if (
     !hasAuthoritativeKickCue &&
@@ -4132,7 +4167,7 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
     // Rise from the turf with a slower ease, never faster than the stand-up pace.
     targetHipY = actor.smoothHipY + Math.min(targetHipY - actor.smoothHipY, 2.4 * dt);
   }
-  damp(actor, "smoothHipY", targetHipY, 0.042 + 0.10 * recoverW, dt);
+  actor.smoothHipY = dampScalar(actor.smoothHipY, targetHipY, actor.motionVelocity, 8, 0.042 + 0.10 * recoverW, dt);
   hipsRz += idleShift * 0.035;
   bones[B_HIPS].position.set(idleShift * 0.014, actor.smoothHipY, 0);
   const torsoSmooth = (headerSnapWeight > 0.3 ? 0.034 : 0.048) + 0.12 * recoverW;
@@ -4179,7 +4214,7 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
     ? Math.max(smoothstep(0, 0.25, charge), smoothstep(0.5, 3, speed) * (0.55 + 0.35 * smoothstep(1, 8, dribbleTouchCd)))
     : 0;
   const lookYaw = effAimRad !== null ? relAimYaw : Math.atan2(vLat, Math.max(1, vFwd));
-  const gazeYaw = rawHeadYaw * (1 - lookUp) + lookYaw * lookUp;
+  const gazeYaw = rawHeadYaw + (lookYaw - rawHeadYaw) * lookUp;
   const clampedHeadYaw = Math.max(-0.76, Math.min(0.76, gazeYaw * 0.72 + yawRate * 0.035)) + idleNoise;
   const airHead = !actor.isGk && airborneBlend > 0.05 ? airborneBlend : 0;
   const headPitchMin = airHead > 0 ? -0.2 - 0.4 * jumpCockW : -0.56;
@@ -4697,10 +4732,6 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
     // Landing: hold the ball-contact arms (body-space snapshot). Slide: the ball-side arm stays extended along
     // the turf beyond the head and the top arm gathers the ball to the chest (both on a collapse).
     // Get-up: top hand pushes on the turf in front of the chest, bottom forearm props, then hands to ready.
-    if (!actor.diveHoldL) {
-      actor.diveHoldL = new THREE.Vector3(0.4, 0.6, 0.3);
-      actor.diveHoldR = new THREE.Vector3(-0.4, 0.6, 0.3);
-    }
     const d = diveLatDir;
     const bottomHand = d > 0 ? _tmpHandL : _tmpHandR;
     const topHand = d > 0 ? _tmpHandR : _tmpHandL;
@@ -4800,10 +4831,6 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
     armSmoothTime = 0.028;
     if (isGroundedSave) {
       // Remember the ball-contact arm pose (body space) so the landing can hold it.
-      if (!actor.diveHoldL) {
-        actor.diveHoldL = new THREE.Vector3();
-        actor.diveHoldR = new THREE.Vector3();
-      }
       actor.diveHoldL.copy(_tmpHandL);
       actor.diveHoldR.copy(_tmpHandR);
     }
@@ -7176,6 +7203,7 @@ export class ClassicFifa3DEngine {
 
   loadSnapshotScene(snapshot) {
     this.lastSnapshot = snapshot;
+    this._lastAnimTick = -1;
     if (this.stadiumData) {
       this.scene.remove(this.stadiumData.stadium);
       // Dispose all three pitch maps even if the lightweight material is active.
@@ -7568,13 +7596,10 @@ export class ClassicFifa3DEngine {
       // Round-5 contact words follow the elev words (absent on older WASM -> distance-only jostle).
       const contactBase = elevBase + pps * 2;
       const hasPlayerContactWords = currPacked.length >= contactBase + pps * 2;
-      // Did the sim advance since the last rendered frame? (cheap fingerprint: clock, ball, player positions)
-      let simFingerprint = currPacked[1] * 31 + currPacked[9] * 7 + currPacked[10] * 3 + currPacked[11];
-      for (let m = 0; m < pps * 2 && 18 + m * 10 + 5 < currPacked.length; m++) {
-        simFingerprint = (simFingerprint * 33 + currPacked[18 + m * 10 + 4] + currPacked[18 + m * 10 + 5]) | 0;
-      }
-      const simStepped = simFingerprint !== this._lastSimFingerprint;
-      this._lastSimFingerprint = simFingerprint;
+      // Contact and save timers advance once per simulation tick, even
+      // when the match clock is stopped and all positions are unchanged.
+      const simStepped = currPacked[0] !== this._lastAnimTick;
+      this._lastAnimTick = currPacked[0];
 
       this.ballMesh.position.set(ballX, this.ballRadius + Math.max(0, ballZ), ballY);
       const bSpeed = Math.hypot(ballVx, ballVy);
@@ -7608,9 +7633,6 @@ export class ClassicFifa3DEngine {
       let spTakerCharge = 0;
 
       const actorCount = Math.min(pps * 2, this.actors.length);
-      // A new sim tick arrived since the previous rendered frame (per-tick bookkeeping only once).
-      const tickAdvanced = this._interpLastCurr !== currPacked;
-      this._interpLastCurr = currPacked;
       for (let n = 0; n < actorCount; n++) {
         const b = 18 + n * 10;
         const side = currPacked[b + 0];
@@ -7649,7 +7671,7 @@ export class ClassicFifa3DEngine {
           let bx0 = wx0;
           let by0 = wy0;
           if (exMag > INTERP_CORRECTION_MIN_M) {
-            if (tickAdvanced) {
+            if (simStepped) {
               actorI.interpOffX = (actorI.interpOffX || 0) - exX;
               actorI.interpOffY = (actorI.interpOffY || 0) - exY;
             }
@@ -7723,19 +7745,19 @@ export class ClassicFifa3DEngine {
         actor.root.visible = true;
 
         // Nearest-opponent vector for physical shoulder-to-shoulder jostling & shielding arm (`IMG_0363.jpeg`!)
-        let oppDist = 99;
+        let oppDistSq = 99 * 99;
         let oppWorldDx = 0;
         let oppWorldDy = 0;
         for (let m = 0; m < actorCount; m++) {
           const mb = 18 + m * 10;
           if (currPacked[mb] === side || ((currPacked[mb + 9] >>> 26) & 1) === 1) continue;
-          const ox = currPacked[mb + 4] / 1000;
-          const oy = currPacked[mb + 5] / 1000;
-          const d = Math.hypot(ox - wx, oy - wy);
-          if (d < oppDist) {
-            oppDist = d;
-            oppWorldDx = ox - wx;
-            oppWorldDy = oy - wy;
+          const dx = currPacked[mb + 4] / 1000 - wx;
+          const dy = currPacked[mb + 5] / 1000 - wy;
+          const distSq = dx * dx + dy * dy;
+          if (distSq < oppDistSq) {
+            oppDistSq = distSq;
+            oppWorldDx = dx;
+            oppWorldDy = dy;
           }
         }
 
@@ -7761,56 +7783,50 @@ export class ClassicFifa3DEngine {
           idx > 0 &&
           Math.abs(Math.hypot(wx - ballX, wy - ballY) - wallTargetDist) < 1.45;
 
-        animateFootballerActor(
-          actor,
-          {
-            wx,
-            wy,
-            vx,
-            vy,
-            axTick,
-            ayTick,
-            facingRad,
-            aimRad,
-            action,
-            charge,
-            jumpZ,
-            jumpVel,
-            inWall,
-            isThrowInTaker,
-            isControlled,
-            isNextSwitch,
-            isBallCarrier,
-            gkHoldTicks: actor.isGk && isBallCarrier ? gkHoldTicks : 0,
-            dribbleTouchCd,
-            kickKind,
-            kickFinesse,
-            skillKind,
-            recentKickKind,
-            hasAuthoritativeKickCue: hasPlayerElevWords,
-            actionTicks,
-            actionDirRad,
-            diveKind,
-            subTick: tInterp + lead / SIM_TICK_S,
-            simStepped,
-            hasContactWord: hasPlayerContactWords,
-            contactWord,
-            ballX,
-            ballY,
-            ballZ,
-            ballVx,
-            ballVy,
-            ballVz,
-            oppDist,
-            oppWorldDx,
-            oppWorldDy,
-            celebrating,
-            teleported,
-          },
-          motionDt,
-          nowSec,
-          replayOpts && replayOpts.active ? null : this.particles
-        );
+        const pose = actor.pose;
+        pose.wx = wx;
+        pose.wy = wy;
+        pose.vx = vx;
+        pose.vy = vy;
+        pose.axTick = axTick;
+        pose.ayTick = ayTick;
+        pose.facingRad = facingRad;
+        pose.aimRad = aimRad;
+        pose.action = action;
+        pose.charge = charge;
+        pose.jumpZ = jumpZ;
+        pose.jumpVel = jumpVel;
+        pose.inWall = inWall;
+        pose.isThrowInTaker = isThrowInTaker;
+        pose.isControlled = isControlled;
+        pose.isNextSwitch = isNextSwitch;
+        pose.isBallCarrier = isBallCarrier;
+        pose.gkHoldTicks = actor.isGk && isBallCarrier ? gkHoldTicks : 0;
+        pose.dribbleTouchCd = dribbleTouchCd;
+        pose.kickKind = kickKind;
+        pose.kickFinesse = kickFinesse;
+        pose.skillKind = skillKind;
+        pose.recentKickKind = recentKickKind;
+        pose.hasAuthoritativeKickCue = hasPlayerElevWords;
+        pose.actionTicks = actionTicks;
+        pose.actionDirRad = actionDirRad;
+        pose.diveKind = diveKind;
+        pose.subTick = tInterp + lead / SIM_TICK_S;
+        pose.simStepped = simStepped;
+        pose.hasContactWord = hasPlayerContactWords;
+        pose.contactWord = contactWord;
+        pose.ballX = ballX;
+        pose.ballY = ballY;
+        pose.ballZ = ballZ;
+        pose.ballVx = ballVx;
+        pose.ballVy = ballVy;
+        pose.ballVz = ballVz;
+        pose.oppDist = Math.sqrt(oppDistSq);
+        pose.oppWorldDx = oppWorldDx;
+        pose.oppWorldDy = oppWorldDy;
+        pose.celebrating = celebrating;
+        pose.teleported = teleported;
+        animateFootballerActor(actor, pose, motionDt, nowSec, replayOpts?.active ? null : this.particles);
         if (phase === 3 || phase === 5 || phase === 6) {
           actor.nameplate.visible = false;
         }
@@ -7915,32 +7931,26 @@ export class ClassicFifa3DEngine {
 
         const refFacing = Math.atan2(ballY - nextRy, ballX - nextRx);
         const refSignal = phase === 2 || phase === 3 || phase === 4 || phase === 5 || phase === 6 ? 1 : 0;
-        animateFootballerActor(
-          this.refereeActor,
-          {
-            wx: nextRx,
-            wy: nextRy,
-            vx: rvx,
-            vy: rvy,
-            axTick: rax,
-            ayTick: ray,
-            facingRad: refFacing,
-            action: 0,
-            charge: 0,
-            jumpZ: 0,
-            inWall: false,
-            refSignal,
-            isControlled: false,
-            isBallCarrier: false,
-            ballX,
-            ballY,
-            ballZ,
-            celebrating: false,
-          },
-          dt,
-          nowSec,
-          null
-        );
+        const pose = this.refereeActor.pose;
+        pose.wx = nextRx;
+        pose.wy = nextRy;
+        pose.vx = rvx;
+        pose.vy = rvy;
+        pose.axTick = rax;
+        pose.ayTick = ray;
+        pose.facingRad = refFacing;
+        pose.action = 0;
+        pose.charge = 0;
+        pose.jumpZ = 0;
+        pose.inWall = false;
+        pose.refSignal = refSignal;
+        pose.isControlled = false;
+        pose.isBallCarrier = false;
+        pose.ballX = ballX;
+        pose.ballY = ballY;
+        pose.ballZ = ballZ;
+        pose.celebrating = false;
+        animateFootballerActor(this.refereeActor, pose, dt, nowSec, null);
       }
     }
 

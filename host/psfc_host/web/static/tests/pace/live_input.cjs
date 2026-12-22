@@ -441,11 +441,29 @@ const { chromium } = require("playwright");
       const releaseFoot = body.activeKickFoot;
       body.root.updateMatrixWorld(true);
       const contactReach = body.bones[12].matrixWorld.elements[14]; // left ankle, facing +Z
-      return { runError, ballError, windup, releaseFoot, contactReach, padShot, padRelease, fakeShot, lateShot, doubleTap, jitter, lastTick, playbackTick, resumeTick, stride, halfStride, orbit, cuts, culled, prepared, recovered, rounded, highHz, fast, suspend, weatherRestored, logLength, sizes, release, sequentialKeys, simultaneousKeys, separated, disconnected, resumed, power, wire, setting, occlusion, visible, restartGuide, coverage, projectionError, restored, start, middle, phase, catchupPolls, catchupTicks, motion, ball, restart, distant, close };
+      // At a dead ball, time and coordinates can be unchanged across
+      // simulation ticks. Repainting one tick must not age the keeper.
+      const keeper = e.actors[0], keeperCue = cues - slot;
+      runner[18+9] = 4;
+      runner[keeperCue] = (2 << 29) | (8 << 4);
+      runner[keeperCue + runner[6]*4] = 0;
+      pose();
+      const firstCount = keeper.saveStaleCount;
+      pose();
+      const stillCount = keeper.saveStaleCount;
+      for (let i = 0; i < 4; i++) renderLive(runner, null, runner, 0, true, e.lastTime + step/2);
+      const repaintedCount = keeper.saveStaleCount;
+      // A catch-up frame can jump directly to the keeper getting up.
+      runner[18+9] = 8;
+      pose();
+      const resetCount = keeper.saveStaleCount;
+      const keeperClock = [firstCount, stillCount, repaintedCount, resetCount];
+      return { keeperClock, runError, ballError, windup, releaseFoot, contactReach, padShot, padRelease, fakeShot, lateShot, doubleTap, jitter, lastTick, playbackTick, resumeTick, stride, halfStride, orbit, cuts, culled, prepared, recovered, rounded, highHz, fast, suspend, weatherRestored, logLength, sizes, release, sequentialKeys, simultaneousKeys, separated, disconnected, resumed, power, wire, setting, occlusion, visible, restartGuide, coverage, projectionError, restored, start, middle, phase, catchupPolls, catchupTicks, motion, ball, restart, distant, close };
     });
     const { rounded, highHz, fast, ...details } = result;
     console.log(details);
     assert.ok(result.runError < 0.1 && result.ballError < 0.1, "periodic motion hitch exceeded 0.1 mm");
+    assert.deepEqual(result.keeperClock, [0, 1, 1, 0], "stationary ticks and repeated refreshes were confused");
     assert.equal(result.windup, 1);
     assert.equal(result.releaseFoot, result.windup, "strike switched feet after the backswing");
     assert.ok(result.contactReach > 0.1, "kicking foot was still behind the hips at release");

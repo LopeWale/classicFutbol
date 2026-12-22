@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { Quaternion, Euler, Vector3 } from "../vendor/three.module.js";
-import { dampQ, damp3 } from "../vendor/webgl-extras.module.js";
-import { dampBone, dampLimbTarget } from "../bone_motion.js";
+import { damp, dampQ, damp3 } from "../vendor/webgl-extras.module.js";
+import { dampBone, dampLimbTarget, dampScalar } from "../bone_motion.js";
 
 test("irregular frames, abrupt turns and opposite quaternion signs preserve the reference pose", () => {
   const reference = new Quaternion(), bone = new Quaternion(), goal = new Quaternion();
@@ -31,5 +31,20 @@ test("planted feet, abrupt stops and catch-up frames preserve the hand and foot 
     damp3(ref, goal, smooth, dt);
     dampLimbTarget(point, goal, smooth, dt);
     assert.ok(ref.distanceTo(point) < 1e-12, "frame " + i);
+  }
+});
+
+test("abrupt changes and skipped frames keep the nine pose channels independent", () => {
+  const reference = {}, values = new Float64Array(9), velocity = new Float64Array(9);
+  for (let n = 0; n < values.length; n++) reference[n] = 0;
+  for (let i = 0; i < 1200; i++) {
+    const dt = [1/120, 1/60, 0.05, 0.002, 1/40][i % 5];
+    for (let n = 0; n < values.length; n++) {
+      const target = (i + n) % 70 < 40 ? Math.sin(i / (n + 1)) * (n + 1) : 0;
+      const time = target < values[n] ? 0.14 : 0.04;
+      damp(reference, String(n), target, time, dt);
+      values[n] = dampScalar(values[n], target, velocity, n, time, dt);
+      assert.ok(Math.abs(reference[n] - values[n]) < 1e-12, `channel ${n}, frame ${i}`);
+    }
   }
 });
