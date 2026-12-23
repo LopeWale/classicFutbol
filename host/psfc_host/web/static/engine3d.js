@@ -6953,10 +6953,14 @@ export class ClassicFifa3DEngine {
         return;
       }
       this.qualityRaisedAt = -1;
-      if (this.qualityFutileMs > 0 && typical <= this.qualityFutileMs * 1.25) return;
-      // A change from 30 to 50 fps can leave p90 at 33 ms. Compare
-      // actual throughput before undoing reductions that helped.
+      // Losing one refresh in eight and losing every other refresh both
+      // give a 33 ms p90. Use the same mean for progress and retry decisions
+      // so an earlier failed reduction cannot hide a later 30 fps slowdown.
       const cost = live ? this.frameMs : typical;
+      if (this.qualityFutileMs > 0 && cost <= this.qualityFutileMs * 1.25) return;
+      // Once the workload changes, let the retry finish even if its first
+      // step only recovers part of the lost frame rate.
+      if (live) this.qualityFutileMs = 0;
       const helped = this.qualityDropStartMs > 0 && cost <= this.qualityDropStartMs * 0.92;
       if (!(this.qualityDropStartMs > 0) || helped) {
         // A new run of drops is measured from here; a later "no use" verdict comes back here.
@@ -6968,7 +6972,7 @@ export class ClassicFifa3DEngine {
       // Vsync can mask GPU improvements until a frame fits in 16.7 ms.
       // In a match, try the remaining settings before declaring a display cap.
       if ((!live && this.qualityDropCount >= 3) || (to === this.qualityLevel && this.qualityDropCount > 0)) {
-        this.qualityFutileMs = typical;
+        this.qualityFutileMs = cost;
         this.qualityDropStartMs = 0;
         this.qualityDropCount = 0;
         this.setQualityLevel(this.qualityDropFrom);
