@@ -635,6 +635,7 @@ function navigateTo(screen) {
   const topbar = document.getElementById("console-topbar");
   clearTimeout(seasonTimer);
   if (screen === "season" || screen === "menu") refreshLiveSeason();
+  refreshFootball();
 
   const showTopbar = screen !== "title" && screen !== "match";
   topbar.hidden = !showTopbar;
@@ -4884,8 +4885,101 @@ async function refreshWorldOverview() {
   renderWorldOverview(data);
 }
 
+const leagueView = document.getElementById("league-view");
+function showLeagueTable() {
+  const real = leagueView.value === "real";
+  document.getElementById("standings-tbody").closest("table").hidden = real;
+  document.getElementById("real-table").hidden = !real;
+  document.getElementById("btn-rollover-season").hidden = real;
+  document.getElementById("table-note").textContent = real
+    ? "Confirmed scores only · Ranked by points, goal difference and goals scored · Excludes administrative deductions"
+    : "Parallel results and points compared with confirmed Premier League scores";
+}
+leagueView.addEventListener("change", showLeagueTable);
+
+const footballFeed = document.getElementById("football-feed");
+const footballMonth = document.getElementById("football-month");
+for (let i = 0; i < 12; i++) {
+  const month = new Date(Date.UTC(2026, 6+i, 1));
+  const label = month.toLocaleDateString(undefined, { month: "long", year: "numeric", timeZone: "UTC" });
+  footballMonth.add(new Option(label, month.toISOString().slice(0,7)));
+}
+const thisMonth = new Date().toISOString().slice(0,7);
+if (thisMonth >= "2026-07" && thisMonth <= "2027-06") footballMonth.value = thisMonth;
+
+function footballRow(item) {
+  const row = document.createElement(item.url ? "a" : "div");
+  if (item.url) {
+    row.href = item.url;
+    row.target = "_blank";
+    row.rel = "noopener noreferrer";
+  }
+  const stamp = document.createElement("time");
+  stamp.dateTime = item.date;
+  stamp.textContent = new Date(item.date).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  const label = document.createElement("span");
+  const score = item.home_goals == null ? "vs" : `${item.home_goals} – ${item.away_goals}`;
+  label.textContent = item.headline || `${item.home}  ${score}  ${item.away}`;
+  row.append(stamp, label);
+  if (item.status) {
+    const status = document.createElement("strong");
+    status.textContent = [item.round, item.status].filter(Boolean).join(" · ");
+    row.append(status);
+  }
+  return row;
+}
+
+let footballRequest, footballTimer;
+async function refreshFootball() {
+  clearTimeout(footballTimer);
+  footballRequest?.abort();
+  if (currentScreen !== "season" || document.getElementById("spane-football").hidden) return;
+  const controller = footballRequest = new AbortController();
+  const status = document.getElementById("football-status");
+  const list = document.getElementById("football-items");
+  const news = footballFeed.value === "news";
+  const slug = footballFeed.selectedOptions[0].dataset.slug;
+  document.getElementById("football-source").href = news
+    ? "https://www.espn.com/soccer/league/_/name/eng.1"
+    : `https://www.espn.com/soccer/scoreboard/_/league/${slug}`;
+  footballMonth.hidden = news;
+  document.getElementById("football-recent").hidden = !news;
+  const params = new URLSearchParams({feed: footballFeed.value});
+  if (!news) params.set("month", footballMonth.value);
+  if (list.dataset.query !== params.toString()) {
+    list.dataset.query = params.toString();
+    list.replaceChildren();
+    status.textContent = "Checking ESPN…";
+  }
+  try {
+    const res = await fetch(`/api/football-updates?${params}`, { signal: controller.signal });
+    if (!res.ok) throw new Error("Update unavailable");
+    const data = await res.json();
+    if (controller.signal.aborted) return;
+    if (!data.items) throw new Error("No saved update");
+    const time = new Date(data.checked).toLocaleString();
+    status.textContent = data.available ? `ESPN · Checked ${time}` : `ESPN unavailable · Saved update from ${time}`;
+    if (!data.items.length) status.textContent += news ? " · No headlines returned" : " · No matches listed for this month";
+    list.replaceChildren(...data.items.map(footballRow));
+  } catch {
+    if (!controller.signal.aborted) {
+      status.textContent = list.childElementCount ? "ESPN unavailable · Showing previous update" : "ESPN unavailable · Unable to check this feed";
+    }
+  } finally {
+    if (!controller.signal.aborted) footballTimer = setTimeout(refreshFootball, 61000);
+  }
+}
+footballFeed.addEventListener("change", refreshFootball);
+footballMonth.addEventListener("change", refreshFootball);
+
 function renderWorldOverview(data) {
   latestOverview = data;
+  const recent = data.fixtures.filter(f => f.stage === "league" && f.real_home_goals != null && f.kickoff_utc)
+    .sort((a, b) => b.kickoff_utc.localeCompare(a.kickoff_utc)).slice(0, 6);
+  document.getElementById("football-finals").replaceChildren(...recent.map(f => footballRow({
+    date: f.kickoff_utc, home: f.home_club?.name || f.home_club_id, away: f.away_club?.name || f.away_club_id,
+    home_goals: f.real_home_goals, away_goals: f.real_away_goals, status: "FT",
+  })));
   if (data.world.id === DEFAULT_WORLD_ID) {
     const status = document.getElementById("season-feed");
     const league = data.fixtures.filter(fx => fx.stage === "league");
@@ -5024,11 +5118,24 @@ function renderWorldOverview(data) {
           <td>${r.inherited_points}</td>
           <td>${r.earned_points}</td>
           <td><strong>${r.points}</strong></td>
+          <td>${r.real_position ?? "–"}</td>
           <td>${r.real_reference_points}</td>
           <td>${dHtml}</td>
         </tr>`;
     })
     .join("");
+
+  const realBody = document.getElementById("real-standings");
+  realBody.replaceChildren();
+  for (const r of data.real_standings || []) {
+    const row = realBody.insertRow();
+    for (const value of [r.position, r.club_name, r.played, r.won, r.drawn, r.lost, r.gf, r.ga, r.gd, r.points]) {
+      row.insertCell().textContent = value;
+    }
+  }
+  leagueView.disabled = !data.real_standings?.length;
+  if (leagueView.disabled) leagueView.value = "parallel";
+  showLeagueTable();
 
   // Top Scorers & Player Stats
   document.getElementById("players-tbody").innerHTML = data.players
@@ -5299,6 +5406,7 @@ document.querySelectorAll(".season-tab").forEach((btn) => {
     btn.classList.add("active");
     const target = document.getElementById(`spane-${btn.getAttribute("data-stab")}`);
     if (target) target.hidden = false;
+    refreshFootball();
     GameAudio.uiTick();
   });
 });

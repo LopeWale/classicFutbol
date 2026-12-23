@@ -28,6 +28,10 @@ Open **Parallel Season → Real Results** to see scores and the time the host la
 
 The table compares parallel points with confirmed real points. Live and provisional scores stay out of both totals. Final scores for clubs controlled by participants are for comparison only. The automatic feed covers Premier League fixtures, kickoff changes and scores. For matching imported finals with a complete breakdown, the career table uses FPL goals, fantasy assists, saves and cards for the 220 linked catalogue players. Unknown players receive no credit. Until a verified breakdown arrives, seed statistics can include demo attributions. Transfers and cup results have separate workflows.
 
+**League Table → Real standings** ranks clubs independently from confirmed league scores by points, goal difference and goals scored. Exact ties share a position. The comparison does not include points deductions or end-of-season playoff rules. Parallel standings continue to use accepted results.
+
+**News & Cups** shows recent confirmed league results and requests Premier League headlines and monthly FA Cup, EFL Cup, Champions League, Europa League and Conference League scores from ESPN. The selected feed refreshes about once a minute while the tab is open. These third-party endpoints can be unavailable. Check the date on each item and use the source link when the feed is down. These views do not change squads, advance the parallel cup or import new playable competitions.
+
 ### Keeping the season across server restarts
 
 The Vercel entry point is in `host/pyproject.toml`. Set `PSFC_DATABASE_URL` to

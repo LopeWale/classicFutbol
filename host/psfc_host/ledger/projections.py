@@ -108,7 +108,7 @@ def project_standings(
     outcomes = _resolve_active_fixture_outcomes(events)
 
     table: dict[str, dict[str, Any]] = {}
-    real_pts: dict[str, int] = {cid: 0 for cid in clubs}
+    real: dict[str, dict[str, Any]] = {}
 
     for cid, cinfo in clubs.items():
         table[cid] = {
@@ -130,6 +130,21 @@ def project_standings(
             "form": [],
         }
 
+        real[cid] = {key: table[cid][key] for key in (
+            "club_id", "club_name", "played", "won", "drawn", "lost", "gf", "ga", "gd", "points"
+        )}
+
+    def add_score(row, scored, conceded):
+        result = "won" if scored > conceded else "lost" if scored < conceded else "drawn"
+        points = 3 if scored > conceded else 0 if scored < conceded else 1
+        row["played"] += 1
+        row["gf"] += scored
+        row["ga"] += conceded
+        row["gd"] += scored - conceded
+        row[result] += 1
+        row["points"] += points
+        return points, result[0].upper()
+
     # Each reference score is recorded once, either at creation or after full time.
     for ev in events:
         if ev["type"] in ("fixture_created", "real_result_recorded"):
@@ -140,14 +155,9 @@ def project_standings(
             if ref and len(ref) == 2 and ref[0] is not None and ref[1] is not None:
                 hg, ag = int(ref[0]), int(ref[1])
                 hc, ac = pl["home_club_id"], pl["away_club_id"]
-                if hc in real_pts and ac in real_pts:
-                    if hg > ag:
-                        real_pts[hc] += 3
-                    elif ag > hg:
-                        real_pts[ac] += 3
-                    else:
-                        real_pts[hc] += 1
-                        real_pts[ac] += 1
+                if hc in real and ac in real:
+                    add_score(real[hc], hg, ag)
+                    add_score(real[ac], ag, hg)
 
     # Accumulate Parallel Season league outcomes
     league_outcomes = [o for o in outcomes.values() if o.get("stage", "league") == "league"]
@@ -158,58 +168,36 @@ def project_standings(
             continue
         hg = out["home_goals"]
         ag = out["away_goals"]
-        is_inherited = out["source"] == "imported"
+        bucket = "inherited_points" if out["source"] == "imported" else "earned_points"
+        for row, scored, conceded in ((table[hc], hg, ag), (table[ac], ag, hg)):
+            points, result = add_score(row, scored, conceded)
+            row[bucket] += points
+            row["form"].append(result)
 
-        h_row = table[hc]
-        a_row = table[ac]
-        h_row["played"] += 1
-        a_row["played"] += 1
-        h_row["gf"] += hg
-        h_row["ga"] += ag
-        a_row["gf"] += ag
-        a_row["ga"] += hg
+    def rank(row):
+        return -row["points"], -row["gd"], -row["gf"], row["club_name"]
 
-        if hg > ag:
-            h_pts, a_pts = 3, 0
-            h_res, a_res = "W", "L"
-            h_row["won"] += 1
-            a_row["lost"] += 1
-        elif ag > hg:
-            h_pts, a_pts = 0, 3
-            h_res, a_res = "L", "W"
-            a_row["won"] += 1
-            h_row["lost"] += 1
-        else:
-            h_pts, a_pts = 1, 1
-            h_res, a_res = "D", "D"
-            h_row["drawn"] += 1
-            a_row["drawn"] += 1
-
-        h_row["points"] += h_pts
-        a_row["points"] += a_pts
-        if is_inherited:
-            h_row["inherited_points"] += h_pts
-            a_row["inherited_points"] += a_pts
-        else:
-            h_row["earned_points"] += h_pts
-            a_row["earned_points"] += a_pts
-
-        h_row["form"].append(h_res)
-        a_row["form"].append(a_res)
+    # Current league positions from confirmed scores. Alphabetical order
+    # only controls display when all three sporting criteria are tied.
+    references = sorted(real.values(), key=rank)
+    for idx, row in enumerate(references):
+        tied = idx and rank(row)[:3] == rank(references[idx-1])[:3]
+        row["position"] = references[idx-1]["position"] if tied else idx + 1
 
     rows = list(table.values())
     for r in rows:
-        r["gd"] = r["gf"] - r["ga"]
         r["form"] = r["form"][-5:]
-        r["real_reference_points"] = real_pts.get(r["club_id"], 0)
+        r["real_reference_points"] = real[r["club_id"]]["points"]
+        r["real_position"] = real[r["club_id"]]["position"]
         r["delta_vs_real"] = r["points"] - r["real_reference_points"]
 
-    rows.sort(key=lambda r: (-r["points"], -r["gd"], -r["gf"], r["club_name"]))
+    rows.sort(key=rank)
     for idx, r in enumerate(rows, start=1):
         r["position"] = idx
 
     return {
         "standings": rows,
+        "real_standings": references,
         "accepted_fixture_count": len(league_outcomes),
     }
 
