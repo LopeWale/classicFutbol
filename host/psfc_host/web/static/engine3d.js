@@ -6570,6 +6570,24 @@ const PHASE_BANNER_TEXT = {
   12: "FULL-TIME",
 };
 
+// Keep the ball inside the playable part of the picture while the rail
+// catches up after a long pass. Intersect the top and bottom safe-view rays
+// with the turf, then slide the camera without changing its tilt or zoom.
+function containRailPlay(eye, look, camera, x, z) {
+  const forward = eye.z - look.z;
+  const drop = eye.y - look.y;
+  const length = Math.hypot(forward, drop);
+  const tan = Math.tan(camera.fov * Math.PI / 360);
+  const near = eye.y * (forward - 0.24*tan*drop) / (drop + 0.24*tan*forward);
+  const far = eye.y * (forward + 0.52*tan*drop) / (drop - 0.52*tan*forward);
+  const distance = Math.max(near, Math.min(far, eye.z - z));
+  look.z = z + distance - forward;
+  eye.z = z + distance;
+  const depth = (distance * forward + eye.y * drop) / length;
+  const room = 0.72 * depth * tan * camera.aspect;
+  eye.x = look.x = Math.max(x - room, Math.min(x + room, eye.x));
+}
+
 // Render quality ladder, best first. `scale` multiplies the display's pixel ratio and `maxRatio`
 // caps the result; `post` is the anti-aliasing / bloom / vignette pass; `shadows` the shadow map.
 export const QUALITY_LEVELS = [
@@ -8131,14 +8149,26 @@ export class ClassicFifa3DEngine {
           Math.max(-maxBowlZNorth, Math.min(maxBowlZSouth, ballY - uz * backDist)),
         ];
         targetLook = [targetGoalX, 1.38, 0];
+      } else if (!is11 && this.cameraMode !== "pro") {
+        // Follow both axes on the small pitch. Keep a longer sightline in
+        // Wide and a tighter one in Dynamic, with room for a receiver ahead.
+        const wide = this.cameraMode === "wide";
+        const dynamic = this.cameraMode === "dynamic";
+        const centerX = fx * (wide ? 0.62 : dynamic ? 0.90 : 0.80);
+        const centerZ = fz * (wide ? 0.72 : dynamic ? 0.94 : 0.86);
+        const height = wide ? 28.2 : dynamic ? 13.4 : 23.2;
+        const distance = wide ? 37.8 : dynamic ? 20.5 : 31.2;
+        desiredFov = wide ? 30 : dynamic ? 29 : 28.5;
+        targetPos = [centerX, height*zScale, centerZ + distance*zScale];
+        targetLook = [centerX, 0.45, centerZ + 1.4];
       } else {
-        const clampX = halfL * (is11 ? 0.72 : 0.66);
-        const leadX = Math.max(-clampX, Math.min(clampX, fx * (is11 ? 0.80 : 0.78)));
+        const clampX = halfL * 0.72;
+        const leadX = Math.max(-clampX, Math.min(clampX, fx * 0.80));
 
         if (this.cameraMode === "dynamic") {
           desiredFov = 29;
-          const heightY = (is11 ? 15.8 : 13.4) * zScale;
-          const distZ = (is11 ? 25.5 : 20.5) * zScale;
+          const heightY = 15.8 * zScale;
+          const distZ = 25.5 * zScale;
           targetPos = [leadX, heightY, fz * 0.35 + distZ];
           targetLook = [fx * 0.76, 0.55, fz * 0.35 + 0.45];
         } else if (this.cameraMode === "pro") {
@@ -8182,15 +8212,15 @@ export class ClassicFifa3DEngine {
         } else if (this.cameraMode === "wide") {
           // Classic FIFA Co-Op / Rush Tactical (full goal-to-goal tactical overview!)
           desiredFov = 30;
-          const heightY = (is11 ? 35.5 : 28.2) * zScale;
-          const distZ = (is11 ? 47.5 : 37.8) * zScale;
+          const heightY = 35.5 * zScale;
+          const distZ = 47.5 * zScale;
           targetPos = [leadX * 0.40, heightY, distZ];
           targetLook = [leadX * 0.44, 0.40, 0.55];
         } else {
           // Authentic EA FIFA Tele / Rush Broadcast Gantry
           desiredFov = 28.5;
-          const heightY = (is11 ? 29.5 : 23.2) * zScale;
-          const distZ = (is11 ? 39.5 : 31.2) * zScale;
+          const heightY = 29.5 * zScale;
+          const distZ = 39.5 * zScale;
           targetPos = [leadX * 0.90, heightY, fz * 0.24 + distZ];
           targetLook = [leadX * 0.95, 0.42, fz * 0.26 + 0.85];
         }
@@ -8203,6 +8233,16 @@ export class ClassicFifa3DEngine {
         const bInv = 1.0 / Math.max(1e-4, Math.hypot(bDx, bDz));
         const fwdX = bDx * bInv;
         const fwdZ = bDz * bInv;
+        if (!is11 && (setPieceCamKey === 2 || setPieceCamKey === 3)) {
+          // The old corner view aimed at the box and cropped the kick.
+          // Keep the horizontal aiming basis and pitch down to include the
+          // taker, ball and delivery area even when the stand limits zoom.
+          desiredFov = 45;
+          const range = (ballX - targetPos[0])*fwdX + (ballY - targetPos[2])*fwdZ;
+          if (setPieceCamKey === 3) targetPos[1] = Math.min(targetPos[1], range * 0.47);
+          const tilt = Math.atan2(targetPos[1], range) - 0.095;
+          targetLook[1] = targetPos[1] - Math.tan(tilt) / bInv;
+        }
         this.inputBasis = {
           rightX: -fwdZ,
           rightZ: fwdX,
@@ -8225,8 +8265,11 @@ export class ClassicFifa3DEngine {
       }
     }
 
+    // When leaving Pro the old camera faces along the other axis. Do not
+    // pan through a vertical view while changing the stick basis.
+    const leavePro = this.lastProSign && this.cameraMode !== "pro" && pps === 5;
     if (this.cameraMode !== "pro" || this.viewMode !== "match" || setPieceCamKey) this.lastProSign = 0;
-    if (proCut || setPieceCamKey !== (this.prevSetPieceCamKey || 0)) {
+    if (leavePro || proCut || setPieceCamKey !== (this.prevSetPieceCamKey || 0)) {
       this.prevSetPieceCamKey = setPieceCamKey;
       this.camPos.set(targetPos[0], targetPos[1], targetPos[2]);
       this.camLook.set(targetLook[0], targetLook[1], targetLook[2]);
@@ -8241,6 +8284,10 @@ export class ClassicFifa3DEngine {
       damp3(this.camLook, targetLook, camSmoothTime, dt);
     }
 
+    if (currPacked && pps === 5 && this.viewMode === "match" && !replayOpts?.active &&
+        !setPieceCamKey && this.cameraMode !== "pro") {
+      containRailPlay(this.camPos, this.camLook, this.camera, ballX, ballY);
+    }
     this.camera.position.copy(this.camPos);
     this.camera.lookAt(this.camLook);
 

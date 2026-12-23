@@ -2707,7 +2707,7 @@ body.in-prematch-showcase :is(.console-topbar, .pm-team-card, .pm-settings-dock,
 /* Context button-prompt strip (resolved from ControlProfile: attack in possession / defend out of possession) */
 .hud-prompt-strip {
   position: fixed;
-  bottom: 172px;
+  top: 100px;
   left: 50%;
   transform: translateX(-50%);
   display: flex;
@@ -2716,12 +2716,6 @@ body.in-prematch-showcase :is(.console-topbar, .pm-team-card, .pm-settings-dock,
   max-width: min(92vw, 860px);
   pointer-events: none;
   z-index: 4;
-}
-
-/* Keep the central lane clear in the behind-the-player view. */
-.hud-prompt-strip.pro-camera {
-  top: 108px;
-  bottom: auto;
 }
 
 .hud-prompt-row {
@@ -2782,9 +2776,6 @@ body.in-prematch-showcase :is(.console-topbar, .pm-team-card, .pm-settings-dock,
 }
 
 @media (max-width: 720px) {
-  .hud-prompt-strip {
-    bottom: 150px;
-  }
   .hud-prompt-row {
     font-size: 11px;
   }
