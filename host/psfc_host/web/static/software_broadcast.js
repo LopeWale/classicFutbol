@@ -24,7 +24,7 @@ const ATLAS_HEIGHT = 256;
 
 // Compact the distant mesh once. All its attributes normally share the
 // much larger close-up buffers, including vertices absent from the LOD.
-function compact(geo, indices) {
+function compact(geo, indices, boneFloats) {
   const remap = new Map();
   const index = indices.map(i => {
     if (!remap.has(i)) remap.set(i, remap.size);
@@ -33,25 +33,28 @@ function compact(geo, indices) {
   const result = { index, screen: new Float32Array(remap.size * 6) };
   for (const key of ["position", "normal", "skinIndex", "skinWeight", "uv"]) {
     const { array, itemSize } = geo.attributes[key];
-    const out = result[key] = new Float32Array(remap.size * itemSize);
+    // Keep the close mesh's attribute types across camera cuts. In
+    // particular, bone indices are unsigned shorts at every distance.
+    const out = result[key] = new array.constructor(remap.size * itemSize);
     for (const [i, dst] of remap) {
       for (let k = 0; k < itemSize; k++) out[dst * itemSize + k] = array[i * itemSize + k];
     }
   }
-  return prepareUVs(result);
+  return prepareSkin(result, boneFloats);
 }
 
 // The close mesh uses the entire vertex buffer. Reuse its attributes instead
 // of copying and remapping thousands of vertices on the first camera cut.
-function closeModel(geo) {
+function closeModel(geo, boneFloats) {
   const result = { index: geo.index.array, screen: new Float32Array(geo.attributes.position.count * 6) };
   for (const key of ["position", "normal", "skinIndex", "skinWeight", "uv"]) {
     result[key] = geo.attributes[key].array;
   }
-  return prepareUVs(result);
+  return prepareSkin(result, boneFloats);
 }
 
-function prepareUVs(result) {
+function prepareSkin(result, boneFloats) {
+  result.projectedBones = new Float64Array(boneFloats);
   // Atlas coordinates are invariant across poses.
   for (let i = 0, p = 0; i < result.uv.length; i += 2, p += 6) {
     result.screen[p+3] = result.uv[i] * (ATLAS_WIDTH-1);
@@ -61,46 +64,45 @@ function prepareUVs(result) {
 }
 
 function skin(model, bones, m, width, height) {
-  const { position, normal, skinIndex, skinWeight, screen } = model;
-  // Transform the light direction once per bone instead of transforming
-  // every vertex normal into world space. Bone matrices are column-major.
-  const lightDir = model.lightDir ??= new Float64Array(bones.length);
-  for (let b = 0; b < bones.length; b += 16) {
-    for (let k = 0; k < 3; k++) {
-      const j = b + k*4;
-      lightDir[b+k] = 0.17*bones[j] + 0.34*bones[j+1] + 0.20*bones[j+2];
-    }
+  const { position, normal, skinIndex, skinWeight, screen, projectedBones: transform } = model;
+  // The bind matrix is identity. Compose each bone with the camera once
+  // and use the spare fourth row for directional lighting. All four
+  // components are linear, so blending still precedes the perspective divide.
+  for (let j = 0; j < bones.length; j += 4) {
+    const x = bones[j], y = bones[j+1], z = bones[j+2], w = bones[j+3];
+    transform[j]   = x*m[0] + y*m[4] + z*m[8] + w*m[12];
+    transform[j+1] = x*m[1] + y*m[5] + z*m[9] + w*m[13];
+    transform[j+2] = x*m[3] + y*m[7] + z*m[11] + w*m[15];
+    transform[j+3] = 0.17*x + 0.34*y + 0.20*z;
   }
-  // Identity bind matrix. These bone transforms already include root translation and yaw.
   for (let i = 0, j = 0, p = 0; i < position.length; i += 3, j += 4, p += 6) {
     const x = position[i], y = position[i+1], z = position[i+2];
     const nx = normal[i], ny = normal[i+1], nz = normal[i+2];
     // A rigid vertex needs one transform. Skin weights are packed
     // contiguously, so only the blended joints need a second pass.
     const bone = skinIndex[j] * 16;
-    let X = x*bones[bone] + y*bones[bone+4] + z*bones[bone+8] + bones[bone+12];
-    let Y = x*bones[bone+1] + y*bones[bone+5] + z*bones[bone+9] + bones[bone+13];
-    let Z = x*bones[bone+2] + y*bones[bone+6] + z*bones[bone+10] + bones[bone+14];
-    let light = nx*lightDir[bone] + ny*lightDir[bone+1] + nz*lightDir[bone+2];
+    let X = x*transform[bone] + y*transform[bone+4] + z*transform[bone+8] + transform[bone+12];
+    let Y = x*transform[bone+1] + y*transform[bone+5] + z*transform[bone+9] + transform[bone+13];
+    let distance = x*transform[bone+2] + y*transform[bone+6] + z*transform[bone+10] + transform[bone+14];
+    let light = nx*transform[bone+3] + ny*transform[bone+7] + nz*transform[bone+11];
     if (skinWeight[j] !== 1) {
       X *= skinWeight[j];
       Y *= skinWeight[j];
-      Z *= skinWeight[j];
+      distance *= skinWeight[j];
       light *= skinWeight[j];
       for (let n = j+1; n < j+4 && skinWeight[n] > 0; n++) {
         const b = skinIndex[n] * 16, w = skinWeight[n];
-        X += w * (x*bones[b] + y*bones[b+4] + z*bones[b+8] + bones[b+12]);
-        Y += w * (x*bones[b+1] + y*bones[b+5] + z*bones[b+9] + bones[b+13]);
-        Z += w * (x*bones[b+2] + y*bones[b+6] + z*bones[b+10] + bones[b+14]);
-        light += w * (nx*lightDir[b] + ny*lightDir[b+1] + nz*lightDir[b+2]);
+        X += w * (x*transform[b] + y*transform[b+4] + z*transform[b+8] + transform[b+12]);
+        Y += w * (x*transform[b+1] + y*transform[b+5] + z*transform[b+9] + transform[b+13]);
+        distance += w * (x*transform[b+2] + y*transform[b+6] + z*transform[b+10] + transform[b+14]);
+        light += w * (nx*transform[b+3] + ny*transform[b+7] + nz*transform[b+11]);
       }
     }
-    const distance = X*m[3] + Y*m[7] + Z*m[11] + m[15];
     // Match the perspective camera's near plane. Vertices at the eye
     // otherwise produce triangles with screen-sized raster bounds.
     const d = distance >= 0.4 ? 1 / distance : 0;
-    screen[p] = width * (0.5 + 0.5 * d * (X*m[0] + Y*m[4] + Z*m[8] + m[12]));
-    screen[p+1] = height * (0.5 - 0.5 * d * (X*m[1] + Y*m[5] + Z*m[9] + m[13]));
+    screen[p] = width * (0.5 + 0.5 * d * X);
+    screen[p+1] = height * (0.5 - 0.5 * d * Y);
     screen[p+2] = d;
     screen[p+5] = 0.85 + light;
   }
@@ -284,10 +286,11 @@ export class SoftwareBroadcast {
   prepareAthlete(actor) {
     const geo = actor.distantBody, image = actor.bodyMesh.material.map.image;
     if (!this.atlases.has(image)) this.atlases.set(image, pixels(image, ATLAS_WIDTH, ATLAS_HEIGHT));
+    const boneFloats = actor.bodyMesh.skeleton.boneMatrices.length;
     const close = actor.closeBody.index.array;
-    if (!this.meshes.has(close)) this.meshes.set(close, closeModel(actor.closeBody));
+    if (!this.meshes.has(close)) this.meshes.set(close, closeModel(actor.closeBody, boneFloats));
     for (const indices of [geo.userData.broadcastIndex, geo.userData.smallIndex, geo.index.array]) {
-      if (!this.meshes.has(indices)) this.meshes.set(indices, compact(geo, indices));
+      if (!this.meshes.has(indices)) this.meshes.set(indices, compact(geo, indices, boneFloats));
     }
   }
 

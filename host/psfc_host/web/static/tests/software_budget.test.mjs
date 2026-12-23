@@ -75,3 +75,43 @@ test("near-plane crossings cannot stretch an aim indicator across the pitch", ()
     assert.ok(x > feet.x && Math.hypot(x - feet.x, y - feet.y) < 0.12 * view.height);
   }
 });
+
+test("a bent joint blends bone positions before perspective division", () => {
+  // Two bones at different depths. Dividing each before blending would
+  // pull the vertex toward the nearer bone and break player occlusion.
+  const identity = [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1];
+  const bones = new Float32Array([...identity, ...identity]);
+  bones[12] = -1;
+  bones[14] = -2;
+  bones[28] = 1;
+  bones[30] = -6;
+  const matrix = Float64Array.from(identity);
+  matrix[11] = -1;
+  matrix[15] = 0;
+  matrix[12] = 0.5;
+  const image = {};
+  const model = {
+    index: new Uint16Array(), screen: new Float32Array(6),
+    position: [0.5, 0.5, 0], normal: [0, 1, 0],
+    skinIndex: [0, 1, 0, 0], skinWeight: [0.25, 0.75, 0, 0],
+    projectedBones: new Float64Array(bones.length),
+  };
+  const view = Object.assign(Object.create(SoftwareBroadcast.prototype), {
+    width: 800, height: 450, focal: 720, matrix, shadow() {},
+    meshes: new Map([[model.index, model]]), atlases: new Map([[image, []]]),
+  });
+  const actor = {
+    root: { visible: true, position: { x: 0, z: -4 }, updateMatrixWorld() {} },
+    bodyMesh: { material: { map: { image } }, skeleton: { boneMatrices: bones, update() {} } },
+    closeBody: { index: { array: model.index } },
+  };
+  view.athlete(actor);
+  const [x, y, depth, , , light] = model.screen;
+  assert.equal(x, 520);
+  assert.equal(y, 202.5);
+  assert.equal(depth, Math.fround(1/5));
+  assert.equal(light, Math.fround(1.19));
+  bones[14] = bones[30] = -0.2;
+  view.athlete(actor);
+  assert.equal(model.screen[2], 0, "stale depth after crossing the near plane");
+});
