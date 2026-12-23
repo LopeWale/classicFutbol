@@ -32,7 +32,7 @@ New 5v5 fixtures keep a short option with two runners in the box when both sides
 
 Open **Parallel Season → Real Results** to see scores and the time the host last checked the feed. The 2026/27 world checks Fantasy Premier League on menu entry and about once a minute while the season hub is open. If the official feed is unreachable, the host uses matching fixtures from the [steinim](https://github.com/steinim/fpl-data) and [ShmayLabs](https://github.com/ShmayLabs/fpl-data) FPL mirrors. The hub identifies the source. Mirrors can lag the match. If sources fail, the saved season remains playable.
 
-The table compares parallel points with confirmed real points. Live and provisional scores stay out of both totals. Final scores for clubs controlled by participants are for comparison only. The automatic feed covers Premier League fixtures, kickoff changes and scores. For matching imported finals with a complete breakdown, the career table uses FPL goals, fantasy assists, saves and cards for the 220 linked catalogue players. Unknown players receive no credit. Until a verified breakdown arrives, seed statistics can include demo attributions. Transfers and cup results have separate workflows.
+The table compares parallel points with confirmed real points. Live and provisional scores stay out of both totals. Final scores for clubs controlled by participants are for comparison only. The automatic feed covers Premier League fixtures, kickoff changes and scores. If the feed withdraws a playing date or round, open fixtures show **Postponed** and no longer expire or start on the old date. A new confirmed slot reopens play. For matching imported finals with a complete breakdown, the career table uses FPL goals, fantasy assists, saves and cards for the 220 linked catalogue players. Unknown players receive no credit. Until a verified breakdown arrives, seed statistics can include demo attributions. Transfers and cup results have separate workflows.
 
 **League Table → Real standings** ranks clubs independently from confirmed league scores by points, goal difference and goals scored. Exact ties share a position. The comparison does not include points deductions or end-of-season playoff rules. Parallel standings continue to use accepted results.
 
@@ -44,7 +44,7 @@ The table compares parallel points with confirmed real points. Live and provisio
 
 The Vercel entry point is in `host/pyproject.toml`. Set `PSFC_DATABASE_URL` to
 a PostgreSQL connection URL in the project environment and redeploy. The database
-role must be able to create and update `psfc_world_snapshot`. Production and each
+role must be able to create and update `psfc_world_snapshot` and `psfc_live_feed`. Workers share confirmed feed checks for 60 seconds. A check with no season changes leaves the world revision untouched. Production and each
 preview branch have separate worlds. A new world starts from the seed. This does
 not migrate an existing local save. A conflicting write returns HTTP 409 and
 a database connection failure returns 503. Check `/api/health` for

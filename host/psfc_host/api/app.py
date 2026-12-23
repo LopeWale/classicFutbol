@@ -362,19 +362,19 @@ def create_app(
             token = state_holder.current.set({})
             store = None
             try:
-                revision, store = await run_in_threadpool(remote.load, initial)
+                revision, store, feed = await run_in_threadpool(remote.load, initial)
+                state_holder["feed"] = feed
                 await run_in_threadpool(_init_services, store)
                 response = await call_next(request)
-                if response.status_code < 400 and store.conn.total_changes:
-                    if not await run_in_threadpool(remote.save, revision, store):
-                        season_sync.next_check = 0
+                new_feed = state_holder["feed"] if feed is None else None
+                if response.status_code < 400 and (store.conn.total_changes or new_feed is not None):
+                    if not await run_in_threadpool(remote.save, revision, store, new_feed):
                         return JSONResponse({
                             "code": "world_revision_conflict",
                             "detail": "Season changed elsewhere. Refresh and retry.",
                         }, status_code=409)
                 return response
             except psycopg.Error:
-                season_sync.next_check = 0
                 return JSONResponse({"detail": "Season storage unavailable. Retry later."}, status_code=503)
             finally:
                 if store is not None:
@@ -513,7 +513,15 @@ def create_app(
             for w in store.list_worlds()
         ):
             raise HTTPException(status_code=409, detail="No live feed for this world")
-        status = season_sync.refresh(store, state_holder["catalogue"])
+        if remote:
+            # A process-local cache could describe another request's uncommitted world.
+            status = state_holder["feed"]
+            if status is None:
+                status = SeasonSync().refresh(store, state_holder["catalogue"])
+                if status["available"]:
+                    state_holder["feed"] = status
+        else:
+            status = season_sync.refresh(store, state_holder["catalogue"])
         if include_overview:
             # A second request can land on a different temporary Vercel worker.
             # Return the projection from this store without caching it with the feed.

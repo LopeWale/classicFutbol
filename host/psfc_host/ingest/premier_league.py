@@ -5,6 +5,7 @@ import json
 import logging
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, nullcontext
 from datetime import datetime
 from urllib.request import urlopen
@@ -133,7 +134,8 @@ def fetch_schedule() -> tuple[str, dict]:
     except (OSError, KeyError, TypeError, ValueError):
         # A single unofficial copy must never decide a result. Ignore rows
         # where the two copies disagree during a match or a reschedule.
-        first, second = (read_feed(url) for url in MIRRORS)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first, second = pool.map(read_feed, MIRRORS)
         agreed = {pair: row for pair, row in first.items() if second.get(pair) == row}
         # A dispute about a scorer must not suppress an agreed final score.
         for pair, row in first.items():
@@ -163,7 +165,15 @@ def apply_schedule(store: WorldLedgerStore, catalogue: ClubCatalogue, provider: 
             events = row[5] if len(row) > 5 else None
             fx = fixtures.get((home, away))
             if not week or not kickoff:
-                continue  # A postponed fixture has no new playing window yet.
+                # Keep the old slot for audit, but remove it from play and
+                # deadline processing until the provider assigns a new one.
+                if (fx and state == "scheduled" and fx["state"] in ("open", "scheduled")
+                        and fx["real_home_goals"] is None):
+                    store.conn.execute("UPDATE fixture SET state='postponed' WHERE id=?", (fx["id"],))
+                    store.append_event(world_id=DEFAULT_WORLD_ID, event_type="fixture_postponed",
+                                       aggregate_type="fixture", aggregate_id=fx["id"], caused_by=provider,
+                                       payload={"fixture_id": fx["id"], "previous_kickoff_utc": fx["kickoff_utc"]})
+                continue
             start, end = _playing_window_for_kickoff(kickoff)
             if not fx:
                 fx = store.create_fixture(
@@ -178,15 +188,19 @@ def apply_schedule(store: WorldLedgerStore, catalogue: ClubCatalogue, provider: 
                 )
             fid = fx["id"]
             # Match by the ordered club pair. Preserve IDs when a date or round moves.
-            if fx["state"] in ("open", "scheduled") and (fx["kickoff_utc"], fx["round"]) != (kickoff, week):
+            postponed = fx["state"] == "postponed"
+            moved = (fx["kickoff_utc"], fx["round"]) != (kickoff, week)
+            if postponed or (fx["state"] in ("open", "scheduled") and moved):
+                if postponed:
+                    fx["state"] = "open"
                 store.conn.execute(
-                    "UPDATE fixture SET kickoff_utc=?, round=?, window_open_utc=?, window_close_utc=? WHERE id=?",
-                    (kickoff, week, start, end, fid),
+                    "UPDATE fixture SET kickoff_utc=?, round=?, window_open_utc=?, window_close_utc=?, state=? WHERE id=?",
+                    (kickoff, week, start, end, fx["state"], fid),
                 )
                 store.append_event(world_id=DEFAULT_WORLD_ID, event_type="fixture_rescheduled",
                                    aggregate_type="fixture", aggregate_id=fid, caused_by=provider,
                                    payload={"fixture_id": fid, "round": week, "kickoff_utc": kickoff})
-                if fx["round"] != week and fx["result_source"] != "admin":
+                if (postponed or fx["round"] != week) and fx["result_source"] != "admin":
                     source = store.compute_advance_result_source(DEFAULT_WORLD_ID, home, away, league_round=week)
                     if source != fx["result_source"]:
                         store.conn.execute("UPDATE fixture SET result_source=? WHERE id=?", (source, fid))
@@ -197,7 +211,7 @@ def apply_schedule(store: WorldLedgerStore, catalogue: ClubCatalogue, provider: 
             if fx["real_home_goals"] is not None and [fx["real_home_goals"], fx["real_away_goals"]] != score:
                 continue
             if state != "final":
-                if score is not None:
+                if score is not None and fx["real_home_goals"] is None:
                     ongoing[fid] = {"state": state, "score": score}
                 continue
             if fx["real_home_goals"] is None:

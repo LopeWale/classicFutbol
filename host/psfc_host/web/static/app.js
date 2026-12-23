@@ -4654,6 +4654,20 @@ async function saveActiveClubLineup() {
 // --- Parallel Season World Hub Sync ---
 
 // Never poll the season API or rebuild hundreds of fixture cards during play.
+async function fetchLiveSeason(world) {
+  const url = `/api/worlds/${world}/sync-season?include_overview=true`;
+  const active = () => world === activeWorldId && ["season", "menu"].includes(currentScreen);
+  let response = await fetchWithDeadline(url, { method: "POST" }, 12000);
+  // A competing worker may already have committed this refresh. Read the
+  // winner once, without retrying any user action or polling during play.
+  if (response.status === 409 && active()) {
+    const error = await response.json();
+    if (error.code !== "world_revision_conflict" || !active()) return null;
+    response = await fetchWithDeadline(url, { method: "POST" }, 12000);
+  }
+  return response.ok && active() ? response.json() : null;
+}
+
 async function refreshLiveSeason() {
   clearTimeout(seasonTimer);
   const world = activeWorldId;
@@ -4665,8 +4679,7 @@ async function refreshLiveSeason() {
       const revision = ++overviewRevision;
       if (!feedStatus) status.textContent = "Checking Premier League fixtures…";
       if (!feedRequest) {
-        feedRequest = fetchWithDeadline(`/api/worlds/${world}/sync-season?include_overview=true`, { method: "POST" }, 12000)
-          .then(res => res.ok && ["season", "menu"].includes(currentScreen) ? res.json() : null)
+        feedRequest = fetchLiveSeason(world)
           .catch(() => null).finally(() => { feedRequest = null; });
       }
       const result = await feedRequest;
@@ -4735,7 +4748,8 @@ function buildFixtureCardElement(fx) {
 
   const isPlayable = canPlayOfficial(fx);
   const live = fx.liveReference;
-  const isGeneratable = fx.state !== "accepted" && fx.result_source === "generated";
+  const postponed = fx.state === "postponed";
+  const isGeneratable = !postponed && fx.state !== "accepted" && fx.result_source === "generated";
   const isAdminPending = fx.state === "awaiting_admin";
 
   let scoreText = "VS";
@@ -4758,7 +4772,7 @@ function buildFixtureCardElement(fx) {
       ? "FA CUP SEMI-FINAL"
       : fx.stage === "cup_final"
         ? "FA CUP FINAL"
-        : `PL R${fx.round} · ${fx.kickoff_utc.slice(0, 10)}`;
+        : postponed ? "PL" : `PL R${fx.round} · ${fx.kickoff_utc.slice(0, 10)}`;
 
   const resultsOnly = activeCompFilter === "results" && !isCup;
   if (resultsOnly) {
@@ -4777,7 +4791,7 @@ function buildFixtureCardElement(fx) {
       ? fx.accepted_source === "imported"
         ? "Inherited"
         : "Verified"
-      : live ? "Awaiting confirmation" : fx.result_source === "imported" ? "Awaiting result" : "Outside playing window"
+      : postponed ? "Awaiting new date" : live ? "Awaiting confirmation" : fx.result_source === "imported" ? "Awaiting result" : "Outside playing window"
   }</span>`;
   if (resultsOnly) {
     actionHtml = "<span>Premier League</span>";
