@@ -381,13 +381,15 @@ export function shirtCanvasX(theta) {
 }
 
 function torsoPoint(theta, y, collarTilt) {
-  const a = TORSO.a(y);
+  // Tailor the shirt from the rib cage to the waist without moving
+  // the shorts seam, shoulder sockets or collar.
+  const a = TORSO.a(y) - 0.009 * smoothstep(0.91, 1.06, y) * (1 - smoothstep(1.09, 1.32, y));
   const df = TORSO.df(y);
   const db = TORSO.db(y);
   const zc = TORSO.zc(y);
   // Ease the rib cage into the shoulder cap. Preserve the seam width
   // while rounding off the front and back corners of the shirt.
-  const n = 2 + (TORSO.n(y) - 2) * 0.55;
+  const n = 2 + (TORSO.n(y) - 2) * 0.36;
   const s = Math.sin(theta);
   const c = Math.cos(theta);
   const e = 2 / n;

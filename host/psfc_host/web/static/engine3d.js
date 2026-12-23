@@ -3311,6 +3311,8 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
     isControlled,
     isNextSwitch = false,
     isBallCarrier = false,
+    defending = false,
+    supporting = false,
     gkHoldTicks = 0,
     dribbleTouchCd = 0,
     kickKind = 0,
@@ -3756,6 +3758,14 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
   // exactly while the sim blocks with the spread's reach (`GK_SPREAD_REACH_MM`, 0.95 m).
   const gkSpreadSave = actor.isGk && !gkHoldingBall && action === SIM_ACTION_GK_SPREAD;
 
+  // A defender sets low on approach and opens the shoulders to the ball.
+  // Keep the feet on their travel line. Ease out for a sprint or contact.
+  const tracking = !actor.isGk && !actor.isReferee && action === 0 && !inWall
+    ? (1 - smoothstep(3.2, 6.0, speed)) * (1 - smoothstep(0, 0.15, jumpZ)) : 0;
+  const guard = defending ? tracking * (1 - smoothstep(2, 6, ballDistHoriz)) : 0;
+  const openBody = tracking && (supporting || defending)
+    ? Math.atan2(ballLocalX, Math.max(0.5, ballLocalZ)) * tracking *
+      (0.18 + guard * 0.13) * smoothstep(-3, 0, ballLocalZ) : 0;
   const stationaryFactor = 1.0 - smoothstep(0.25, 2.4, speed);
   // The sim locks power on release. Unwind the hip and start bringing the
   // boot down before departure, including when a skipped frame shortens the swing.
@@ -4068,7 +4078,7 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
         ? (0.880 - gkAlert * 0.082) * (1 - locoWeight * 0.55) + 0.855 * (locoWeight * 0.55)
         : inWall
           ? 0.875
-          : 0.888 - speedNorm * 0.032 - strafeRatio * 0.038;
+          : 0.888 - speedNorm * 0.032 - strafeRatio * 0.038 - guard * 0.049;
     if (gkSpreadSave) baseHipY = 0.58;
     else if (action === 2) baseHipY = 0.64; // Deep split-leg standing tackle lunge (`IMG_0363`)!
     else if (chargeCockBlend > 0.02 || whipArc > 0.02) {
@@ -4155,7 +4165,9 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
       airChestRx !== null
         ? spineRx * 0.96 * (1 - airborneBlend) + airChestRx * airborneBlend
         : spineRx * 0.96;
-    chestRy = spineRy * 1.16;
+    chestRy = spineRy * 1.16 + openBody * 0.65;
+    spineRy += openBody * 0.35;
+    spineRx += guard * 0.075;
     chestRz = spineRz * 0.65;
   }
 
@@ -4957,6 +4969,8 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
       // Symmetric Coiled Shot-Stopper Ready Stance blended with GK Shuffle/Sprint Swing!
       // (Permanently eliminates the inverted right-shoulder backward-arm bug!)
       const runCarrier = locoWeight * (1 - strafeRatio * 0.65);
+      // Lead a lateral shuffle with the glove on the ball side.
+      const reach = gkAlert * Math.max(-1, Math.min(1, vLat / 3)) * strafeRatio;
       const readyX = 0.21 + gkAlert * 0.045 + strafeRatio * 0.05;
       const readyY = 0.94 + gkAlert * 0.045 + idleBreathe * 1.5;
       const readyZ = 0.23 + gkAlert * 0.095;
@@ -4967,13 +4981,13 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
       const swingY_R = Math.max(0, gc) * 0.11 * runCarrier;
 
       _tmpHandL.set(
-        readyX * (1 - runCarrier * 0.2),
-        readyY + swingY_L + armInertL * 0.12,
+        readyX * (1 - runCarrier * 0.2) + reach * 0.058,
+        readyY + reach * 0.045 + swingY_L + armInertL * 0.12,
         readyZ * (1 - runCarrier * 0.45) + 0.16 * runCarrier + swingZ_L
       );
       _tmpHandR.set(
-        -readyX * (1 - runCarrier * 0.2),
-        readyY + swingY_R + armInertR * 0.12,
+        -readyX * (1 - runCarrier * 0.2) + reach * 0.058,
+        readyY - reach * 0.045 + swingY_R + armInertR * 0.12,
         readyZ * (1 - runCarrier * 0.45) + 0.16 * runCarrier + swingZ_R
       );
       _elPoleL.set(0.50, -0.38, -0.78).normalize();
@@ -5009,7 +5023,7 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
     const fwdSwingR = armSwing;
 
     // Idle: ~6-8 deg shoulder abduction so the hands clear the shorts; run carriage stays near the ribs.
-    const baseHandX = 0.215 + cutFlare + (1 - locoWeight) * 0.022;
+    const baseHandX = 0.215 + guard * 0.075 + cutFlare + (1 - locoWeight) * 0.022;
     const crossInL = Math.max(0, fwdSwingL) * 0.065 * locoWeight;
     const crossInR = Math.max(0, fwdSwingR) * 0.065 * locoWeight;
 
@@ -5026,12 +5040,12 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
 
     _tmpHandL.set(
       baseHandX - crossInL,
-      idleHandY * (1 - locoWeight) + runHandYL * locoWeight,
+      guard * 0.105 + idleHandY * (1 - locoWeight) + runHandYL * locoWeight,
       idleHandZ * (1 - locoWeight) + runHandZL * locoWeight
     );
     _tmpHandR.set(
       -(baseHandX - crossInR),
-      idleHandY * (1 - locoWeight) + runHandYR * locoWeight,
+      guard * 0.105 + idleHandY * (1 - locoWeight) + runHandYR * locoWeight,
       idleHandZ * (1 - locoWeight) + runHandZR * locoWeight
     );
 
@@ -7865,6 +7879,8 @@ export class ClassicFifa3DEngine {
         pose.isControlled = isControlled;
         pose.isNextSwitch = isNextSwitch;
         pose.isBallCarrier = isBallCarrier;
+        pose.defending = pps === 5 && phase === 1 && ownerSide === 1 - side;
+        pose.supporting = pps === 5 && phase === 1 && ownerSide === side && !isBallCarrier;
         pose.gkHoldTicks = actor.isGk && isBallCarrier ? gkHoldTicks : 0;
         pose.dribbleTouchCd = dribbleTouchCd;
         pose.kickKind = kickKind;

@@ -684,6 +684,24 @@ const { chromium } = require("playwright");
       pose();
       const resetCount = keeper.saveStaleCount;
       const keeperClock = [firstCount, stillCount, repaintedCount, resetCount];
+      // Stationary outfielder facing +Z, with a grounded ball on either
+      // shoulder. A turnover should change the stance without a teleport.
+      runner[7] = 2;
+      runner[16] = 2;
+      runner[10] = 1000;
+      runner[12] = runner[13] = 0;
+      runner[runnerBase+9] = runner[cues] = runner[elevation] = 0;
+      const stance = (owner, x) => {
+        runner[15] = owner;
+        runner[9] = x;
+        for (let i = 0; i < 28; i++) pose();
+        return [body.smoothHipY, body.bones[3].rotation.y];
+      };
+      const left = stance(0, 1400), right = stance(0, -1400);
+      const guarding = stance(1, -1400), released = stance(0, -1400);
+      if (!(left[1] * right[1] < 0 && guarding[0] + 0.025 < Math.min(right[0], released[0]))) {
+        throw new Error("off-ball stance did not follow play " + JSON.stringify({ left, right, guarding, released }));
+      }
       return { commands, lostPlay, shotEdges, meshFormats, fiveSteps, lateStep, heldStep, keeperClock, runError, ballError, windup, releaseFoot, contactReach, padShot, padRelease, fakeShot, lateShot, doubleTap, jitter, lastTick, playbackTick, resumeTick, stride, halfStride, orbit, cuts, culled, prepared, recovered, rounded, highHz, fast, suspend, weatherRestored, logLength, sizes, release, sequentialKeys, simultaneousKeys, separated, disconnected, resumed, power, wire, setting, occlusion, visible, restartGuide, coverage, projectionError, restored, start, middle, phase, catchupPolls, catchupTicks, motion, ball, restart, distant, close };
     });
     const { rounded, highHz, fast, ...details } = result;
