@@ -15,7 +15,10 @@ The numbered sections describe earlier builds. In the current build, automatic g
 checks for a software WebGL driver at startup. On those devices the lowest level draws live matches
 in a CPU rasterizer with an internal resolution up to 800 × 450. It projects the same pitch, kit
 textures, animated skeletons and camera as WebGL. Distant athletes use a smaller triangle set.
-Stadium seating, shadows, goal nets and weather use simplified shading. The software path also covers player showcases and close replays. Use `?gfx=high` to force the full pipeline.
+Stadium seating, shadows, goal nets and weather use simplified shading. The software renderer
+prepares a second copy of the lit turf in column order (10 MiB for a 2048 × 1280 pitch).
+Pro and end-on set pieces read adjacent texels from that copy. Camera switches reuse both layouts.
+Lighting changes rebuild them from the original texture. The software path also covers player showcases and close replays. Use `?gfx=high` to force the full pipeline.
 
 On hardware WebGL, quality adapts to the median frame time over a second. Repeated frames over
 25 ms also count when they reach the 90th percentile. The renderer drops quality above 20.8 ms,
