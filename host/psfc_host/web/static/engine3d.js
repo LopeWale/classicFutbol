@@ -6354,7 +6354,12 @@ function buildStadiumWorld(snapshot, maxAnisotropy, glowTex) {
       faces.instanceMatrix = torsos.instanceMatrix;
       torsos.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       const bounds = new THREE.Box3();
-      const seats = ids.map((i, slot) => {
+      // The even seats move. Pack those instances together so their
+      // matrices can be uploaded without resending stationary spectators.
+      const seats = [];
+      const moving = Math.ceil(ids.length / 2);
+      ids.forEach((i, n) => {
+        const slot = (n >> 1) + (n % 2 ? moving : 0);
         const p = positions[i];
         dummy.position.set(p.x, p.y, p.z);
         dummy.rotation.set(0, p.rotY, 0);
@@ -6363,12 +6368,13 @@ function buildStadiumWorld(snapshot, maxAnisotropy, glowTex) {
         torsos.setColorAt(slot, colors[i]);
         faces.setColorAt(slot, heads[i]);
         bounds.expandByPoint(dummy.position);
-        return p;
+        if (slot < moving) seats.push(p);
       });
       bounds.expandByScalar(0.85); // include heads at the top of a jump
       torsos.frustumCulled = faces.frustumCulled = false; // tested against the box below
       parent.add(torsos, faces);
-      crowdSections.push({ torsos, faces, bounds, seats, nextUpdate: 0 });
+      const offset = (crowdSections.length % 6) / 6;
+      crowdSections.push({ torsos, faces, bounds, seats, offset, nextUpdate: 0 });
     }
   }
   addCrowd(stadium, crowdPositions, crowdColors, crowdHeadColors);
@@ -7178,13 +7184,18 @@ export class ClassicFifa3DEngine {
       const visible = this.qualityLevel < 5 && torsos.parent.visible && this.viewFrustum.intersectsBox(bounds);
       torsos.visible = faces.visible = visible;
       if (!visible || now < section.nextUpdate) continue;
-      section.nextUpdate = now + (cheering ? 33 : 90);
+      // Align each section to its own phase so a camera cut or a slow
+      // frame cannot synchronize the next uploads across the whole stand.
+      const period = cheering ? 33 : 90;
+      section.nextUpdate = (Math.floor(now / period - section.offset) + 1 + section.offset) * period;
       const matrices = torsos.instanceMatrix;
-      for (let i = 0; i < seats.length; i += 2) {
+      for (let i = 0; i < seats.length; i++) {
         const p = seats[i];
         const lift = Math.abs(Math.sin(now * (cheering ? 0.014 : 0.0032) + p.phase));
         matrices.array[i * 16 + 13] = p.y + lift * (cheering ? 0.24 : 0.028);
       }
+      matrices.clearUpdateRanges();
+      matrices.addUpdateRange(0, seats.length * 16);
       matrices.needsUpdate = true;
     }
   }

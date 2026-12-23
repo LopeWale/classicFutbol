@@ -200,14 +200,47 @@ async function webgl(browser) {
       }
       const range = attr.updateRanges.length === 1 && attr.updateRanges[0].start === field.staticCount*16 &&
         attr.updateRanges[0].count === field.detailCount*16;
+      // Force every section into view so camera culling cannot hide
+      // synchronized uploads or writes into the static seats.
+      const sections = e.stadiumData.crowdSections;
+      const intersects = e.viewFrustum.intersectsBox;
+      e.viewFrustum.intersectsBox = () => true;
+      e._updateSceneDetail(1000);
+      const visible = sections.filter(s => s.torsos.visible);
+      const initial = visible.map(s => s.torsos.instanceMatrix.array.slice());
+      const updates = visible.map(() => 0);
+      let peak = 0, partial = true;
+      for (let frame = 1; frame <= 12; frame++) {
+        const versions = visible.map(s => s.torsos.instanceMatrix.version);
+        e._updateSceneDetail(1000 + frame * 1000 / 60);
+        let changed = 0;
+        visible.forEach(({ torsos, faces }, i) => {
+          const m = torsos.instanceMatrix;
+          if (m.version === versions[i]) return;
+          changed++;
+          updates[i]++;
+          const moving = Math.ceil(m.count / 2) * 16;
+          const [range] = m.updateRanges;
+          partial &&= m === faces.instanceMatrix && m.updateRanges.length === 1 &&
+            range.start === 0 && range.count === moving &&
+            m.array.subarray(moving).every((v, k) => v === initial[i][moving+k]);
+        });
+        peak = Math.max(peak, changed);
+      }
+      e.viewFrustum.intersectsBox = intersects;
+      const crowd = { sections: visible.length, peak, partial, minUpdates: Math.min(...updates) };
       window.nextFrame(performance.now());
       const gl = e.renderer.getContext();
-      return { ready, maxError, range, calls: e.renderer.info.render.calls, error: gl.getError(),
+      return { ready, maxError, range, crowd, calls: e.renderer.info.render.calls, error: gl.getError(),
         unusedLighting: window.unusedLighting, lit: !!e.envRT && e.scene.environment === e.envRT.texture };
     });
     check("software startup skips WebGL lighting and switching to WebGL restores it", !result.unusedLighting && result.lit);
     check("5v5 starters and referee kits uploaded before first frame", result.ready === 11, String(result.ready));
     check("grass transforms match Three.js and exclude static uploads", result.maxError < 0.00001 && result.range, String(result.maxError));
+    const { sections, peak, partial, minUpdates } = result.crowd;
+    check("crowd uploads exclude stationary seats", sections > 0 && partial);
+    check("crowd updates stay distributed without starving a section",
+      minUpdates >= 2 && peak < sections / 2, JSON.stringify(result.crowd));
     check("WebGL submits the match without errors", result.calls > 0 && !result.error, JSON.stringify(result));
   } finally {
     await page.close();
