@@ -26,7 +26,7 @@ from psfc_host.ingest.adapters import ProviderFeedAdapter
 from psfc_host.ingest.premier_league import SeasonSync
 from psfc_host.ingest.football_updates import FEEDS, FootballUpdates
 from psfc_host.ingest.proposal_gate import ProposalGate
-from psfc_host.ledger.projections import project_player_stats, project_standings
+from psfc_host.ledger.projections import project_player_stats, project_real_player_stats, project_standings
 from psfc_host.ledger.store import WorldLedgerStore
 from psfc_host.ledger.postgres import RequestServices, WorldSnapshots
 from psfc_host.match.lobby import OnlineLobbyService
@@ -548,10 +548,11 @@ def create_app(
         assignments = store.list_assignments(world_id)
         rep = {a["club_id"] for a in assignments}
         standings_proj = project_standings(events, clubs, represented_club_ids=rep)
+        footballers = cat.all_footballers()
         player_stats = project_player_stats(
             events,
             cat.active_footballers(),
-            historical_footballers=cat.all_footballers(),
+            historical_footballers=footballers,
         )
         fixtures = store.list_fixtures(world_id)
         for f in fixtures:
@@ -568,6 +569,7 @@ def create_app(
             "standings": standings_proj["standings"],
             "real_standings": standings_proj["real_standings"],
             "players": player_stats[:25],
+            "real_player_stats": project_real_player_stats(events, footballers),
             "fixtures": fixtures,
             "appointments": appointments.list_appointments(world_id)[:12],
             "honours": store.list_honours(world_id),

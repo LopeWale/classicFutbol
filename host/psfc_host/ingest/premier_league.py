@@ -156,10 +156,16 @@ def apply_schedule(store: WorldLedgerStore, catalogue: ClubCatalogue, provider: 
             raise ValueError("Inactive or different season")
         fixtures = {(f["home_club_id"], f["away_club_id"]): f
                     for f in store.list_fixtures(DEFAULT_WORLD_ID, DEFAULT_LEAGUE_ID)}
-        verified = {r[0] for r in store.conn.execute(
-            "SELECT aggregate_id FROM world_event WHERE world_id=? AND type='league_stats_verified'",
+        verified = set()
+        reference = set()
+        for fid, kind in store.conn.execute(
+            "SELECT aggregate_id, type FROM world_event WHERE world_id=? "
+            "AND type IN ('league_stats_verified', 'league_reference_stats')",
             (DEFAULT_WORLD_ID,),
-        )}
+        ):
+            reference.add(fid)
+            if kind == "league_stats_verified":
+                verified.add(fid)
         for (home, away), row in schedule.items():
             code, week, kickoff, state, score = row[:5]
             events = row[5] if len(row) > 5 else None
@@ -229,17 +235,24 @@ def apply_schedule(store: WorldLedgerStore, catalogue: ClubCatalogue, provider: 
                 gate.submit_fixture_result_import(world_id=DEFAULT_WORLD_ID, fixture_id=fid,
                                                   home_goals=score[0], away_goals=score[1], provider=provider)
                 fx = store.get_fixture(fid)
-            # Replace demo attributions only in the projection, never overwrite an
-            # accepted match. Bind to its event so a later correction takes priority.
-            if (events is not None and fid not in verified and fx["accepted_source"] == "imported"
-                    and [fx["accepted_home_goals"], fx["accepted_away_goals"]] == score):
-                store.append_event(
-                    world_id=DEFAULT_WORLD_ID, event_type="league_stats_verified",
-                    aggregate_type="fixture", aggregate_id=fid, caused_by=provider,
-                    payload={"fixture_id": fid, "result_seq": fx["accepted_event_seq"],
-                             "events": [{"event_type": kind, "footballer_id": player}
-                                        for kind, player in events]},
-                )
+            if events is None or fid in verified:
+                continue
+            # Only a matching import can replace career attributions. Keep the
+            # real breakdown for human fixtures independent of any played score.
+            imported = (fx["accepted_source"] == "imported"
+                        and [fx["accepted_home_goals"], fx["accepted_away_goals"]] == score)
+            if not imported and fid in reference:
+                continue
+            payload = {"fixture_id": fid, "events": [
+                {"event_type": kind, "footballer_id": player} for kind, player in events
+            ]}
+            if imported:
+                payload["result_seq"] = fx["accepted_event_seq"]
+            store.append_event(
+                world_id=DEFAULT_WORLD_ID,
+                event_type="league_stats_verified" if imported else "league_reference_stats",
+                aggregate_type="fixture", aggregate_id=fid, caused_by=provider, payload=payload,
+            )
     return ongoing
 
 

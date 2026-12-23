@@ -295,3 +295,36 @@ def test_postponement_blocks_old_window_until_confirmed_reschedule():
         ("liverpool", "chelsea"): (1, original["round"], original["kickoff_utc"], "scheduled", None),
     })
     assert store.get_fixture(fixture)["state"] == "open"
+
+
+def test_real_records_do_not_depend_on_playing_a_human_fixture(tmp_path, monkeypatch):
+    path = tmp_path / "stats.db"
+    client = TestClient(create_app(db_path=path))
+    baseline = client.get(ROOT + "/overview").json()
+    assert baseline["real_player_stats"] == {"fixtures": 0, "players": []}
+    schedule = {
+        ("man-city", "arsenal"): (1, 31, "2027-04-01T14:00:00Z", "final", [0, 1],
+                                  (("Goal", "ars-fwd-1"), ("Assist", "ars-mid-1"),
+                                   ("Save", "ars-gk-1"), ("Save", "ars-gk-1"))),
+        ("arsenal", "coventry"): (2, 1, "2026-08-21T19:00:00Z", "final", [3, 0], None),
+        ("brentford", "everton"): (3, 11, "2026-11-23T20:00:00Z", "provisional", [1, 0],
+                                    (("Goal", "ars-fwd-1"),)),
+    }
+    monkeypatch.setattr(pl, "fetch_schedule", lambda: ("test", schedule))
+    first = client.post(ROOT + "/sync-season?include_overview=true").json()["overview"]
+    assert first["players"] == baseline["players"]
+    assert first["real_player_stats"]["fixtures"] == 1
+    rows = first["real_player_stats"]["players"]
+    assert len(rows) == 3 and rows[0]["footballer_id"] == "ars-fwd-1"
+    assert (rows[0]["goals"], rows[1]["assists"], rows[2]["saves"]) == (1, 1, 2)
+    # Cold worker, repeated feed, then a failed feed. No lost or doubled stats.
+    second = TestClient(create_app(db_path=path)).post(ROOT + "/sync-season?include_overview=true")
+    assert second.json()["overview"]["total_events"] == first["total_events"]
+
+    def offline():
+        raise TimeoutError()
+
+    monkeypatch.setattr(pl, "fetch_schedule", offline)
+    stale = TestClient(create_app(db_path=path)).post(ROOT + "/sync-season?include_overview=true").json()
+    assert stale["available"] is False
+    assert stale["overview"]["real_player_stats"] == first["real_player_stats"]

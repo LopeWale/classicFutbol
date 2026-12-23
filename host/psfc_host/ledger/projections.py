@@ -215,6 +215,34 @@ def _empty_stat_bucket() -> dict[str, int]:
     }
 
 
+def project_real_player_stats(
+    events: list[dict[str, Any]], footballers: dict[str, dict[str, Any]],
+) -> dict[str, Any]:
+    """Only feed-confirmed Premier League breakdowns, once per fixture.
+
+    A reference can later become an accepted import. Played results, demo
+    attributions and parallel transfers must never determine these totals.
+    """
+    fixtures = {
+        ev["aggregate_id"]: ev["payload"]["events"]
+        for ev in events if ev["type"] in ("league_stats_verified", "league_reference_stats")
+    }
+    columns = {"Goal": "goals", "Assist": "assists", "Save": "saves",
+               "YellowCard": "yellow_cards", "RedCard": "red_cards"}
+    players = {}
+    for breakdown in fixtures.values():
+        for item in breakdown:
+            fid = item["footballer_id"]
+            if fid not in footballers or item["event_type"] not in columns:
+                continue
+            if fid not in players:
+                players[fid] = {"footballer_id": fid, "name": footballers[fid]["name"],
+                                **dict.fromkeys(columns.values(), 0)}
+            players[fid][columns[item["event_type"]]] += 1
+    rows = sorted(players.values(), key=lambda p: (-p["goals"], -p["assists"], -p["saves"], p["name"]))
+    return {"fixtures": len(fixtures), "players": rows}
+
+
 def project_player_stats(
     events: list[dict[str, Any]],
     footballers: dict[str, dict[str, Any]],

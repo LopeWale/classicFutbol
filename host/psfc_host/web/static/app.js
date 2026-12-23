@@ -2436,7 +2436,50 @@ function pollGamepadMenuActions(nowMs) {
   } else if (gp.east) {
     prevPadNavTick = nowMs + 320;
     navigateTo("menu");
+  } else if (currentScreen === "season") {
+    browseSeason(gp, nowMs);
   }
+}
+
+// Only operate view controls. A held menu button must never start a
+// fixture, advance a cup or confirm a commissioner action.
+function browseSeason(gp, nowMs) {
+  const horizontal = Math.abs(gp.lx) > 0.55;
+  const vertical = Math.abs(gp.ly) > 0.55;
+  if (!gp.l1 && !gp.r1 && !gp.l2 && !gp.r2 && !horizontal && !vertical) return;
+  const pane = document.querySelector(".season-pane:not([hidden])");
+  if (!pane) return;
+  const scroller = pane.querySelector(".console-table-wrap") || pane;
+  const cycle = (selector, direction) => {
+    const buttons = [...document.querySelectorAll(selector)];
+    const i = buttons.findIndex(btn => btn.classList.contains("active"));
+    const next = buttons[(i + direction + buttons.length) % buttons.length];
+    next.click();
+    next.scrollIntoView({ block: "nearest", inline: "nearest" });
+  };
+  prevPadNavTick = nowMs + 240;
+  if (gp.l1 || gp.r1) {
+    if (gp.l1 !== gp.r1) cycle(".season-tab", gp.r1 ? 1 : -1);
+    return;
+  }
+  if (vertical && Math.abs(gp.ly) >= Math.abs(gp.lx)) {
+    scroller.scrollTop += Math.sign(gp.ly) * Math.max(48, scroller.clientHeight * 0.65);
+    prevPadNavTick = nowMs + 160;
+    return;
+  }
+  const month = pane.id === "spane-football" && !footballMonth.hidden && (gp.l2 || gp.r2);
+  if (!month && !horizontal) return;
+  const direction = month ? Number(gp.r2) - Number(gp.l2) : Math.sign(gp.lx);
+  if (!direction) return;
+  if (pane.id === "spane-fixtures") {
+    cycle(".comp-pill", direction);
+  } else {
+    const select = month ? footballMonth : pane.querySelector("#players-view, #league-view, #football-feed");
+    if (!select || select.disabled || !select.length) return;
+    select.selectedIndex = (select.selectedIndex + direction + select.length) % select.length;
+    select.dispatchEvent(new Event("change"));
+  }
+  scroller.scrollTop = 0;
 }
 
 // --- Background Attract Match & Match Session Lifecycle ---
@@ -4922,6 +4965,31 @@ function showLeagueTable() {
 }
 leagueView.addEventListener("change", showLeagueTable);
 
+const playersView = document.getElementById("players-view");
+function showPlayerStats() {
+  const real = playersView.value === "real";
+  document.getElementById("players-tbody").closest("table").hidden = real;
+  document.getElementById("real-players-table").hidden = !real;
+  const stats = latestOverview?.real_player_stats;
+  const note = document.getElementById("players-note");
+  if (real) {
+    const realPlayers = document.getElementById("real-players");
+    realPlayers.replaceChildren();
+    for (const p of stats?.players || []) {
+      const row = realPlayers.insertRow();
+      for (const value of [p.name, p.goals, p.assists, p.saves, p.yellow_cards, p.red_cards]) {
+        row.insertCell().textContent = value;
+      }
+    }
+    note.textContent = stats?.fixtures
+      ? `FPL breakdowns from ${stats.fixtures} confirmed matches · Linked players only · Includes user-controlled clubs`
+      : "No confirmed player breakdowns yet";
+  } else {
+    note.textContent = "Top 25 by career goals · Inherited records may include demo stats until verified";
+  }
+}
+playersView.addEventListener("change", showPlayerStats);
+
 const footballFeed = document.getElementById("football-feed");
 const footballMonth = document.getElementById("football-month");
 for (let i = 0; i < 12; i++) {
@@ -5176,6 +5244,10 @@ function renderWorldOverview(data) {
       </tr>`
     )
     .join("");
+
+  playersView.disabled = data.world.id !== DEFAULT_WORLD_ID;
+  if (playersView.disabled) playersView.value = "parallel";
+  showPlayerStats();
 
   // Commissioner Appointments & Ledger
   const apptList = document.getElementById("appointment-list");

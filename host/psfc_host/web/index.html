@@ -480,8 +480,12 @@
         <div class="cup-header-bar">
           <div>
             <h2 class="pane-h2">GOLDEN BOOT &amp; PLAYER RECORDS</h2>
-            <p class="pane-sub">Inherited real-world stats combined cleanly with your Parallel 5v5 goals, assists, skill moves &amp; saves</p>
+            <p class="pane-sub" id="players-note">Imported and earned career records</p>
           </div>
+          <select id="players-view" aria-label="Player statistics" class="console-select">
+            <option value="parallel">Parallel career</option>
+            <option value="real">Real Premier League</option>
+          </select>
         </div>
         <div class="console-table-wrap">
           <table class="console-table">
@@ -489,13 +493,20 @@
               <tr>
                 <th>PLAYER</th>
                 <th>CLUB</th>
-                <th>INHERITED (REAL)</th>
+                <th>INHERITED</th>
                 <th>EARNED (PARALLEL)</th>
                 <th>COMBINED TOTAL</th>
                 <th>SKILLS / SAVES</th>
               </tr>
             </thead>
             <tbody id="players-tbody"></tbody>
+          </table>
+          <table class="console-table" id="real-players-table" hidden>
+            <thead><tr>
+              <th>PLAYER</th><th>GOALS</th><th>FPL ASSISTS</th><th>SAVES</th>
+              <th>YELLOW CARDS</th><th>RED CARDS</th>
+            </tr></thead>
+            <tbody id="real-players"></tbody>
           </table>
         </div>
       </div>
@@ -527,6 +538,7 @@
       <button class="console-btn console-btn-ghost" id="btn-season-back" type="button">
         <kbd>ESC / B</kbd> MAIN MENU
       </button>
+      <span class="season-meta-note">LB / RB tabs · ← → view · ↑ ↓ scroll · LT / RT cup month</span>
     </footer>
   </section>
 
