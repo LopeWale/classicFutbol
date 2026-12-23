@@ -52,6 +52,30 @@ def test_only_final_unrepresented_matches_count_once(tmp_path, monkeypatch):
     assert again.get(ROOT + "/overview").json()["total_events"] == data["total_events"]
 
 
+def test_sync_returns_the_table_from_the_worker_that_imported_the_final(monkeypatch):
+    first = TestClient(create_app(db_path=":memory:"))
+    other = TestClient(create_app(db_path=":memory:"))
+    monkeypatch.setattr(pl, "fetch_schedule", lambda: ("test", {
+        ("hull", "brighton"): (1, 11, "2026-11-22T14:00:00Z", "final", [0, 2]),
+    }))
+    result = first.post(ROOT + "/sync-season?include_overview=true").json()
+
+    def points(data):
+        return next(row["points"] for row in data["standings"] if row["club_id"] == "brighton")
+
+    # A subsequent read on another temporary worker would return the seed.
+    assert points(result["overview"]) == points(other.get(ROOT + "/overview").json()) + 3
+    assert result["overview"]["world"]["id"] == DEFAULT_WORLD_ID
+    # Never cache the full table inside the one-minute feed status.
+    assert "overview" not in first.post(ROOT + "/sync-season").json()
+    first.post(ROOT + "/assignments", json={
+        "club_id": "chelsea", "participant_id": "part-che", "display_name": "Chris",
+        "effective_from_round": 30,
+    }).raise_for_status()
+    refreshed = first.post(ROOT + "/sync-season?include_overview=true").json()
+    assert any(a["club_id"] == "chelsea" for a in refreshed["overview"]["assignments"])
+
+
 def test_late_fixtures_use_takeover_round_for_points(monkeypatch):
     client = TestClient(create_app(db_path=":memory:"))
     assert client.post(ROOT + "/assignments", json={
