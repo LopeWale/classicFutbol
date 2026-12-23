@@ -6598,15 +6598,10 @@ export class ClassicFifa3DEngine {
     this.scene = new THREE.Scene();
     this.scene.fog = new THREE.FogExp2("#0c192c", 0.003);
 
-    // Physically-Based Image-Based Lighting (subtle sky sheen without bleaching stadium shadows!)
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    const roomEnv = new RoomEnvironment();
-    this.envRT = pmrem.fromScene(roomEnv, 0.04);
-    retainGpu(this.envRT.texture);
-    this.scene.environment = this.envRT.texture;
     this.scene.environmentIntensity = 0.16;
-    roomEnv.dispose();
-    pmrem.dispose();
+    this.softwareGL = usesSoftwareGL(this.renderer);
+    this.envRT = null;
+    if (!this.softwareGL) this._prepareEnvironment();
 
     this.camera = new THREE.PerspectiveCamera(28.5, 16 / 9, 0.4, 460);
     this.cameraMode = "tele";
@@ -6804,9 +6799,21 @@ export class ClassicFifa3DEngine {
     this.viewFrustum = new THREE.Frustum();
     this.viewProjection = new THREE.Matrix4();
 
-    this.softwareGL = usesSoftwareGL(this.renderer);
     this.resize();
     window.addEventListener("resize", () => this.resize());
+  }
+
+  // The software camera lights vertices directly. Avoid rendering a
+  // six-face environment map through SwiftShader just to discard it.
+  _prepareEnvironment() {
+    if (this.envRT) return;
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    const roomEnv = new RoomEnvironment();
+    this.envRT = pmrem.fromScene(roomEnv, 0.04);
+    retainGpu(this.envRT.texture);
+    this.scene.environment = this.envRT.texture;
+    roomEnv.dispose();
+    pmrem.dispose();
   }
 
   getInputBasis() {
@@ -7185,7 +7192,10 @@ export class ClassicFifa3DEngine {
   _presentScene() {
     // Low cameras, replays and the captains use the same animated skeletons.
     // A camera cut must never switch a CPU-only device back to WebGL.
-    const useBroadcast = this.softwareGL && this.qualityLevel === QUALITY_LEVELS.length - 1 && !!this.stadiumData;
+    const useBroadcast = this.softwareGL && this.qualityLevel === QUALITY_LEVELS.length - 1;
+    // Don't queue WebGL frames behind the loader while waiting for a pitch.
+    if (useBroadcast && !this.stadiumData) return;
+    if (!useBroadcast && !this.envRT) this._prepareEnvironment();
     if (useBroadcast && !this.broadcast) this.broadcast = new SoftwareBroadcast(this.canvas);
     if (this.broadcast && useBroadcast !== this.broadcastActive) {
       this.canvas.style.visibility = useBroadcast ? "hidden" : "";
@@ -7309,6 +7319,7 @@ export class ClassicFifa3DEngine {
       for (const actor of this.actors) this.broadcast.prepareAthlete(actor);
       this.broadcast.prepareAthlete(this.refereeActor);
     } else {
+      this._prepareEnvironment();
       // A starter outside the kickoff frustum may only be seen on the first
       // breakaway. Upload all kit atlases before the match clock starts.
       for (const actor of this.actors) this.renderer.initTexture(actor.bodyMesh.material.map);
