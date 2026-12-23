@@ -165,6 +165,7 @@ async function webgl(browser) {
     await page.waitForFunction(() => window.__psfcDiagnostics?.engine3d.actors.length, null, wait);
     await page.evaluate(() => {
       const e = window.__psfcDiagnostics.engine3d;
+      window.unusedLighting = e.softwareGL && e.envRT !== null;
       e.softwareGL = false;
       e.setQualityLevel(4);
       document.getElementById("btn-pm-kickoff").click();
@@ -201,8 +202,10 @@ async function webgl(browser) {
         attr.updateRanges[0].count === field.detailCount*16;
       window.nextFrame(performance.now());
       const gl = e.renderer.getContext();
-      return { ready, maxError, range, calls: e.renderer.info.render.calls, error: gl.getError() };
+      return { ready, maxError, range, calls: e.renderer.info.render.calls, error: gl.getError(),
+        unusedLighting: window.unusedLighting, lit: !!e.envRT && e.scene.environment === e.envRT.texture };
     });
+    check("software startup skips WebGL lighting and switching to WebGL restores it", !result.unusedLighting && result.lit);
     check("5v5 starters and referee kits uploaded before first frame", result.ready === 11, String(result.ready));
     check("grass transforms match Three.js and exclude static uploads", result.maxError < 0.00001 && result.range, String(result.maxError));
     check("WebGL submits the match without errors", result.calls > 0 && !result.error, JSON.stringify(result));
