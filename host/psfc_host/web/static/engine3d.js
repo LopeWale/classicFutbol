@@ -6972,9 +6972,11 @@ export class ClassicFifa3DEngine {
       }
       this.qualityRaisedAt = -1;
       // Losing one refresh in eight and losing every other refresh both
-      // give a 33 ms p90. Use the same mean for progress and retry decisions
-      // so an earlier failed reduction cannot hide a later 30 fps slowdown.
-      const cost = live ? this.frameMs : typical;
+      // give a 33 ms p90. Compare means for progress and retries, excluding
+      // one outlier in a full window. A single long task otherwise restarts
+      // ineffective shader and buffer changes. The FPS readout counts it.
+      const cost = !live ? typical : sorted.length < 20 ? this.frameMs
+        : (sum - sorted[sorted.length - 1]) / (sorted.length - 1);
       if (this.qualityFutileMs > 0 && cost <= this.qualityFutileMs * 1.25) return;
       // Once the workload changes, let the retry finish even if its first
       // step only recovers part of the lost frame rate.
