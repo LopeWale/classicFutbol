@@ -7681,6 +7681,7 @@ export class ClassicFifa3DEngine {
       // Same distance the sim enforces (`MatchFormat::restart_distance_mm`).
       const wallTargetDist = this.stadiumData.restartDist;
       let spTakerCharge = 0;
+      let shortCorner = false;
 
       const actorCount = Math.min(pps * 2, this.actors.length);
       for (let n = 0; n < actorCount; n++) {
@@ -7824,6 +7825,7 @@ export class ClassicFifa3DEngine {
         const isThrowInTaker = phase === 2 && ownerSide === side && (ownerIdx === idx || isSideCtrl);
         if (phase >= 2 && phase <= 6 && ownerSide === side && isSideCtrl) {
           spTakerCharge = charge;
+          shortCorner = phase === 3 && (kickKind === 1 || kickKind === 2);
         }
         const celebrating = phase === 10 && ownerSide === side;
         const inWall =
@@ -7898,7 +7900,13 @@ export class ClassicFifa3DEngine {
 
           let landX = ballX + dirX * 9.0;
           let landY = ballY + dirY * 9.0;
-          if (phase === 2) {
+          const cornerBase = contactBase + pps * 2;
+          if (phase === 3 && currPacked.length >= cornerBase + 2) {
+            // The sim chooses a receiver for a short pass and a delivery
+            // zone for crosses. A generic pass range is wrong for both.
+            landX = currPacked[cornerBase] / 1000;
+            landY = currPacked[cornerBase + 1] / 1000;
+          } else if (phase === 2) {
             // Throw-In landing zone (`5.5m..17.5m` infield along clamped aim, >= 1.85m inside touchline!)
             // The sim's throw distance (`execute_throw_in`): 4.5 m + 18.5 m per full charge, the
             // thrower's arm, the same in every format.
@@ -7906,7 +7914,7 @@ export class ClassicFifa3DEngine {
             landX = Math.max(-(halfL - 1.5), Math.min(halfL - 1.5, ballX + dirX * dThrow));
             landY = Math.max(-(halfW - 1.85), Math.min(halfW - 1.85, ballY + dirY * dThrow));
           } else {
-            // Corner and free-kick passes land where the sim sends them: along the aim, at the
+            // Free kicks and legacy clients use the general pass range along the aim at the
             // power-bar distance (`PASS_POWER_BASE_MM` 4.5 m + charge x `PASS_POWER_SPAN_MM`
             // 28.5 m in sim.rs `execute_kick`), the footballer's leg in every format.
             const dKick = 4.5 + spTakerCharge * 28.5;
@@ -7924,7 +7932,7 @@ export class ClassicFifa3DEngine {
           const dy = landY - ballY;
           const chordYaw = Math.atan2(dx, dy);
           // Lateral in-swinging arc bow on Corner Kicks (`phase === 3`)
-          const bowX = phase === 3 ? -attSign * Math.min(1.85, Math.hypot(dx, dy) * 0.07) : 0;
+          const bowX = phase === 3 && !shortCorner ? -attSign * Math.min(1.85, Math.hypot(dx, dy) * 0.07) : 0;
           for (let i = 0; i < this.spDashes.length; i++) {
             const u = (i + 1) / (this.spDashes.length + 1);
             const arcWeight = 4 * u * (1 - u);

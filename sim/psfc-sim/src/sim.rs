@@ -246,6 +246,8 @@ pub struct MatchSimulation {
     /// is_virtual_user_frame`). Derived from the tick's inputs before anything reads it, so it is
     /// not match state and is neither hashed nor saved.
     virtual_user_frame: [bool; 2],
+    // Frozen fixtures replay with the corner positioning they started with.
+    short_corner_support: bool,
 }
 
 impl MatchSimulation {
@@ -428,6 +430,8 @@ impl MatchSimulation {
                 recorded_events: Vec::new(),
             },
             virtual_user_frame: [false; 2],
+            short_corner_support: snapshot.format.players_per_side == 5
+                && snapshot.gameplay_version != "0.1.0-5v5",
         };
         sim.arrange_kickoff(TeamSide::Home);
         sim.emit_event(
@@ -1965,9 +1969,12 @@ impl MatchSimulation {
 
                 let mut active_box_marks = Vec::new();
                 for (slot, &m_idx) in mates.iter().enumerate() {
+                    // Four outfielders leave only three receivers. Bring
+                    // one short while keeping the central and far-post runs.
+                    let target = if self.short_corner_support && slot == 1 { 4 } else { slot };
                     let tgt = clamp_in(
                         box_targets
-                            .get(slot)
+                            .get(target)
                             .copied()
                             .unwrap_or_else(|| Vec2::new(Fp::ZERO, Fp::ZERO)),
                     );
@@ -2528,17 +2535,29 @@ impl MatchSimulation {
         );
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn execute_corner_kick(
-        &mut self,
+    /// The guide uses the same receiver selection as the kick. Preview
+    /// release on the next tick, including the faster charge setting.
+    pub fn corner_guide(&self, inputs: &[InputFrame; 2]) -> Option<Vec2> {
+        let MatchPhase::SetPiece { kind: RestartKind::CornerKick, team, taker_idx, spot, .. }
+            = self.state.phase else { return None };
+        let player = &self.state.players[team.index()][taker_idx];
+        let (button, ticks, aim) = match player.action {
+            PlayerActionState::Charging { button, ticks, aim, .. } =>
+                (button, inputs[team.index()].advance_charge(ticks, button), aim),
+            _ => (BTN_LOB, 0, Vec2::from_bam(player.facing_bam, Fp::ONE)),
+        };
+        Some(self.corner_target(team, taker_idx, button, ticks, aim, spot).1)
+    }
+
+    fn corner_target(
+        &self,
         side: TeamSide,
         taker_idx: usize,
         button: u16,
         charge_ticks: u16,
-        finesse: bool,
         aim_dir: Vec2,
         spot: Vec2,
-    ) {
+    ) -> (usize, Vec2) {
         let s_idx = side.index();
         let fmt = &self.state.format;
         let half_len = self.state.format.half_length();
@@ -2550,11 +2569,6 @@ impl MatchSimulation {
 
         let charge_norm = charge_norm_for(button, charge_ticks);
         let aim_norm = self.clamp_set_piece_aim(RestartKind::CornerKick, side, spot, aim_dir);
-
-        let kicker_id = self.state.players[s_idx][taker_idx].footballer_id.clone();
-        let kicker_name = self.state.players[s_idx][taker_idx].name.clone();
-        self.state.players[s_idx][taker_idx].action = PlayerActionState::Cooldown { ticks_left: 9 };
-        self.state.player_stats[s_idx][taker_idx].passes_attempted += 1;
 
         if (button & (BTN_PASS | BTN_THROUGH)) != 0 {
             let mut best_short_idx = taker_idx;
@@ -2591,44 +2605,7 @@ impl MatchSimulation {
                     half_wid - Fp::from_milli(1_200),
                 )
             };
-            let delta = target_pos - spot;
-            let dist = delta.len().max(Fp::ONE);
-            let dir = delta.normalize_or_zero();
-            let spd = (Fp::from_milli(9_800)
-                + dist.mul(Fp::from_milli(420))
-                + charge_norm.mul(Fp::from_milli(4_500)))
-            .clamp(Fp::from_milli(10_500), Fp::from_milli(19_500));
-
-            self.state.players[s_idx][taker_idx].facing_bam = dir.to_bam();
-            self.state.ball.owner = None;
-            self.state.ball.gk_hold_ticks = 0;
-            self.state.ball.kicker_lockout = Some((side, taker_idx, 24));
-            self.state.ball.pos = Vec3::new(spot.x, spot.y, Fp::ZERO);
-            self.state.ball.vel = Vec3::new(dir.x.mul(spd), dir.y.mul(spd), Fp::ZERO);
-            self.state.ball.spin_side = Fp::ZERO;
-            self.state.ball.spin_top = Fp::from_milli(-520);
-            self.set_last_touch(side, taker_idx);
-            self.state.ball.pass_in_flight = Some(PassInFlight {
-                team: side,
-                passer_idx: taker_idx,
-                passer_id: kicker_id.clone(),
-                passer_name: kicker_name.clone(),
-                intended_receiver_idx: best_short_idx,
-                target_pos,
-                launched_tick: self.state.tick,
-                receiver_was_offside: false,
-            });
-            if best_short_idx != 0 && best_short_idx != taker_idx {
-                self.state.controlled_idx[s_idx] = best_short_idx;
-            }
-            self.emit_event(
-                MatchEventType::Pass,
-                side,
-                Some(kicker_id),
-                None,
-                format!("{kicker_name} plays a short corner"),
-            );
-            return;
+            return (best_short_idx, target_pos);
         }
 
         // Delivery zone: depth in penalty-area depths, width around the (identical) goal mouth.
@@ -2676,6 +2653,73 @@ impl MatchSimulation {
             half_len - Fp::from_milli(1_150),
             half_wid - Fp::from_milli(1_500),
         );
+
+        (target_idx, target_pos)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn execute_corner_kick(
+        &mut self,
+        side: TeamSide,
+        taker_idx: usize,
+        button: u16,
+        charge_ticks: u16,
+        finesse: bool,
+        aim_dir: Vec2,
+        spot: Vec2,
+    ) {
+        let s_idx = side.index();
+        let attack_sign = side.attack_sign(self.state.second_half_swapped());
+        let y_sign = if spot.y >= Fp::ZERO { 1_i64 } else { -1_i64 };
+        let opp_goal_x = Fp::from_milli(attack_sign * self.state.format.half_length().to_milli());
+        let charge_norm = charge_norm_for(button, charge_ticks);
+        let (target_idx, target_pos) =
+            self.corner_target(side, taker_idx, button, charge_ticks, aim_dir, spot);
+        let kicker_id = self.state.players[s_idx][taker_idx].footballer_id.clone();
+        let kicker_name = self.state.players[s_idx][taker_idx].name.clone();
+        self.state.players[s_idx][taker_idx].action = PlayerActionState::Cooldown { ticks_left: 9 };
+        self.state.player_stats[s_idx][taker_idx].passes_attempted += 1;
+
+        if (button & (BTN_PASS | BTN_THROUGH)) != 0 {
+            let delta = target_pos - spot;
+            let dist = delta.len().max(Fp::ONE);
+            let dir = delta.normalize_or_zero();
+            let spd = (Fp::from_milli(9_800)
+                + dist.mul(Fp::from_milli(420))
+                + charge_norm.mul(Fp::from_milli(4_500)))
+            .clamp(Fp::from_milli(10_500), Fp::from_milli(19_500));
+
+            self.state.players[s_idx][taker_idx].facing_bam = dir.to_bam();
+            self.state.ball.owner = None;
+            self.state.ball.gk_hold_ticks = 0;
+            self.state.ball.kicker_lockout = Some((side, taker_idx, 24));
+            self.state.ball.pos = Vec3::new(spot.x, spot.y, Fp::ZERO);
+            self.state.ball.vel = Vec3::new(dir.x.mul(spd), dir.y.mul(spd), Fp::ZERO);
+            self.state.ball.spin_side = Fp::ZERO;
+            self.state.ball.spin_top = Fp::from_milli(-520);
+            self.set_last_touch(side, taker_idx);
+            self.state.ball.pass_in_flight = Some(PassInFlight {
+                team: side,
+                passer_idx: taker_idx,
+                passer_id: kicker_id.clone(),
+                passer_name: kicker_name.clone(),
+                intended_receiver_idx: target_idx,
+                target_pos,
+                launched_tick: self.state.tick,
+                receiver_was_offside: false,
+            });
+            if target_idx != 0 && target_idx != taker_idx {
+                self.state.controlled_idx[s_idx] = target_idx;
+            }
+            self.emit_event(
+                MatchEventType::Pass,
+                side,
+                Some(kicker_id),
+                None,
+                format!("{kicker_name} plays a short corner"),
+            );
+            return;
+        }
 
         let whip_mag: i64 = if finesse || (button & BTN_SHOOT) != 0 {
             4_400
@@ -12125,6 +12169,36 @@ mod tests {
             home_received,
             "assisted overhead throw-in must be cleanly received by an infield Home teammate"
         );
+    }
+
+    #[test]
+    fn five_a_side_corner_has_a_short_outlet_on_both_touchlines() {
+        let mut snap = FixtureSnapshot::sample_five_a_side(2026_23);
+        snap.rules.home_controller = SideController::Human;
+        snap.rules.away_controller = SideController::Human;
+        for side in [TeamSide::Home, TeamSide::Away] {
+            for touchline in [-1, 1] {
+                let mut sim = MatchSimulation::new(&snap).unwrap();
+                let spot = Vec2::from_milli(side.attack_sign(false) as i64 * 31_600, touchline * 23_050);
+                sim.setup_set_piece(RestartKind::CornerKick, side, spot);
+                let taker = sim.state.controlled_idx[side.index()];
+                let short = sim.state.players[side.index()].iter().enumerate()
+                    .filter(|(idx, p)| *idx != 0 && *idx != taker && !p.sent_off)
+                    .filter(|(_, p)| p.pos.dist(spot) < Fp::from_int(9)).count();
+                assert_eq!(short, 1, "missing short runner at {spot:?}");
+                let mut input = [InputFrame::IDLE; 2];
+                input[side.index()].buttons = BTN_PASS;
+                sim.tick(&input);
+                let preview = sim.corner_guide(&input).unwrap();
+                sim.tick(&[InputFrame::IDLE; 2]);
+                assert!(sim.corner_guide(&input).is_none());
+                let pass = sim.state.ball.pass_in_flight.as_ref().unwrap();
+                assert!(pass.target_pos.dist(preview) < Fp::from_milli(100));
+                assert!(pass.target_pos.dist(spot) < Fp::from_int(9));
+                assert_ne!(pass.intended_receiver_idx, taker);
+                assert_eq!(sim.state.ball.vel.z, Fp::ZERO);
+            }
+        }
     }
 
     #[test]

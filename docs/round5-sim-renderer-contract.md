@@ -87,6 +87,12 @@ detected by the renderer from the packed length. Round 5 adds one more trailing 
 after the elev words. Detection: `hasPlayerContactWords = currPacked.length >= contactBase + pps * 2` where
 `contactBase = elevBase + pps * 2`.
 
+Builds from gameplay version `0.1.1-5v5` append two signed millimetre coordinates at
+`cornerBase = contactBase + 2 * pps`. During a corner these give the intended target
+on the pitch, computed by the same solver that selects the receiver on release.
+Other phases use two zeros so replay frames have a fixed size. Clients reading older
+frames check `length >= cornerBase + 2` before accessing the coordinates.
+
 ### 3.1 Cue word changes (Agent P) — implemented as specified
 - bits 0..=2 kick kind, 3 finesse, 4..=11 `action_ticks` (= `ticks_left` for Diving and GettingUp),
   12..=27 `dir_bam`, 28 `has_dir` — unchanged.

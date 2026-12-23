@@ -228,7 +228,7 @@ class MatchSessionService:
             INSERT INTO match_session (id, fixture_id, world_id, kind, state, started_at, ended_at, format_name, gameplay_version, final_hash_hex)
             VALUES (?, ?, ?, 'official', 'running', ?, NULL, ?, ?, NULL)
             """,
-            (session_id, fixture_id, world_id, ts, snapshot["format"]["name"], GAMEPLAY_VERSION),
+            (session_id, fixture_id, world_id, ts, snapshot["format"]["name"], snapshot["gameplay_version"]),
         )
         self.store.conn.execute(
             "UPDATE fixture SET state = 'in_session' WHERE id = ?",

@@ -267,11 +267,22 @@ const { chromium } = require("playwright");
         sample[9] = Math.round(x*1000);
         sample[10] = Math.round(z*1000);
         sample[11] = phase === 2 ? 1820 : 0;
+        if (phase === 3) {
+          sample[15] = 0;
+          sample[16] = sample[7];
+          sample[18 + sample[6]*20 + 2] = 16384;
+          sample[sample.length-2] = 12340;
+          sample[sample.length-1] = -5430;
+        }
         sample[12] = sample[13] = sample[14] = 0;
         e.userZoom = zoom;
         e.renderFrame(sample, null, sample, 1, true, e.lastTime + step);
         const p = e.ballMesh.position.clone().project(e.camera);
         if (phase === 3) {
+          const ring = e.spTargetRing.position;
+          if (!e.setPieceGuide.visible || ring.x !== 12.34 || ring.z !== -5.43) {
+            lostPlay.push(["incorrect target", ring.x, ring.z]);
+          }
           // Taker on the arc, near and far goal posts, and the penalty area.
           for (const [px, py, pz] of [[x - Math.sign(x)*0.26, 0, z + Math.sign(z)*0.26],
             [x, 2.44, -3.66], [x, 2.44, 3.66], [x - Math.sign(x)*9, 0, 0]]) {
@@ -321,7 +332,9 @@ const { chromium } = require("playwright");
       e.softwareGL = true;
       e.setViewMode("match");
       // Let the kickoff reach a teammate, then hold both shoulders and shoot.
+      frame(step); // Replace the synthetic corner frame with live possession.
       for (let i = 0; i < 120 && packed[15] !== 0; i++) frame(step);
+      if (packed[15] !== 0) throw new Error("missing live possession before power shot");
       for (const i of [1, 4, 5]) pad.buttons[i] = { pressed: true, value: 1 };
       frame(step);
       frame(step);
