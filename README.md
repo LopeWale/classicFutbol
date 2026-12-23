@@ -22,6 +22,12 @@ needed when you change the Rust code), `--port 9000` / `-Port 9000`, `--no-open`
 `.local/psfc_world.db`.
 
 
+### 5v5 corners
+
+Use the left stick or movement keys to aim. With Classic controls, **Pass** (J or A on Xbox) plays to the short option. **Through Ball** leads the receiver infield. Hold **Cross** (U or X) for an aerial delivery or **Shoot** (L or B) for more curl. Release with less than 36% charge for the near post, 36–72% for the middle, or more than 72% for the far post. The ring marks the intended target as players move. A defender can still intercept the ball.
+
+New 5v5 fixtures keep a short option with two runners in the box when both sides are at full strength. Fixtures frozen on gameplay version `0.1.0-5v5` retain their original corner positioning for replay.
+
 ### Live Premier League season
 
 Open **Parallel Season → Real Results** to see scores and the time the host last checked the feed. The 2026/27 world checks Fantasy Premier League on menu entry and about once a minute while the season hub is open. If the official feed is unreachable, the host uses matching fixtures from the [steinim](https://github.com/steinim/fpl-data) and [ShmayLabs](https://github.com/ShmayLabs/fpl-data) FPL mirrors. The hub identifies the source. Mirrors can lag the match. If sources fail, the saved season remains playable.
@@ -31,6 +37,8 @@ The table compares parallel points with confirmed real points. Live and provisio
 **League Table → Real standings** ranks clubs independently from confirmed league scores by points, goal difference and goals scored. Exact ties share a position. The comparison does not include points deductions or end-of-season playoff rules. Parallel standings continue to use accepted results.
 
 **News & Cups** shows recent confirmed league results and requests Premier League headlines and monthly FA Cup, EFL Cup, Champions League, Europa League and Conference League scores from ESPN. The selected feed refreshes about once a minute while the tab is open. These third-party endpoints can be unavailable. Check the date on each item and use the source link when the feed is down. These views do not change squads, advance the parallel cup or import new playable competitions.
+
+**Playable competitions.** The current FA Parallel Cup starts with two semifinals. The winners of those ties advance to the final. Full earlier rounds, playable European tournaments and automatic transfer and loan feeds remain outside this implementation.
 
 ### Keeping the season across server restarts
 

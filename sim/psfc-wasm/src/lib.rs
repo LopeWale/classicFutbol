@@ -367,7 +367,7 @@ pub extern "C" fn sim_pack_render_state() -> usize {
         PACKED_STATE.with(|buf| {
             let mut out = buf.borrow_mut();
             out.clear();
-            out.reserve(26 + pps * 2 * 11);
+            out.reserve(27 + pps * 26);
             out.extend_from_slice(&[
                 st.tick as i32,
                 st.clock_ticks as i32,
@@ -666,6 +666,14 @@ pub extern "C" fn sim_pack_render_state() -> usize {
                     out.push(contact_render_word(p) as i32);
                 }
             }
+            // Keep the stride constant across restarts and replay frames.
+            // The two signed millimetre coordinates are used only on corners.
+            let inputs = sess.frames.last().copied().unwrap_or([InputFrame::IDLE; 2]);
+            if let Some(target) = sess.sim.corner_guide(&inputs) {
+                out.extend_from_slice(&[target.x.to_milli() as i32, target.y.to_milli() as i32]);
+            } else {
+                out.extend_from_slice(&[0, 0]);
+            }
             out.len()
         })
     })
@@ -785,7 +793,7 @@ mod tests {
         assert_eq!(auto_step_level(&snap), psfc_sim::ai::HUMAN_SIDE_AI_LEVEL);
     }
 
-    /// Round 5 contract §3.2: the contact words are the last `2 * pps` words of the packed state,
+    /// Round 5 contract §3.2: the contact words are `2 * pps` words,
     /// right after the elev words, one `ContactInfo::pack_word` per player in `st.players` order.
     #[test]
     fn contact_words_trail_the_elev_words() {
@@ -813,8 +821,12 @@ mod tests {
             assert_eq!(len, words.len());
             assert_eq!(expect.len(), 2 * pps);
             // Header 18 + 10 per player + 7 trailing ball words + cue + elev + contact.
-            assert_eq!(words.len(), 18 + 10 * 2 * pps + 7 + 3 * 2 * pps);
-            assert_eq!(&words[words.len() - 2 * pps..], &expect[..]);
+            let contact_end = 18 + 10 * 2 * pps + 7 + 3 * 2 * pps;
+            assert_eq!(words.len(), contact_end + 2);
+            assert_eq!(&words[contact_end - 2 * pps..contact_end], &expect[..]);
+            if words[3] != 3 {
+                assert_eq!(&words[contact_end..], &[0, 0]);
+            }
             seen += expect.iter().filter(|&&w| (w >> 26) & 1 == 1).count();
             for &w in &expect {
                 let c = psfc_sim::ContactInfo::unpack_word(w as u32 & 0x1FFF_FFFF);

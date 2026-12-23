@@ -6,7 +6,7 @@ import copy
 from dataclasses import dataclass, field
 from typing import Any
 
-GAMEPLAY_VERSION = "0.1.0-5v5"
+GAMEPLAY_VERSION = "0.1.1-5v5"
 SUPPORTED_5V5_FORMATIONS = ("1-2-1", "2-2", "1-1-2")
 _ROLE_ORDER = {"Goalkeeper": 0, "Defender": 1, "Midfielder": 2, "Forward": 3}
 

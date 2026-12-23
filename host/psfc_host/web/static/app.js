@@ -2548,7 +2548,7 @@ function buildOffline2026Snapshot(formatName, seed, halfTicks, homeCtrl, awayCtr
 
   return {
     fixture_id: "offline-2026-27",
-    gameplay_version: "0.1.0-5v5",
+    gameplay_version: "0.1.1-5v5",
     seed,
     format: is11
       ? {
@@ -4061,7 +4061,8 @@ function updateHudPromptStrip(packed) {
   const family = promptFamilyForSlot(0);
   const otherCtx = local && sideAttackingFromPacked(packed, 1) ? "attack" : "defense";
   const otherFamily = local ? promptFamilyForSlot(1) : "";
-  const key = `${controlRevision}|${sideMode}|${ctx}|${family}|${otherCtx}|${otherFamily}`;
+  const corner = packed[3] === 3;
+  const key = `${controlRevision}|${sideMode}|${corner}|${ctx}|${family}|${otherCtx}|${otherFamily}`;
   if (key === hudPromptCacheKey && !strip.hidden) return;
   hudPromptCacheKey = key;
   const resolved = [{ slot: 0, ctx, family }];
@@ -4072,9 +4073,19 @@ function updateHudPromptStrip(packed) {
     row.className = `hud-prompt-row hud-prompt-${r.ctx}`;
     const tag = document.createElement("span");
     tag.className = "hud-prompt-tag";
-    tag.textContent = `${local ? `P${r.slot + 1} ` : ""}${r.ctx === "attack" ? "ATTACK" : "DEFEND"}`;
+    const takingCorner = corner && r.ctx === "attack";
+    tag.textContent = `${local ? `P${r.slot + 1} ` : ""}${takingCorner ? "CORNER" : r.ctx === "attack" ? "ATTACK" : "DEFEND"}`;
     row.appendChild(tag);
+    const bindings = controlProfile.attack;
     for (const e of buildPromptEntries(controlProfile, r.ctx, r.family)) {
+      if (takingCorner) {
+        if (e.phys === bindings.cross && e.phys === bindings.pass) e.label = "SHORT/CROSS (AUTO)";
+        else if (e.phys === bindings.pass) e.label = "SHORT";
+        else if (e.phys === bindings.throughBall) e.label = "LEAD PASS";
+        else if (e.phys === bindings.cross) e.label = "CROSS";
+        else if (e.phys === bindings.shoot) e.label = "WHIPPED CROSS";
+        else continue;
+      }
       const item = document.createElement("span");
       item.className = "hud-prompt-item";
       const g = document.createElement("kbd");
