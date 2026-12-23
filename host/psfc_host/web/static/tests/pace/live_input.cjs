@@ -258,6 +258,50 @@ const { chromium } = require("playwright");
           cuts.push(points.every(p => p && p.scale > 0 && p.x > 0 && p.x < view.width && p.y > 0 && p.y < view.height));
         }
       }
+      // A diagonal ball to the near line must stay in view even before
+      // camera damping catches up. Check the corner restart and first pass too.
+      const lostPlay = [];
+      const sample = curr.slice();
+      const checkFrame = (phase, x, z, zoom) => {
+        sample[3] = phase;
+        sample[9] = Math.round(x*1000);
+        sample[10] = Math.round(z*1000);
+        sample[11] = phase === 2 ? 1820 : 0;
+        sample[12] = sample[13] = sample[14] = 0;
+        e.userZoom = zoom;
+        e.renderFrame(sample, null, sample, 1, true, e.lastTime + step);
+        const p = e.ballMesh.position.clone().project(e.camera);
+        if (phase === 3) {
+          // Taker on the arc, near and far goal posts, and the penalty area.
+          for (const [px, py, pz] of [[x - Math.sign(x)*0.26, 0, z + Math.sign(z)*0.26],
+            [x, 2.44, -3.66], [x, 2.44, 3.66], [x - Math.sign(x)*9, 0, 0]]) {
+            const q = p.clone().set(px, py, pz).project(e.camera);
+            if (!(Math.abs(q.x) < 1 && Math.abs(q.y) < 1 && Math.abs(q.z) < 1)) {
+              lostPlay.push(["corner", x, z, zoom, px, py, pz, q.x.toFixed(2), q.y.toFixed(2)]);
+            }
+          }
+        }
+        if (Math.abs(p.x) > 0.86 || p.y < -0.39 || p.y > 0.66 || Math.abs(p.z) > 1) {
+          lostPlay.push([e.cameraMode, phase, x, z, zoom, p.x.toFixed(2), p.y.toFixed(2)]);
+        }
+      };
+      const {halfL, halfW} = e.stadiumData;
+      for (const mode of ["tele", "wide", "dynamic"]) {
+        e.cameraMode = mode;
+        for (const zoom of [1, 0.72, 1.48]) {
+          for (const x of [-halfL, halfL]) {
+            for (const z of [-halfW, halfW]) {
+              checkFrame(1, x, z, zoom);
+              checkFrame(3, x, z, zoom);
+              checkFrame(1, x*0.9, z*0.9, zoom);
+              checkFrame(2, 0, z, zoom);
+              checkFrame(1, 0, z, zoom);
+            }
+          }
+        }
+      }
+      e.userZoom = 1;
+
       // A culled actor retains an old aimWedge matrix. It must not draw
       // an arrow from that stale position into the visible frame.
       actor.root.position.copy(e.camera.position);
@@ -368,6 +412,25 @@ const { chromium } = require("playwright");
       const padRelease = stalledKeys([]);
       pad.timestamp = 0;
       frame(step);
+      // Release a charged shot and tap again before the next tick.
+      // A continuous hold cannot trigger the low-driven second press.
+      const shotEdges = [];
+      for (const device of ["keyboard", "pad"]) {
+        const shoot = down => device === "keyboard" ? key(down ? "keydown" : "keyup", "KeyL") : press(1, down);
+        shoot(true);
+        for (let i = 0; i < 10; i++) frame(step);
+        shotEdges.push(lastButtons() & 8);
+        shoot(false);
+        frame(step / 2);
+        shoot(true);
+        frame(step / 2);
+        shotEdges.push(lastButtons() & 8);
+        shoot(false);
+        frame(step);
+        shotEdges.push(lastButtons() & 8);
+        frame(step);
+        shotEdges.push(lastButtons() & 8);
+      }
       // Rounded 60 Hz timestamps must not alternate a frozen frame and
       // a double step. A real speed mismatch must still accumulate.
       const advance = ms => {
@@ -483,7 +546,7 @@ const { chromium } = require("playwright");
       pose();
       const resetCount = keeper.saveStaleCount;
       const keeperClock = [firstCount, stillCount, repaintedCount, resetCount];
-      return { meshFormats, fiveSteps, lateStep, heldStep, keeperClock, runError, ballError, windup, releaseFoot, contactReach, padShot, padRelease, fakeShot, lateShot, doubleTap, jitter, lastTick, playbackTick, resumeTick, stride, halfStride, orbit, cuts, culled, prepared, recovered, rounded, highHz, fast, suspend, weatherRestored, logLength, sizes, release, sequentialKeys, simultaneousKeys, separated, disconnected, resumed, power, wire, setting, occlusion, visible, restartGuide, coverage, projectionError, restored, start, middle, phase, catchupPolls, catchupTicks, motion, ball, restart, distant, close };
+      return { lostPlay, shotEdges, meshFormats, fiveSteps, lateStep, heldStep, keeperClock, runError, ballError, windup, releaseFoot, contactReach, padShot, padRelease, fakeShot, lateShot, doubleTap, jitter, lastTick, playbackTick, resumeTick, stride, halfStride, orbit, cuts, culled, prepared, recovered, rounded, highHz, fast, suspend, weatherRestored, logLength, sizes, release, sequentialKeys, simultaneousKeys, separated, disconnected, resumed, power, wire, setting, occlusion, visible, restartGuide, coverage, projectionError, restored, start, middle, phase, catchupPolls, catchupTicks, motion, ball, restart, distant, close };
     });
     const { rounded, highHz, fast, ...details } = result;
     console.log(details);
@@ -494,6 +557,8 @@ const { chromium } = require("playwright");
     assert.ok(result.contactReach > 0.1, "kicking foot was still behind the hips at release");
     assert.deepEqual(result.padShot, [0, 0, 8], "a new pad press was backdated");
     assert.deepEqual(result.padRelease, [8, 0, 0], "a pad release erased a previous tick");
+    assert.deepEqual(result.lostPlay, [], "near touchline, restart or outlet outside the playable view");
+    assert.deepEqual(result.shotEdges, [8,0,8,0, 8,0,8,0], "a sampled release merged into a held shot");
     assert.deepEqual(result.fakeShot, [8, 1, 0], "lost the shot before a pass during catch-up");
     assert.deepEqual(result.lateShot, [0, 0, 8], "a late shot charged retroactively");
     assert.deepEqual(result.doubleTap, [8, 0, 8], "lost the second shot tap");

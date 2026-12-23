@@ -1525,6 +1525,9 @@ function latchPadPresses(deadline) {
         for (const old of state.pending) {
           if (!phys.buttons[old]) state.pending.delete(old);
         }
+        // A release and a re-press can both be sampled between ticks at
+        // 120 Hz. Send the release first so a low shot cannot become a hold.
+        if (key === controlProfile.attack.shoot && state.shotDown) state.repress = key;
         state.pending.add(key);
       }
     }
@@ -1806,6 +1809,7 @@ function sampleRawGamepad(logicalSlot, isAttacking = true, gameplay = false) {
   if (edge?.pending?.size || edge?.flick) {
     const buttons = { ...phys.buttons };
     for (const key of edge.pending) buttons[key] = true;
+    if (edge.repress) buttons[edge.repress] = false;
     return mapPhysicalToSimInput({ ...phys, ...edge.flick, buttons }, controlProfile, isAttacking);
   }
   return mapPhysicalToSimInput(phys, controlProfile, isAttacking);
@@ -2273,19 +2277,29 @@ function applyKeyDown(code) {
 
 function sampleKeysThrough(deadline) {
   if (!keyChanges.length) return;
-  let count = 0;
-  while (count < keyChanges.length && keyChanges[count].at <= deadline) {
-    const { code, down } = keyChanges[count++];
-    if (down) applyKeyDown(code);
-    else if (keysUnsampled.has(code)) keysReleasePending.add(code);
-    else keysDown.delete(code);
+  let released;
+  let kept = 0;
+  for (const change of keyChanges) {
+    const { code, down, at } = change;
+    // Preserve a real up edge after a sampled face button. Keep the next
+    // press (and its release) for the following tick without delaying
+    // movement, modifiers or the other player.
+    if (at > deadline || released?.has(code)) {
+      keyChanges[kept++] = change;
+    } else if (down) {
+      applyKeyDown(code);
+    } else if (keysUnsampled.has(code)) {
+      keysReleasePending.add(code);
+    } else if (keysDown.delete(code) && /^(Space|Enter|Key[JLKUC]|Numpad[1234]|Period|Slash)$/.test(code)) {
+      (released ??= new Set()).add(code);
+    }
   }
-  if (count === keyChanges.length) keyChanges.length = 0;
-  else if (count) keyChanges.splice(0, count);
+  keyChanges.length = kept;
 }
 
 function resetMatchKeys() {
   sampleKeysThrough(Infinity);
+  keyChanges.length = 0;
   releaseSampledKeys();
 }
 function releaseSampledKeys() {
@@ -3317,7 +3331,6 @@ function cycleMatchWeather() {
 
 function cycleMatchCamera(direction = 1) {
   const mode = engine3d.cycleCameraPreset(direction === -1 ? -1 : 1);
-  document.getElementById("hud-prompt-strip").classList.toggle("pro-camera", mode === "pro");
   const label = CAMERA_LABELS[mode];
   document.getElementById("btn-hud-cam").textContent = `CAM: ${mode.toUpperCase()}`;
   document.getElementById("btn-pause-cam").textContent = `CAMERA ANGLE: ${label}`;
@@ -4336,7 +4349,12 @@ function runFrame(nowMs) {
           releaseSampledKeys();
           for (const state of padEdges) {
             if (!state) continue;
+            const shoot = controlProfile.attack.shoot;
+            state.shotDown = !state.repress && (state.sample.buttons[shoot] || state.pending.has(shoot));
+            const deferred = state.repress && state.pending.has(state.repress);
             state.pending.clear();
+            if (deferred) state.pending.add(state.repress);
+            state.repress = null;
             state.flick = null;
           }
         }
