@@ -1228,6 +1228,9 @@ impl SteerMemory {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MatchState {
+    /// Derived from the frozen fixture, including on rollback.
+    #[serde(skip)]
+    pub(crate) directed_five: bool,
     pub fixture_id: String,
     pub format: MatchFormat,
     pub rules: RuleSet,
