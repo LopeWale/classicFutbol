@@ -493,14 +493,19 @@ def create_app(
     season_sync = SeasonSync()
 
     @app.post("/api/worlds/{world_id}/sync-season")
-    def sync_season(world_id: str) -> dict[str, Any]:
+    def sync_season(world_id: str, include_overview: bool = False) -> dict[str, Any]:
         store = state_holder["store"]
         if world_id != DEFAULT_WORLD_ID or not any(
             w["id"] == world_id and w["season_label"] == "2026/27" and w["status"] == "active"
             for w in store.list_worlds()
         ):
             raise HTTPException(status_code=409, detail="No live feed for this world")
-        return season_sync.refresh(store, state_holder["catalogue"])
+        status = season_sync.refresh(store, state_holder["catalogue"])
+        if include_overview:
+            # A second request can land on a different temporary Vercel worker.
+            # Return the projection from this store without caching it with the feed.
+            return {**status, "overview": get_world_overview(world_id), "worlds": store.list_worlds()}
+        return status
 
     @app.get("/api/worlds/{world_id}/overview")
     def get_world_overview(world_id: str) -> dict[str, Any]:

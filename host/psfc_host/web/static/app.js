@@ -4630,17 +4630,31 @@ async function refreshLiveSeason() {
   if (currentScreen !== "season" && currentScreen !== "menu") return;
   const status = document.getElementById("season-feed");
   status.hidden = world !== DEFAULT_WORLD_ID;
-  if (world === DEFAULT_WORLD_ID) {
-    if (!feedStatus) status.textContent = "Checking Premier League fixtures…";
-    if (!feedRequest) {
-      feedRequest = fetchWithDeadline(`/api/worlds/${world}/sync-season`, { method: "POST" }, 12000)
-        .then(res => res.ok ? res.json() : null).catch(() => null).finally(() => { feedRequest = null; });
-    }
-    feedStatus = await feedRequest;
-  }
-  if (world !== activeWorldId || !["season", "menu"].includes(currentScreen)) return;
   try {
-    await refreshWorldOverview();
+    if (world === DEFAULT_WORLD_ID) {
+      const revision = ++overviewRevision;
+      if (!feedStatus) status.textContent = "Checking Premier League fixtures…";
+      if (!feedRequest) {
+        feedRequest = fetchWithDeadline(`/api/worlds/${world}/sync-season?include_overview=true`, { method: "POST" }, 12000)
+          .then(res => res.ok && ["season", "menu"].includes(currentScreen) ? res.json() : null)
+          .catch(() => null).finally(() => { feedRequest = null; });
+      }
+      const result = await feedRequest;
+      if (world !== activeWorldId || !["season", "menu"].includes(currentScreen)) return;
+      // Never replace a newer result submission or lineup edit with an older sync.
+      if (revision === overviewRevision) {
+        const { overview, worlds, ...feed } = result || {};
+        feedStatus = feed;
+        if (overview && worlds) {
+          renderWorldsDropdown(worlds);
+          renderWorldOverview(overview);
+        } else {
+          await refreshWorldOverview();
+        }
+      }
+    } else {
+      await refreshWorldOverview();
+    }
   } catch {
     status.textContent = "Season host offline · Showing last available data";
   }
@@ -4663,9 +4677,13 @@ async function refreshWorldsDropdown() {
   const res = await fetch("/api/worlds");
   if (!res.ok) return;
   const data = await res.json();
+  renderWorldsDropdown(data.worlds);
+}
+
+function renderWorldsDropdown(worlds) {
   const sel = document.getElementById("world-select");
   sel.innerHTML = "";
-  for (const w of data.worlds) {
+  for (const w of worlds) {
     const opt = document.createElement("option");
     opt.value = w.id;
     opt.textContent = w.name.includes(w.season_label) ? w.name : `${w.season_label} · ${w.name}`;
@@ -4806,6 +4824,36 @@ function buildFixtureCardElement(fx) {
   return card;
 }
 
+function renderFixtureList(data) {
+  // Season Fixtures Grid — show open/live/upcoming fixtures chronologically by kickoff_utc first, then completed fixtures newest-first!
+  const fxGrid = document.getElementById("fixture-list");
+  fxGrid.innerHTML = "";
+  const filtered = data.fixtures
+    .filter((fx) => {
+      if (activeCompFilter === "results") return fx.stage === "league" && (fx.liveReference || fx.real_home_goals != null);
+      if (activeCompFilter === "upcoming") return fx.state !== "accepted";
+      if (activeCompFilter === "league") return fx.stage === "league";
+      if (activeCompFilter === "knockout") return fx.stage !== "league";
+      return true;
+    })
+    .sort((a, b) => {
+      if (activeCompFilter === "results") return b.kickoff_utc.localeCompare(a.kickoff_utc);
+      if (!!a.liveReference !== !!b.liveReference) return a.liveReference ? -1 : 1;
+      const aDone = a.state === "accepted" ? 1 : 0;
+      const bDone = b.state === "accepted" ? 1 : 0;
+      if (aDone !== bDone) return aDone - bDone;
+      if (aDone === 0) {
+        const cmpKo = String(a.kickoff_utc || "").localeCompare(String(b.kickoff_utc || ""));
+        if (cmpKo !== 0) return cmpKo;
+        return a.round - b.round;
+      }
+      const cmpKoDesc = String(b.kickoff_utc || "").localeCompare(String(a.kickoff_utc || ""));
+      if (cmpKoDesc !== 0) return cmpKoDesc;
+      return b.round - a.round;
+    });
+  filtered.forEach((fx) => fxGrid.appendChild(buildFixtureCardElement(fx)));
+}
+
 async function refreshWorldOverview() {
   const revision = ++overviewRevision;
   const world = activeWorldId;
@@ -4815,8 +4863,12 @@ async function refreshWorldOverview() {
   if (currentScreen === "match") return;
   const data = await res.json();
   if (revision !== overviewRevision || world !== activeWorldId || currentScreen === "match") return;
+  renderWorldOverview(data);
+}
+
+function renderWorldOverview(data) {
   latestOverview = data;
-  if (world === DEFAULT_WORLD_ID) {
+  if (data.world.id === DEFAULT_WORLD_ID) {
     const status = document.getElementById("season-feed");
     const league = data.fixtures.filter(fx => fx.stage === "league");
     const finals = league.filter(fx => fx.real_home_goals != null).length;
@@ -4931,34 +4983,7 @@ async function refreshWorldOverview() {
     honStrip.hidden = true;
   }
 
-  // Season Fixtures Grid — show open/live/upcoming fixtures chronologically by kickoff_utc first, then completed fixtures newest-first!
-  const fxGrid = document.getElementById("fixture-list");
-  fxGrid.innerHTML = "";
-  const filtered = data.fixtures
-    .filter((fx) => {
-      if (activeCompFilter === "results") return fx.stage === "league" && (fx.liveReference || fx.real_home_goals != null);
-      if (activeCompFilter === "upcoming") return fx.state !== "accepted";
-      if (activeCompFilter === "league") return fx.stage === "league";
-      if (activeCompFilter === "knockout") return fx.stage !== "league";
-      return true;
-    })
-    .slice()
-    .sort((a, b) => {
-      if (activeCompFilter === "results") return b.kickoff_utc.localeCompare(a.kickoff_utc);
-      if (!!a.liveReference !== !!b.liveReference) return a.liveReference ? -1 : 1;
-      const aDone = a.state === "accepted" ? 1 : 0;
-      const bDone = b.state === "accepted" ? 1 : 0;
-      if (aDone !== bDone) return aDone - bDone;
-      if (aDone === 0) {
-        const cmpKo = String(a.kickoff_utc || "").localeCompare(String(b.kickoff_utc || ""));
-        if (cmpKo !== 0) return cmpKo;
-        return a.round - b.round;
-      }
-      const cmpKoDesc = String(b.kickoff_utc || "").localeCompare(String(a.kickoff_utc || ""));
-      if (cmpKoDesc !== 0) return cmpKoDesc;
-      return b.round - a.round;
-    });
-  filtered.forEach((fx) => fxGrid.appendChild(buildFixtureCardElement(fx)));
+  renderFixtureList(data);
 
   // FA Parallel Cup Bracket Grid
   const cupGrid = document.getElementById("cup-bracket-container");
@@ -5266,7 +5291,7 @@ document.querySelectorAll(".comp-pill").forEach((pill) => {
     pill.classList.add("active");
     activeCompFilter = pill.getAttribute("data-comp");
     GameAudio.uiTick();
-    refreshWorldOverview();
+    if (latestOverview?.world.id === activeWorldId) renderFixtureList(latestOverview);
   });
 });
 
