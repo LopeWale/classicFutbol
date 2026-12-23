@@ -15,12 +15,11 @@ The numbered sections describe earlier builds. In the current build, automatic g
 checks for a software WebGL driver at startup. On those devices the lowest level draws live matches
 in a CPU rasterizer with an internal resolution up to 800 × 450. It projects the same pitch, kit
 textures, animated skeletons and camera as WebGL. Distant athletes use a smaller triangle set.
-Stadium seating, shadows, goal nets and weather use simplified shading. The player showcase and
-close replay cameras still use WebGL. Use `?gfx=high` to force the full pipeline.
+Stadium seating, shadows, goal nets and weather use simplified shading. The software path also covers player showcases and close replays. Use `?gfx=high` to force the full pipeline.
 
 On hardware WebGL, quality adapts to the median frame time over a second. Repeated frames over
 25 ms also count when they reach the 90th percentile. The renderer drops quality above 20.8 ms,
-and waits for a cadence under 17.6 ms to try raising it. The `?perf=1` readout uses the mean
+and waits for a cadence under 17.6 ms to try raising it. For live comparisons between settings, windows with at least 20 frames exclude the single slowest frame so an isolated pause cannot restart ineffective graphics changes. The `?perf=1` readout uses the mean
 frame interval so missed refreshes affect the number. Run `realtime_probe.cjs` to measure actual
 browser frames and simulation ticks separately. A frame interval includes browser scheduling
 and rendering and does not measure physical controller-to-screen latency.

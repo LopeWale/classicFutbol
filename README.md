@@ -22,6 +22,28 @@ needed when you change the Rust code), `--port 9000` / `-Port 9000`, `--no-open`
 `.local/psfc_world.db`.
 
 
+### Playing 5v5 with Classic controls
+
+Use the left stick or WASD to aim relative to the camera. Choose pass, through ball, cross and shot assistance separately in controller settings.
+
+| Xbox | PlayStation | Keyboard | With the ball | Defending |
+|---|---|---|---|---|
+| A | Cross | J | Ground pass or headed pass | Contain |
+| B | Circle | L | Shoot or head at goal | Standing tackle |
+| X | Square | U | Lob or cross | Slide tackle |
+| Y | Triangle | K | Lead a runner | Hold to bring the keeper out |
+| LB | L1 | Q | Call a run or modify a shot into a chip | Switch player |
+| RB | R1 | E | Finesse modifier | Teammate contain |
+| LT | L2 | F | Pace control | Jockey |
+| RT | R2 | Shift | Sprint | Sprint |
+
+- For a low shot, aim with the stick and tap Shoot. On a charged shot, tap Shoot again before contact for a low drive.
+- For a cross from the wing, aim at a runner and release Cross. Queue Pass or Shoot as the ball arrives. A jumping player who wins it at head height can direct the header. Opponents can intercept a pass down a blocked lane.
+- Wide attacks use up to two automatic box runs. The runners adjust to the ball side and offside line. A defender covering a cutback checks whether a teammate has already picked up that runner.
+- The default small-sided rules use attacking-third offside, indirect free kicks and temporary blue-card suspensions. The keeper can use hand reach inside the area, including the line, subject to the back-pass restriction. The game uses the ball centre for this boundary.
+
+These controls describe new `0.1.2-5v5` matches. Frozen fixtures keep their original simulation rules. Design references include [EA's passing guide](https://help.ea.com/en/articles/ea-sports-fc/how-to-pass), [Rush](https://www.ea.com/en/games/ea-sports-fc/fc-25/news/pitch-notes-fc-25-rush-deep-dive), [FC IQ](https://www.ea.com/games/ea-sports-fc/fc-25/news/pitch-notes-fc-25-fc-iq-deep-dive) and [IFAB Law 12](https://www.theifab.com/laws/latest/fouls-and-misconduct/).
+
 ### 5v5 corners
 
 Use the left stick or movement keys to aim. With Classic controls, **Pass** (J or A on Xbox) plays to the short option. **Through Ball** leads the receiver infield. Hold **Cross** (U or X) for an aerial delivery or **Shoot** (L or B) for more curl. Release with less than 36% charge for the near post, 36–72% for the middle, or more than 72% for the far post. The ring marks the intended target as players move. A defender can still intercept the ball.

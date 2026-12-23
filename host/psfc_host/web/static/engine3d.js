@@ -3016,6 +3016,7 @@ function createFootballerActor(spec) {
     prevJumpY: 0,
     jumpLeadLeg: 1,
     headerSnapTimer: 0,
+    headerTurnYaw: 0,
     smoothHeaderIntent: 0,
     prevBallSpeed: 0,
     prevWx: 0,
@@ -3497,6 +3498,7 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
   if (!discontinuousMove && actor.prevJumpY <= 0.025 && jumpZ > 0.025) {
     actor.jumpLeadLeg = Math.sin(actor.stridePhase) >= 0 ? 1 : -1;
     actor.headerSnapTimer = 0;
+    actor.headerTurnYaw = 0;
   }
   if (actor.headerSnapTimer > 0) {
     actor.headerSnapTimer = Math.max(0, actor.headerSnapTimer - dt);
@@ -3507,6 +3509,7 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
     actor.armImpulseL.v += landImpulse * 1.15;
     actor.armImpulseR.v += landImpulse * 1.15;
     actor.headerSnapTimer = 0;
+    actor.headerTurnYaw = 0;
     actor.smoothJumpVel = 0;
   }
   actor.prevJumpY = jumpZ;
@@ -3621,7 +3624,13 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
   const airborneHeaderStrike =
     authoritativeStrike && !actor.isGk && !actor.isReferee && jumpZ > 0.1 && action !== 4;
   if (airborneHeaderStrike) {
+    // Follow the actual exit direction. Keep this local turn through
+    // contact even if a subsequent deflection changes the ball's velocity.
+    const side = ballVx * leftX + ballVy * leftZ;
+    const forward = ballVx * fwdX + ballVy * fwdZ;
+    actor.headerTurnYaw = Math.max(-0.85, Math.min(0.85, Math.atan2(side, Math.max(0.1, forward))));
     actor.headerSnapTimer = HEADER_SNAP_SECONDS;
+    actor.kickSwingTimer = 0;
   } else if (authoritativeStrike || chargeReleasedStrike || legacyOneTouchKick) {
     if (isThrowInTaker || actor.throwFollowTimer > 0.01) {
       actor.throwFollowTimer = 0.25;
@@ -4116,7 +4125,7 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
           -0.03 * jumpAscW - 0.12 * jumpCockW + 0.24 * jumpSnapW + 0.12 * jumpDescW + 0.02 * jumpApexW;
         airChestRx =
           -0.05 * jumpAscW - 0.14 * jumpCockW + 0.26 * jumpSnapW + 0.10 * jumpDescW - 0.02 * jumpApexW;
-        const jumpSpineRy = lead * (0.12 * jumpAscW + 0.04 * jumpCockW - 0.10 * jumpSnapW);
+        const jumpSpineRy = lead * (0.12 * jumpAscW + 0.04 * jumpCockW) + 0.32 * actor.headerTurnYaw * jumpSnapW;
         hipsRx += jumpHipsRx * airborneBlend;
         hipsRy += -lead * 0.10 * jumpAscW * airborneBlend;
         spineRx = spineRx * (1 - airborneBlend) + jumpSpineRx * airborneBlend;
@@ -4217,7 +4226,8 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
     ? Math.max(smoothstep(0, 0.25, charge), smoothstep(0.5, 3, speed) * (0.55 + 0.35 * smoothstep(1, 8, dribbleTouchCd)))
     : 0;
   const lookYaw = effAimRad !== null ? relAimYaw : Math.atan2(vLat, Math.max(1, vFwd));
-  const gazeYaw = rawHeadYaw + (lookYaw - rawHeadYaw) * lookUp;
+  const trackingYaw = rawHeadYaw + (lookYaw - rawHeadYaw) * lookUp;
+  const gazeYaw = trackingYaw + (actor.headerTurnYaw * 0.68 - trackingYaw) * headerSnapWeight;
   const clampedHeadYaw = Math.max(-0.76, Math.min(0.76, gazeYaw * 0.72 + yawRate * 0.035)) + idleNoise;
   const airHead = !actor.isGk && airborneBlend > 0.05 ? airborneBlend : 0;
   const headPitchMin = airHead > 0 ? -0.2 - 0.4 * jumpCockW : -0.56;

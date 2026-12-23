@@ -542,6 +542,24 @@ const { chromium } = require("playwright");
       const releaseFoot = body.activeKickFoot;
       body.root.updateMatrixWorld(true);
       const contactReach = body.bones[12].matrixWorld.elements[14]; // left ankle, facing +Z
+      // A first-time header turns with the outgoing ball and must never
+      // start a leg swing. A subsequent deflection cannot reverse the nod.
+      for (const sign of [-1, 1]) {
+        runner[elevation] = 300 | (8192 << 12);
+        runner[11] = 1850;
+        runner[12] = sign * 10000;
+        runner[13] = 5000;
+        for (let i = 0; i < 15; i++) pose();
+        runner[elevation] |= 4 << 29;
+        pose();
+        const turn = body.headerTurnYaw;
+        runner[12] *= -1;
+        pose();
+        if (!(sign * turn > 0.3 && body.headerTurnYaw === turn && body.kickSwingTimer === 0)) {
+          throw new Error("incorrect header follow-through");
+        }
+      }
+      runner[elevation] = runner[11] = 0;
       // At a dead ball, time and coordinates can be unchanged across
       // simulation ticks. Repainting one tick must not age the keeper.
       const keeper = e.actors[0], keeperCue = cues - slot;
