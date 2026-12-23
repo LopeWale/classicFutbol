@@ -543,7 +543,21 @@ The existing `.gitignore` is an Adventure Game Studio template left over from re
 
 Phases 2 and 3 can proceed in parallel with phase 1 since they do not depend on gameplay feel.
 
-**Current Implementation Status**: Phases **0, 1, 2, 3, 4, 5, and 6** are implemented end-to-end across `/sim`, `/host`, `/client`, `/cartridge`, `/firmware`, `/hardware`, `/shared`, and `/deploy` with **5v5 (4 outfield + 1 goalkeeper)** as the primary format and `MatchFormat::eleven_a_side()` (**11v11**, Phase 1b) parameterized and selectable across the Rust simulation, WASM preview, Godot 4 GDExtension, and World Host API.
+**Implementation scope.** The primary browser match uses 5v5 (four outfield players and a goalkeeper). The Rust simulation also has an 11v11 preset. Treat the table above as acceptance criteria. A build or replay check alone cannot establish display pacing on the target laptop, controller feel, physical hardware reliability or a successful two-home match. Check the deployed season storage mode and feed status before relying on cross-device persistence.
+
+### Browser 5v5 implementation against the requirements
+
+The phase 1 row describes the original proposal. The current [format](../sim/psfc-sim/src/config.rs) is 63.7 × 46.6 m with four outfield players and a keeper. The [referee](../sim/psfc-sim/src/referee.rs) applies attacking-third offside and a defensive clearance zone under the default [Rush rules](https://www.ea.com/games/ea-sports-fc/fc-25/news/pitch-notes-fc-25-rush-deep-dive). Deep in your defensive third, pressing Shoot can produce a clearance.
+
+| Requirement | Code path and limits |
+|---|---|
+| Responsive controls | [Browser input](../host/psfc_host/web/static/app.js) samples the pad, queues edges, and projects the stick into the camera basis before [sim_tick](../sim/psfc-wasm/src/lib.rs). A press that begins and ends between physical pad samples cannot be recovered. |
+| Low shots to either corner | [resolve_kick_aim and execute_kick](../sim/psfc-sim/src/sim.rs) use left-stick aim in Classic. Tap Shoot with the ball on the ground, or release a charged shot and press again before contact. The five-tick window is our tuning choice. Late taps cannot change a shot already in flight. See [EA's shooting notes](https://www.ea.com/en/games/ea-sports-fc/fc-26/news/pitch-notes-fc26-gameplay-deep-dive). |
+| Forward passes and support | [assign_called_run and update_run_arbiter](../sim/psfc-sim/src/ai.rs) select and stagger runners. The [kick solver](../sim/psfc-sim/src/sim.rs) leads a moving receiver on assisted through passes. A defender can intercept a blocked pass. See [Creative Runs](https://www.ea.com/games/fifa/news/pitch-notes-fifa-21-gameplay-features-deep-dive) and [passing](https://www.ea.com/ea-play/news/pitch-notes-fifa-22-gameplay-deep-dive). |
+| Marking and difficulty | [outfield_shape_intent and side_ai_level](../sim/psfc-sim/src/ai.rs) use positioning and CPU reaction time to anticipate runs. The [tackle resolver](../sim/psfc-sim/src/sim.rs) checks cover, ball exposure and shielding. The difficulty menu changes the opposing CPU. AI teammates and keepers on a human side stay at Professional. See [FC IQ](https://www.ea.com/games/ea-sports-fc/fc-25/news/pitch-notes-fc-25-fc-iq-deep-dive). |
+| Player bodies and contact | [Procedural meshes](../host/psfc_host/web/static/footballer_body.js) share a rig with the [animator](../host/psfc_host/web/static/engine3d.js). The simulation supplies the kick cue. The renderer positions the boot and blends the follow-through. A contact check alone cannot establish visual parity with EA's animation. |
+| 60 FPS | [runFrame](../host/psfc_host/web/static/app.js) advances at 60 simulation ticks per second. The renderer presents on browser refreshes. A catch-up tick keeps time but cannot replace a missed refresh. |
+| Live season | [The feed](../host/psfc_host/ingest/premier_league.py) uses the fixture's scheduled round for takeover eligibility. [Projections](../host/psfc_host/ledger/projections.py) accept verified FPL stats only against the matching imported result. [Deployment settings](../README.md#keeping-the-season-across-server-restarts) determine whether saves survive worker replacement. |
 
 ---
 

@@ -19,6 +19,22 @@ struct WasmSession {
     checkpoints: Vec<HashCheckpointDto>,
 }
 
+impl WasmSession {
+    fn new(snapshot: FixtureSnapshot, sim: MatchSimulation) -> Self {
+        // Both exhibition and frozen league matches need room for inputs.
+        // Bound the initial allocation even for an untrusted local snapshot.
+        let half = snapshot.rules.half_duration_ticks.min(36_000) as usize;
+        let periods = if snapshot.rules.extra_time_enabled { 3 } else { 2 };
+        let capacity = half * periods + 512;
+        Self {
+            snapshot,
+            sim,
+            frames: Vec::with_capacity(capacity),
+            checkpoints: Vec::with_capacity(capacity / 60),
+        }
+    }
+}
+
 #[derive(Clone, Serialize)]
 struct HashCheckpointDto {
     tick: u32,
@@ -171,12 +187,7 @@ pub extern "C" fn sim_init_preset(
             let json = serde_json::to_vec(&snapshot).unwrap_or_default();
             set_output_bytes(json);
             SESSION.with(|s| {
-                *s.borrow_mut() = Some(WasmSession {
-                    snapshot,
-                    sim,
-                    frames: Vec::with_capacity((half_ticks as usize) * 2 + 512),
-                    checkpoints: Vec::new(),
-                });
+                *s.borrow_mut() = Some(WasmSession::new(snapshot, sim));
             });
             1
         }
@@ -205,12 +216,7 @@ pub extern "C" fn sim_init_from_snapshot_json() -> i32 {
             let json = serde_json::to_vec(&snapshot).unwrap_or_default();
             set_output_bytes(json);
             SESSION.with(|s| {
-                *s.borrow_mut() = Some(WasmSession {
-                    snapshot,
-                    sim,
-                    frames: Vec::new(),
-                    checkpoints: Vec::new(),
-                });
+                *s.borrow_mut() = Some(WasmSession::new(snapshot, sim));
             });
             1
         }
@@ -412,7 +418,7 @@ pub extern "C" fn sim_pack_render_state() -> usize {
                     let action_code: i32 = match p.action {
                         PlayerActionState::Normal if p.index == 0 && keeper_spread => 9,
                         PlayerActionState::Normal => 0,
-                        PlayerActionState::Charging { .. } => 1,
+                        PlayerActionState::Charging { .. } | PlayerActionState::Striking { .. } => 1,
                         PlayerActionState::Tackling { .. } => 2,
                         PlayerActionState::Sliding { .. } => 3,
                         PlayerActionState::Diving { .. } => 4,
@@ -455,7 +461,7 @@ pub extern "C" fn sim_pack_render_state() -> usize {
             let aim_bam_for = |side_idx: usize| -> i32 {
                 let c_idx = st.controlled_idx[side_idx];
                 if let Some(cp) = st.players[side_idx].get(c_idx) {
-                    if let PlayerActionState::Charging { aim, .. } = cp.action {
+                    if let PlayerActionState::Charging { aim, .. } | PlayerActionState::Striking { aim, .. } = cp.action {
                         if aim.len() > Fp::from_milli(100) {
                             return aim.to_bam() as i32;
                         }
@@ -520,6 +526,12 @@ pub extern "C" fn sim_pack_render_state() -> usize {
                         i32,
                         i32,
                     ) = match p.action {
+                        // Charge never exceeds 54 ticks. Bit 7 distinguishes the locked
+                        // power bar from the approach countdown in the same cue byte.
+                        PlayerActionState::Striking { contact_in, finesse, aim, .. } => (
+                            classify_kick_kind(psfc_sim::input::BTN_SHOOT),
+                            i32::from(finesse), 0x80 | i32::from(contact_in), aim.to_bam() as i32, 1,
+                        ),
                         PlayerActionState::Charging {
                             button,
                             ticks,

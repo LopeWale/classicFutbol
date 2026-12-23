@@ -312,6 +312,37 @@ const { chromium } = require("playwright");
       }
       frame(step);
       const simultaneousKeys = lastButtons();
+      // A 50 ms render gap must deliver the same three WASM inputs as
+      // three normal frames. Dispatch everything before the next refresh.
+      const stalledKeys = events => {
+        const now = performance.now();
+        for (const [ms, type, code] of events) {
+          const event = new KeyboardEvent(type, { code });
+          Object.defineProperty(event, "timeStamp", { value: now + ms });
+          window.dispatchEvent(event);
+        }
+        frame(step * 3);
+        wasm.sim_export_input_log_json();
+        const bytes = new Uint8Array(wasm.memory.buffer, wasm.wasm_output_ptr(), wasm.wasm_output_len());
+        const hex = JSON.parse(new TextDecoder().decode(bytes)).frames_hex.slice(-96);
+        return [0,32,64].map(i => parseInt(hex.slice(i+8,i+10),16) & 15);
+      };
+      const fakeShot = stalledKeys([[4,"keydown","KeyL"], [22,"keyup","KeyL"],
+        [26,"keydown","KeyJ"], [41,"keyup","KeyJ"]]);
+      const lateShot = stalledKeys([[44,"keydown","KeyL"]]);
+      key("keyup","KeyL");
+      frame(step);
+      const doubleTap = stalledKeys([[4,"keydown","KeyL"], [19,"keyup","KeyL"],
+        [40,"keydown","KeyL"], [46,"keyup","KeyL"]]);
+      frame(step);
+      press(1, true);
+      pad.timestamp = performance.now() + 44;
+      const padShot = stalledKeys([]);
+      press(1, false);
+      pad.timestamp = performance.now() + 22;
+      const padRelease = stalledKeys([]);
+      pad.timestamp = 0;
+      frame(step);
       // Rounded 60 Hz timestamps must not alternate a frozen frame and
       // a double step. A real speed mismatch must still accumulate.
       const advance = ms => {
@@ -321,12 +352,129 @@ const { chromium } = require("playwright");
       };
       const rounded = Array.from({ length: 60 }, (_, i) => advance([16.6, 16.7, 16.7][i % 3]));
       const highHz = Array.from({ length: 120 }, (_, i) => advance([8.3, 8.3, 8.4][i % 3]));
+      // A slightly early callback followed by a late one every five seconds.
+      // Keep a full replay ring wrapping throughout the live 5v5 match.
+      const jitter = [];
+      for (let i = 0; i < 1200; i++) {
+        const ticks = advance(step + (i % 300 === 298 ? -0.6 : i % 300 === 299 ? 0.6 : 0));
+        if (ticks !== 1) jitter.push([i, ticks]);
+      }
+      // Chromium's 16,666 us cadence slowly drifts relative to 1000/60.
+      // Combine it with rounded timestamps and a scheduling wobble every 5 s.
+      let prevTime = 0;
+      for (let i = 1; i <= 1800; i++) {
+        const time = Math.round(i * 166.66) / 10 - (i % 300 === 299 ? 1.5 : 0);
+        const ticks = advance(time - prevTime);
+        if (ticks !== 1) jitter.push([i, ticks]);
+        prevTime = time;
+      }
+      // Return to the exact 60 Hz timeline before testing replay.
+      advance(step + 1800 * step - prevTime);
+      const lastTick = packed[0];
+      document.getElementById("btn-hud-replay").click();
+      frame(step);
+      const playbackTick = packed[0];
+      document.getElementById("btn-replay-exit").click();
+      frame(step);
+      const resumeTick = packed[0];
       const fast = Array.from({ length: 120 }, () => advance(16.5));
       const suspend = advance(2000);
-      return { stride, halfStride, orbit, cuts, culled, prepared, recovered, rounded, highHz, fast, suspend, weatherRestored, logLength, sizes, release, sequentialKeys, simultaneousKeys, separated, disconnected, resumed, power, wire, setting, occlusion, visible, restartGuide, coverage, projectionError, restored, start, middle, phase, catchupPolls, catchupTicks, motion, ball, restart, distant, close };
+      // Drive the real frame accumulator just above nominal refresh. A
+      // 0.2 Hz offset crosses a tick boundary about once every five seconds.
+      // Keep the test runner in a local 100 mm segment to avoid pitch edges.
+      const renderLive = e.renderFrame;
+      const runner = curr.slice(), prior = curr.slice();
+      const slot = 1, runnerBase = 18 + slot * 10, body = e.actors[slot];
+      const cues = 18 + runner[6]*20 + 7 + slot;
+      const elevation = cues + runner[6]*2;
+      for (const state of [runner, prior]) {
+        state[3] = 1;
+        state[7] = slot;
+        state[15] = -1;
+        state[9] = state[runnerBase+4] = state === runner ? 100 : 0;
+        state[10] = state[13] = state[runnerBase+5] = state[runnerBase+7] = 0;
+        state[12] = state[runnerBase+6] = 6000;
+        state[runnerBase+9] = state[cues] = state[elevation] = 0;
+      }
+      body.interpOffX = body.interpOffY = 0;
+      let lastRun, lastBall, runError = 0, ballError = 0;
+      const interval = 1000/60.2;
+      e.renderFrame = (state, opts, prevState, alpha, live, now) => {
+        runner[0] = state[0];
+        prior[0] = state[0]-1;
+        renderLive(runner, null, prior, alpha, live, now);
+        const run = state[0]*100 + body.root.position.x*1000;
+        const ball = state[0]*100 + e.ballMesh.position.x*1000;
+        if (lastRun !== undefined) {
+          runError = Math.max(runError, Math.abs(run-lastRun-6*interval));
+          ballError = Math.max(ballError, Math.abs(ball-lastBall-6*interval));
+        }
+        lastRun = run;
+        lastBall = ball;
+      };
+      for (let i = 0; i < 930; i++) frame(interval);
+      e.renderFrame = renderLive;
+
+      // The ball crosses the player's centre line after launch. Their
+      // planted leg cannot become the kicking leg at the release cue.
+      body.hasPrevPos = false;
+      runner[runnerBase+4] = runner[runnerBase+6] = 0;
+      runner[runnerBase+8] = 16384;
+      runner[9] = 170;
+      runner[10] = 300;
+      runner[11] = 0;
+      runner[12] = 0;
+      runner[runnerBase+9] = 1 | (750 << 15);
+      runner[cues] = 4;
+      const pose = () => {
+        runner[0]++;
+        renderLive(runner, null, runner, 0, true, e.lastTime + step);
+      };
+      for (let i = 0; i < 8; i++) pose();
+      const windup = body.activeKickFoot;
+      runner[9] = -140;
+      runner[12] = -6000;
+      runner[13] = 14500;
+      runner[runnerBase+9] = runner[cues] = 0;
+      runner[elevation] = 4 << 29;
+      pose();
+      const releaseFoot = body.activeKickFoot;
+      body.root.updateMatrixWorld(true);
+      const contactReach = body.bones[12].matrixWorld.elements[14]; // left ankle, facing +Z
+      // At a dead ball, time and coordinates can be unchanged across
+      // simulation ticks. Repainting one tick must not age the keeper.
+      const keeper = e.actors[0], keeperCue = cues - slot;
+      runner[18+9] = 4;
+      runner[keeperCue] = (2 << 29) | (8 << 4);
+      runner[keeperCue + runner[6]*4] = 0;
+      pose();
+      const firstCount = keeper.saveStaleCount;
+      pose();
+      const stillCount = keeper.saveStaleCount;
+      for (let i = 0; i < 4; i++) renderLive(runner, null, runner, 0, true, e.lastTime + step/2);
+      const repaintedCount = keeper.saveStaleCount;
+      // A catch-up frame can jump directly to the keeper getting up.
+      runner[18+9] = 8;
+      pose();
+      const resetCount = keeper.saveStaleCount;
+      const keeperClock = [firstCount, stillCount, repaintedCount, resetCount];
+      return { keeperClock, runError, ballError, windup, releaseFoot, contactReach, padShot, padRelease, fakeShot, lateShot, doubleTap, jitter, lastTick, playbackTick, resumeTick, stride, halfStride, orbit, cuts, culled, prepared, recovered, rounded, highHz, fast, suspend, weatherRestored, logLength, sizes, release, sequentialKeys, simultaneousKeys, separated, disconnected, resumed, power, wire, setting, occlusion, visible, restartGuide, coverage, projectionError, restored, start, middle, phase, catchupPolls, catchupTicks, motion, ball, restart, distant, close };
     });
     const { rounded, highHz, fast, ...details } = result;
     console.log(details);
+    assert.ok(result.runError < 0.1 && result.ballError < 0.1, "periodic motion hitch exceeded 0.1 mm");
+    assert.deepEqual(result.keeperClock, [0, 1, 1, 0], "stationary ticks and repeated refreshes were confused");
+    assert.equal(result.windup, 1);
+    assert.equal(result.releaseFoot, result.windup, "strike switched feet after the backswing");
+    assert.ok(result.contactReach > 0.1, "kicking foot was still behind the hips at release");
+    assert.deepEqual(result.padShot, [0, 0, 8], "a new pad press was backdated");
+    assert.deepEqual(result.padRelease, [8, 0, 0], "a pad release erased a previous tick");
+    assert.deepEqual(result.fakeShot, [8, 1, 0], "lost the shot before a pass during catch-up");
+    assert.deepEqual(result.lateShot, [0, 0, 8], "a late shot charged retroactively");
+    assert.deepEqual(result.doubleTap, [8, 0, 8], "lost the second shot tap");
+    assert.deepEqual(result.jitter, [], "periodic display jitter repeated or doubled a simulation tick");
+    assert.equal(result.playbackTick, result.lastTick - 178, "replay wrapped out of order");
+    assert.equal(result.resumeTick, result.lastTick + 1, "replay changed the live clock");
     assert.ok(result.orbit, "orbit replay fell through to software WebGL");
     assert.ok(result.stride > 0 && Math.abs(result.stride - 2 * result.halfStride) < 1e-6);
     assert.ok(result.cuts.every(Boolean), "lost the ball or controlled player after a camera cut");

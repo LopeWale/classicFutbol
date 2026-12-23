@@ -75,13 +75,25 @@ function skin(model, bones, m, width, height) {
   for (let i = 0, j = 0, p = 0; i < position.length; i += 3, j += 4, p += 6) {
     const x = position[i], y = position[i+1], z = position[i+2];
     const nx = normal[i], ny = normal[i+1], nz = normal[i+2];
-    let X = 0, Y = 0, Z = 0, light = 0;
-    for (let n = j; n < j + 4 && skinWeight[n] > 0; n++) {
-      const b = skinIndex[n] * 16, w = skinWeight[n];
-      X += w * (x*bones[b] + y*bones[b+4] + z*bones[b+8] + bones[b+12]);
-      Y += w * (x*bones[b+1] + y*bones[b+5] + z*bones[b+9] + bones[b+13]);
-      Z += w * (x*bones[b+2] + y*bones[b+6] + z*bones[b+10] + bones[b+14]);
-      light += w * (nx*lightDir[b] + ny*lightDir[b+1] + nz*lightDir[b+2]);
+    // A rigid vertex needs one transform. Skin weights are packed
+    // contiguously, so only the blended joints need a second pass.
+    const bone = skinIndex[j] * 16;
+    let X = x*bones[bone] + y*bones[bone+4] + z*bones[bone+8] + bones[bone+12];
+    let Y = x*bones[bone+1] + y*bones[bone+5] + z*bones[bone+9] + bones[bone+13];
+    let Z = x*bones[bone+2] + y*bones[bone+6] + z*bones[bone+10] + bones[bone+14];
+    let light = nx*lightDir[bone] + ny*lightDir[bone+1] + nz*lightDir[bone+2];
+    if (skinWeight[j] !== 1) {
+      X *= skinWeight[j];
+      Y *= skinWeight[j];
+      Z *= skinWeight[j];
+      light *= skinWeight[j];
+      for (let n = j+1; n < j+4 && skinWeight[n] > 0; n++) {
+        const b = skinIndex[n] * 16, w = skinWeight[n];
+        X += w * (x*bones[b] + y*bones[b+4] + z*bones[b+8] + bones[b+12]);
+        Y += w * (x*bones[b+1] + y*bones[b+5] + z*bones[b+9] + bones[b+13]);
+        Z += w * (x*bones[b+2] + y*bones[b+6] + z*bones[b+10] + bones[b+14]);
+        light += w * (nx*lightDir[b] + ny*lightDir[b+1] + nz*lightDir[b+2]);
+      }
     }
     const distance = X*m[3] + Y*m[7] + Z*m[11] + m[15];
     // Match the perspective camera's near plane. Vertices at the eye
@@ -105,11 +117,13 @@ function drawMesh({ index, screen: v }, atlas, width, height, color, depth) {
     if (x0 > x1) continue;
     const y0 = Math.max(0, Math.ceil(Math.min(y, v[b+1], v[c+1]) - 0.5));
     const y1 = Math.min(height-1, Math.floor(Math.max(y, v[b+1], v[c+1]) - 0.5));
+    if (y0 > y1) continue;
+    const invArea = 1 / area;
     for (let row = y0; row <= y1; row++) {
       for (let col = x0; col <= x1; col++) {
         const dx = col+0.5-x, dy = row+0.5-y;
-        const u = (dy*cx - dx*cy) / area;
-        const w = (dx*by - dy*bx) / area;
+        const u = (dy*cx - dx*cy) * invArea;
+        const w = (dx*by - dy*bx) * invArea;
         if (u < 0 || w < 0 || u+w > 1) continue;
         const s = 1-u-w, i = row*width+col;
         const d = s*v[a+2]+u*v[b+2]+w*v[c+2];
@@ -132,6 +146,8 @@ export class SoftwareBroadcast {
     this.canvas.style.display = "none";
     original.after(this.canvas);
     this.ctx = this.canvas.getContext("2d", { alpha: false, willReadFrequently: true });
+    this.projected = [];
+    this.pointCount = 0;
     this.meshes = new WeakMap();
     this.atlases = new WeakMap();
     this.pressure = 0;
@@ -140,11 +156,13 @@ export class SoftwareBroadcast {
 
   // Called once per quality window. A single stall or a slow display
   // alone should not lower resolution. Recover more slowly than we step down.
-  adapt(slowFrameMs, renderMs) {
+  adapt(slowFrameMs, renderMs, live = false) {
     if (slowFrameMs > 25 && renderMs > 9) {
       this.pressure = Math.min(2, this.pressure + 1);
       this.stableWindows = 0;
-    } else if (this.pressure && slowFrameMs < 20 && renderMs < 7) {
+    } else if (!live && this.pressure && slowFrameMs < 20 && renderMs < 7) {
+      // Retrying a larger canvas reallocates the color and depth buffers.
+      // Keep a sustainable size through play, retry between matches.
       if (++this.stableWindows >= 6) {
         this.pressure--;
         this.stableWindows = 0;
@@ -240,11 +258,13 @@ export class SoftwareBroadcast {
     const m = this.matrix;
     const distance = x*m[3] + y*m[7] + z*m[11] + m[15];
     const d = distance >= 0.4 ? 1 / distance : 0;
-    return {
-      x: this.width * (0.5 + 0.5 * d * (x*m[0]+y*m[4]+z*m[8]+m[12])),
-      y: this.height * (0.5 - 0.5 * d * (x*m[1]+y*m[5]+z*m[9]+m[13])),
-      scale: d * this.focal,
-    };
+    // Net strands and rain can project hundreds of endpoints per frame.
+    // Keep each point valid through markers and the final overlay pass.
+    const p = this.projected ? (this.projected[this.pointCount++] ??= {}) : {};
+    p.x = this.width * (0.5 + 0.5 * d * (x*m[0]+y*m[4]+z*m[8]+m[12]));
+    p.y = this.height * (0.5 - 0.5 * d * (x*m[1]+y*m[5]+z*m[9]+m[13]));
+    p.scale = d * this.focal;
+    return p;
   }
 
   shadow(p, size, strength = 0.53, stretch = 1) {
@@ -414,7 +434,7 @@ export class SoftwareBroadcast {
     const x1 = Math.min(this.width, Math.ceil(p.x+r+1));
     const y0 = Math.max(0, Math.floor(p.y-r-1));
     const y1 = Math.min(this.height, Math.ceil(p.y+r+1));
-    const visible = new Path2D();
+    let visible;
     for (let y = y0; y < y1; y++) {
       let start = x0;
       for (let x = x0; x < x1; x++) {
@@ -423,13 +443,17 @@ export class SoftwareBroadcast {
         const offset = ((x+0.5-p.x)**2 + (y+0.5-p.y)**2) / (r*r);
         const near = distance - radius * Math.sqrt(Math.max(0, 1-offset));
         if (depth * near < 1) continue;
+        if (!visible) {
+          visible = new Path2D();
+          if (y > y0) visible.rect(x0, y0, x1-x0, y-y0);
+        }
         if (x > start) visible.rect(start, y, x-start, 1);
         start = x+1;
       }
-      if (start < x1) visible.rect(start, y, x1-start, 1);
+      if (visible && start < x1) visible.rect(start, y, x1-start, 1);
     }
     c.save();
-    c.clip(visible);
+    if (visible) c.clip(visible);
     const ball = c.createRadialGradient(p.x-r*0.3,p.y-r*0.4,0,p.x,p.y,r);
     ball.addColorStop(0, "white");
     ball.addColorStop(0.63, "#fcfcff");
@@ -445,6 +469,7 @@ export class SoftwareBroadcast {
   }
 
   render(engine) {
+    this.pointCount = 0;
     const { camera, stadiumData: stadium, actors, ballMesh } = engine;
     const maxWidth = this.pressure === 2 ? 512 : this.pressure === 1 ? 640 : 800;
     const width = Math.min(maxWidth, Math.round(maxWidth * 9 / 16 * camera.aspect));

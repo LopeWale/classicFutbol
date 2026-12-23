@@ -1169,9 +1169,9 @@ impl MatchSimulation {
             let run_rising = inp.pressed(BTN_CALL_RUN) && (prev & BTN_CALL_RUN) == 0;
             if run_rising && in_attack_ctx
                 && inp.buttons & CHARGE_MASK == 0
-                && !matches!(self.state.players[s_idx][self.state.controlled_idx[s_idx]].action, PlayerActionState::Charging { .. })
+                && !matches!(self.state.players[s_idx][self.state.controlled_idx[s_idx]].action, PlayerActionState::Charging { .. } | PlayerActionState::Striking { .. })
             {
-                self.trigger_teammate_run(side);
+                self.trigger_teammate_run(side, inp.move_vec());
             }
         }
 
@@ -2883,7 +2883,7 @@ impl MatchSimulation {
                 // Timers run out, and no kicks or skill moves after the whistle.
                 PlayerActionState::Stumbled { .. }
                 | PlayerActionState::Cooldown { .. }
-                | PlayerActionState::Charging { .. }
+                | PlayerActionState::Charging { .. } | PlayerActionState::Striking { .. }
                 | PlayerActionState::SkillMove { .. }
                 | PlayerActionState::Normal => PlayerActionState::Normal,
             };
@@ -3556,9 +3556,9 @@ impl MatchSimulation {
     /// facing with the best 1 s look-ahead Control gets a committed run with an end-point beyond
     /// the offside line and the arbiter's hold-and-release (`ai::assign_called_run`), plus the
     /// existing 90-tick burst.
-    fn trigger_teammate_run(&mut self, side: TeamSide) {
+    fn trigger_teammate_run(&mut self, side: TeamSide, aim: Vec2) {
         let s_idx = side.index();
-        if let Some(target_idx) = crate::ai::assign_called_run(&self.state, side) {
+        if let Some(target_idx) = crate::ai::assign_called_run(&self.state, side, aim) {
             // EA FC 27 Limited Distance for Triggered Runs (`90` ticks = `1.5s` burst before returning to FC IQ shape)
             self.state.players[s_idx][target_idx].run_boost_ticks = 90;
         }
@@ -3722,7 +3722,7 @@ impl MatchSimulation {
                 let move_assist_dir_now = self.state.switch_move_assist_dir[s_idx];
                 let carrier_push_pulled = self.state.push_pull_slow_ticks[s_idx] > 0 && has_ball;
                 let mut clear_move_assist = false;
-                let mut kick_to_execute: Option<(u16, u16, bool, Vec2)> = None;
+                let mut kick_to_execute: Option<(u16, u16, bool, bool, Vec2)> = None;
                 let mut skill_move_triggered: Option<(String, String, u8)> = None;
                 let mut knock_on_dir: Option<Vec2> = None;
                 let mut heavy_skill_chain_error = false;
@@ -3892,6 +3892,22 @@ impl MatchSimulation {
                                 };
                             }
                         }
+                        PlayerActionState::Striking { ticks, finesse, aim, contact_in } => {
+                            if !has_ball || !is_controlled || super_cancel_now {
+                                p.action = PlayerActionState::Normal;
+                            } else {
+                                let aim = resolve_kick_aim(side_input, false, side_dual_map, aim);
+                                let low = side_input.pressed(BTN_SHOOT) && prev_btns & BTN_SHOOT == 0;
+                                if low || contact_in <= 1 {
+                                    p.action = PlayerActionState::Cooldown { ticks_left: 6 };
+                                    kick_to_execute = Some((BTN_SHOOT, ticks, finesse, low, aim));
+                                } else {
+                                    p.action = PlayerActionState::Striking {
+                                        ticks, finesse, aim, contact_in: contact_in - 1,
+                                    };
+                                }
+                            }
+                        }
                         PlayerActionState::Charging {
                             button,
                             ticks,
@@ -3979,9 +3995,21 @@ impl MatchSimulation {
                                 let next_finesse =
                                     finesse || is_finesse_pressed(side_input, side_dual_map);
                                 if !still_held || next_ticks >= max_charge_ticks_for(next_button) {
-                                    p.action = PlayerActionState::Cooldown { ticks_left: 6 };
                                     new_cpu_charge = Some(0);
-                                    kick_to_execute = Some((next_button, next_ticks, next_finesse, aim));
+                                    // Only a ground strike from the human Classic controls has a
+                                    // second-press window. Passes, chips and full power fire immediately.
+                                    let ground_shot = next_button == BTN_SHOOT && side_dual_map
+                                        && !side_is_cpu && !side_input.is_virtual_user_frame()
+                                        && ball_z_now <= Fp::from_milli(300) && !still_held;
+                                    let quick_low = ground_shot && next_ticks <= 8 && !next_finesse;
+                                    if ground_shot && !quick_low && next_ticks < max_charge_ticks_for(next_button) {
+                                        p.action = PlayerActionState::Striking {
+                                            ticks: next_ticks, finesse: next_finesse, aim, contact_in: 5,
+                                        };
+                                    } else {
+                                        p.action = PlayerActionState::Cooldown { ticks_left: 6 };
+                                        kick_to_execute = Some((next_button, next_ticks, next_finesse, quick_low, aim));
+                                    }
                                 } else {
                                     p.action = PlayerActionState::Charging {
                                         button: next_button,
@@ -4600,7 +4628,7 @@ impl MatchSimulation {
                                 Fp::from_milli(5_950 + (p.attributes.dribbling as i64) * 22);
                             dir.scale(skill_burst)
                         }
-                        PlayerActionState::Charging { .. } => {
+                        PlayerActionState::Charging { .. } | PlayerActionState::Striking { .. } => {
                             let charge_cap = top_speed.mul(Fp::from_milli(900));
                             let raw_charge_vel = if p.vel.len() > Fp::from_milli(1_400) {
                                 p.vel
@@ -4696,7 +4724,7 @@ impl MatchSimulation {
                             p.action,
                             PlayerActionState::Normal
                                 | PlayerActionState::Cooldown { .. }
-                                | PlayerActionState::Charging { .. }
+                                | PlayerActionState::Charging { .. } | PlayerActionState::Striking { .. }
                         );
                     p.vel = if free_move {
                         let away_from_facing = !((jockey || contain_held) && !has_ball)
@@ -4754,7 +4782,7 @@ impl MatchSimulation {
                         p.action,
                         PlayerActionState::Normal
                             | PlayerActionState::Cooldown { .. }
-                            | PlayerActionState::Charging { .. }
+                            | PlayerActionState::Charging { .. } | PlayerActionState::Striking { .. }
                     ) {
                         let cmd = p.vel;
                         p.vel = crate::avoidance::contact_constrain(avoid_frame, avoid_frame.id(s_idx, idx), p.vel);
@@ -4922,8 +4950,8 @@ impl MatchSimulation {
                     );
                 }
 
-                if let Some((btn, charge_ticks, finesse, aim)) = kick_to_execute {
-                    self.execute_kick(side, idx, btn, charge_ticks, finesse, false, aim);
+                if let Some((btn, charge_ticks, finesse, low, aim)) = kick_to_execute {
+                    self.execute_kick(side, idx, btn, charge_ticks, finesse, low, aim);
                 }
             }
         }
@@ -5085,8 +5113,7 @@ impl MatchSimulation {
             };
             let shot_assist = ctrl_cfg.shot_assist;
             let is_chip_shot = (button & BTN_LOB) != 0;
-            // FIFA 10-12 had no low-driven shot: a tap is a placed finish. Low Driven is only the explicit
-            // FC-style double-tap latch (`BufferedAction::low_driven`).
+            // The command resolver decides shot height before the launch solver runs.
             let is_low_driven = !is_chip_shot && low_driven;
             let dx_goal = (opp_goal_x - kicker_pos.x).abs().max(Fp::from_milli(1_500));
             let opp_gk_y = self.state.players[side.opponent().index()][0].pos.y;
@@ -5256,7 +5283,7 @@ impl MatchSimulation {
                 };
                 (fin_spd, fin_vz, curl, Fp::from_milli(1_250))
             } else if is_low_driven {
-                // EA FC 26 Low Driven (`double-tap Shoot` or `< 28%` Quick Release): skids flat into bottom corners!
+                // Keep the launch low even when a charged strike has high horizontal speed.
                 let low_spd = Fp::from_milli(base_speed_mm + charge_boost_mm + 900).mul(power_keep);
                 let low_vz = Fp::from_milli(320) + charge_norm.mul(Fp::from_milli(1_050));
                 let swerve = self.state.rng.range_milli(-480, 480);
@@ -5484,6 +5511,7 @@ impl MatchSimulation {
         };
 
         let opp_gk_pos = self.state.players[opp_s_idx][0].pos;
+        let human_ground_pass = self.execution_profile(side).is_none() && !is_lob && !lofted_through;
         let mut best_receiver: Option<(usize, Vec2)> = None;
         let mut best_score = Fp::from_int(-999_999);
 
@@ -5496,6 +5524,11 @@ impl MatchSimulation {
                     continue;
                 }
 
+                // Don't lock onto an offside runner when another teammate is available.
+                // A manual pass and a player actually touching the ball still follow Law 11.
+                if human_ground_pass && idx < 16 && self.state.ball.offside_mask & (1 << idx) != 0 {
+                    continue;
+                }
                 let mut lead_pos = if in_attacking_wing {
                     let box_x = Fp::from_milli(
                         attack_sign * (half_len.to_milli() - self.state.format.box_deep(9_200)),
@@ -5509,13 +5542,20 @@ impl MatchSimulation {
                         mate.pos.y.mul(Fp::from_milli(400)) + zone_y.mul(Fp::from_milli(600)),
                     )
                 } else if is_through {
-                    // EA FC 26/27 Through Passes: strictly honor user directional aim (`72%`) into the open lane!
-                    let base_lane = if mate.vel.len() > Fp::from_milli(900) {
+                    let moving = mate.vel.len() > Fp::from_milli(900);
+                    let base_lane = if moving {
                         mate.vel.normalize_or_zero()
                     } else {
                         Vec2::new(Fp::from_int(attack_sign as i32), Fp::ZERO)
                     };
-                    let space_dir = (aim_norm.scale(Fp::from_milli(720)) + base_lane.scale(Fp::from_milli(280)))
+                    // Follow a runner already cutting across the passing lane. Don't pull a
+                    // backwards-moving teammate toward our own goal on a forward command.
+                    let run_weight = if human_ground_pass && moving && base_lane.dot(aim_norm) > Fp::ZERO {
+                        Fp::from_milli(620)
+                    } else {
+                        Fp::from_milli(280)
+                    };
+                    let space_dir = (aim_norm.scale(Fp::ONE - run_weight) + base_lane.scale(run_weight))
                         .normalize_or_zero();
                     // Through-ball lead: an absolute distance into the runner's path.
                     let lead_dist = Fp::from_milli(2_800) + charge_norm.mul(Fp::from_milli(9_800));
@@ -5530,7 +5570,14 @@ impl MatchSimulation {
                     }
                     raw_lead
                 } else {
-                    mate.pos + mate.vel.scale(Fp::from_milli(240))
+                    // A short layoff and a long diagonal have different flight times.
+                    let lead_time = if human_ground_pass && !is_driven && mate.vel.len() > Fp::from_int(2) {
+                        mate.pos.dist(kicker_pos).div(Fp::from_int(13))
+                            .clamp(Fp::from_milli(180), Fp::from_milli(850))
+                    } else {
+                        Fp::from_milli(240)
+                    };
+                    mate.pos + mate.vel.scale(lead_time)
                 };
 
                 let to_mate = lead_pos - kicker_pos;
@@ -5622,9 +5669,28 @@ impl MatchSimulation {
             }
         };
 
+        // A through ball asks for space along the run. Shorten unreachable
+        // leads instead of teleporting the ball sideways around an opponent.
+        if human_ground_pass && is_through && locked_teammate && assist_level == AssistLevel::Assisted {
+            let runner = &self.state.players[s_idx][receiver_idx];
+            let mut lead = target_pos - runner.pos;
+            for _ in 0..4 {
+                let d = target_pos.dist(kicker_pos);
+                let launch = ground_pass_launch_speed(d, charge_norm, true, false, Fp::ZERO);
+                let arrival = Fp::from_milli(4_200) + charge_norm.mul(Fp::from_milli(3_800));
+                let flight_ticks = d.mul(Fp::from_int(120)).div(launch + arrival).to_milli() / 1_000;
+                if i64::from(crate::ai::estimate_ticks_to_point(runner, target_pos)) <= flight_ticks {
+                    break;
+                }
+                lead = lead.scale(Fp::from_milli(750));
+                target_pos = runner.pos + lead;
+            }
+        }
         let mut lane_avoid_spin = Fp::ZERO;
         let mut bypassing_blocker = false;
-        if assist_level == AssistLevel::Assisted && locked_teammate && !is_lob && !lofted_through && !in_attacking_wing {
+        if assist_level == AssistLevel::Assisted && locked_teammate && !is_lob && !lofted_through
+            && !in_attacking_wing && !(human_ground_pass && is_through)
+        {
             let init_delta = target_pos - kicker_pos;
             let init_dist = init_delta.len().max(Fp::ONE);
             let init_dir = init_delta.normalize_or_zero();
@@ -5908,10 +5974,13 @@ impl MatchSimulation {
         // - Active step-in: the side's controlled player holding Jockey/Contain (the user's pad or
         //   the CPU's virtual user, which presses the same buttons) reaches
         //   `STEP_IN_REACH_MM` scaled by Standing Tackle ([`defensive_reach_mm`]).
-        // - Passive claim: every other body only claims a ball an unshielding carrier dribbles
-        //   into its feet (`PASSIVE_CLAIM_REACH_MM`) once `possession_grace_ticks == 0`. AI
-        //   teammates never start a step-in tackle themselves: that is an AI decision (FIFA 12
-        //   Teammate Contain tackles "only when the opportunity is right"), not reach.
+        // - Only the designated pressing teammate may step onto an exposed touch.
+        //   He cannot bypass shielding, possession protection or the ball-side checks.
+        //   Other teammates retain their passive reach.
+        let presser = self.state.teammate_contain_idx[d_s_idx]
+            .or_else(|| crate::ai::committed_presser(&self.state, def_side));
+        let exposed = ball_xy.dist(carrier_pos) >= Fp::from_milli(470);
+        let level = crate::ai::level_profile(crate::ai::side_ai_level(&self.state, def_side));
         let side_jockey_held = (self.state.prev_buttons[d_s_idx] & (BTN_JOCKEY | BTN_CONTAIN)) != 0;
         for d_idx in 0..def_count {
             let is_active_step_in = d_idx == def_ctrl_idx && side_jockey_held;
@@ -5929,7 +5998,20 @@ impl MatchSimulation {
                 continue;
             }
             let dist_ball = def_p.pos.dist(ball_xy);
-            let intercept_r = Fp::from_milli(if is_active_step_in {
+            let teammate_step = Some(d_idx) == presser && d_idx != def_ctrl_idx && d_idx != 0
+                && exposed && dist_ball <= Fp::from_milli(STEP_IN_REACH_MM + 20)
+                && Vec2::from_bam(def_p.facing_bam, Fp::ONE)
+                    .dot((ball_xy - def_p.pos).normalize_or_zero()) >= Fp::HALF
+                && self.state.players[d_s_idx].iter().enumerate().skip(1).any(|(j, cover)| {
+                    j != d_idx && !cover.sent_off && cover.can_control_ball()
+                        && (cover.pos.x - carrier_pos.x).to_milli() * def_side.attack_sign(self.state.second_half_swapped()) < 0
+                        && (cover.pos.y - carrier_pos.y).abs() < Fp::from_int(9)
+                });
+            let intercept_r = Fp::from_milli(if teammate_step {
+                // Lower levels react later to a loose touch, with no extra reach at Legendary.
+                defensive_reach_mm(STEP_IN_REACH_MM, def_p.attributes.tackling)
+                    - (level.cp_react_ticks as i64 - 3).max(0) * 10
+            } else if is_active_step_in {
                 defensive_reach_mm(STEP_IN_REACH_MM, def_p.attributes.tackling)
             } else {
                 PASSIVE_CLAIM_REACH_MM
@@ -8474,7 +8556,7 @@ impl MatchSimulation {
                     p.action,
                     PlayerActionState::Normal
                         | PlayerActionState::Cooldown { .. }
-                        | PlayerActionState::Charging { .. }
+                        | PlayerActionState::Charging { .. } | PlayerActionState::Striking { .. }
                         | PlayerActionState::Stumbled { .. }
                 )
             {
@@ -14133,6 +14215,117 @@ mod tests {
         s.state.ball.owner = Some((TeamSide::Home, 1));
         s.state.ball.pos = Vec3::from_milli(350, 0, 0);
         s
+    }
+
+    #[test]
+    fn classic_low_finish_follows_aim_and_only_fires_once() {
+        for (held, second, low) in [(2, None, true), (32, Some(3), true), (32, Some(6), false)] {
+            for y in [-75, 75] {
+                let mut s = combination_lab();
+                place(&mut s, 0, 1, 19_000, 0);
+                s.state.ball.pos = Vec3::from_milli(19_350, 0, 110);
+                s.state.players[0][1].attributes.shooting = 96;
+                for frame in 0..held + 9 {
+                    let down = frame < held || second == Some(frame - held);
+                    let mut input = hold(if down { BTN_SHOOT } else { 0 }, 100, y);
+                    input.reserved = crate::input::RESERVED_DUAL_MAP_FLAG;
+                    s.tick(&[input, InputFrame::IDLE]);
+                    if frame == held && held > 8 {
+                        assert_eq!(s.state.player_stats[0][1].shots, 0);
+                        let bytes = s.save_state().unwrap();
+                        s.load_state(&bytes).unwrap();
+                    }
+                }
+                assert_eq!(s.state.player_stats[0][1].shots, 1);
+                assert_eq!(s.state.recorded_events.iter().any(|e| e.detail.contains("drills low")), low);
+                let (side, height) = fly_ball_to_x(&s, s.state.format.half_length());
+                assert!(side.to_milli().signum() == i64::from(y.signum()));
+                assert!(side.abs() < s.state.format.goal_half_width());
+                assert_eq!(height < Fp::from_milli(230), low, "{held} {second:?} {height:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn cancelled_strike_cannot_fire_after_losing_possession() {
+        let mut s = combination_lab();
+        for i in 0..14 {
+            let mut input = hold(if i < 13 { BTN_SHOOT } else { 0 }, 127, 0);
+            input.reserved = crate::input::RESERVED_DUAL_MAP_FLAG;
+            s.tick(&[input, InputFrame::IDLE]);
+        }
+        assert!(matches!(s.state.players[0][1].action, PlayerActionState::Striking { .. }));
+        s.state.ball.owner = Some((TeamSide::Away, 1));
+        s.state.ball.pos = Vec3::from_milli(24_000, 14_400, 110);
+        for _ in 0..7 {
+            s.tick(&[InputFrame::IDLE; 2]);
+        }
+        assert_eq!(s.state.player_stats[0][1].shots, 0);
+    }
+
+    #[test]
+    fn teammate_steps_only_with_cover_and_an_exposed_touch() {
+        let challenge = |covered, shielded, nominated: bool, difficulty| {
+            let mut s = combination_lab();
+            s.state.rules.away_controller = SideController::Cpu(difficulty);
+            place(&mut s, 1, 2, 1_030, 0);
+            if covered {
+                place(&mut s, 1, 3, 6_000, 2_000);
+            }
+            s.state.players[1][2].facing_bam = Vec2::from_milli(-1_000, 0).to_bam();
+            s.state.players[1][2].attributes.tackling = 90;
+            s.state.ball.pos = Vec3::from_milli(610, 0, 110);
+            s.state.teammate_contain_idx[1] = nominated.then_some(2);
+            if shielded {
+                s.state.prev_buttons[0] = BTN_PACE_CONTROL;
+                s.state.dual_map_controls[0] = true;
+            }
+            s.resolve_tackles();
+            s.state.ball.owner == Some((TeamSide::Away, 2))
+        };
+        assert!(challenge(true, false, true, CpuDifficulty::Professional));
+        assert!(!challenge(true, false, true, CpuDifficulty::Amateur));
+        assert!(!challenge(false, false, true, CpuDifficulty::Legendary));
+        assert!(!challenge(true, true, true, CpuDifficulty::Legendary));
+        assert!(!challenge(true, false, false, CpuDifficulty::Legendary));
+    }
+
+    #[test]
+    fn directed_call_does_not_choose_the_player_facing_the_carrier() {
+        let mut s = combination_lab();
+        place(&mut s, 0, 3, 0, -8_000);
+        s.tick(&[hold(BTN_CALL_RUN, 0, -127), InputFrame::IDLE]);
+        let m = &s.state.ai_memory.borrow()[0];
+        assert_eq!(m.run_role[3], crate::ai::RUN_CALLED);
+        assert_ne!(m.run_role[2], crate::ai::RUN_CALLED);
+    }
+
+    #[test]
+    fn through_ball_keeps_runner_lane_even_when_a_defender_blocks_it() {
+        for blocked in [false, true] {
+            let mut s = combination_lab();
+            place(&mut s, 0, 2, 7_000, 0);
+            s.state.players[0][2].vel = Vec2::from_milli(4_000, 0);
+            if blocked {
+                place(&mut s, 1, 1, 2_500, 0);
+            }
+            s.execute_kick(TeamSide::Home, 1, BTN_THROUGH, 12, false, false, Vec2::new(Fp::ONE, Fp::ZERO));
+            let pf = s.state.ball.pass_in_flight.as_ref().unwrap();
+            assert_eq!(pf.intended_receiver_idx, 2);
+            assert_eq!(s.state.controlled_idx[0], 2);
+            assert!(pf.target_pos.x > s.state.players[0][2].pos.x);
+            assert_eq!(pf.target_pos.y, Fp::ZERO);
+            for _ in 0..120 {
+                s.tick(&[InputFrame::IDLE; 2]);
+                if s.state.ball.owner.is_some() { break; }
+            }
+            if blocked {
+                assert_eq!(s.state.ball.owner, Some((TeamSide::Away, 1)));
+            } else {
+                assert_eq!(s.state.ball.owner, Some((TeamSide::Home, 2)));
+                assert!(s.state.players[0][2].vel.x > Fp::from_int(1));
+            }
+        }
     }
 
     #[test]

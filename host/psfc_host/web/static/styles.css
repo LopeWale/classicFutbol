@@ -1298,6 +1298,7 @@ kbd {
 
 .comp-pills {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -1336,6 +1337,13 @@ kbd {
   letter-spacing: 0.04em;
 }
 
+#season-feed {
+  color: var(--text-secondary);
+  background: var(--glass-dark);
+  padding: 6px 12px;
+  border-left: 3px solid var(--gold-champ);
+}
+
 .season-fixtures-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
@@ -1343,6 +1351,8 @@ kbd {
 }
 
 .fixture-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 106px;
   background: rgba(13, 23, 42, 0.88);
   border: 1px solid rgba(255, 255, 255, 0.1);
   border-radius: 6px;
@@ -2038,12 +2048,15 @@ kbd {
   height: 100%;
   width: 100%;
   background: #22c55e;
-  transition: width 0.1s linear;
+  transform-origin: left;
+  transition: transform 0.1s linear;
 }
 
 .fph-power-fill {
   height: 100%;
-  width: 0%;
+  width: 100%;
+  transform: scaleX(0);
+  transform-origin: left;
   background: linear-gradient(90deg, #22c55e 0%, #facc15 62%, #ef4444 100%);
 }
 
@@ -2138,6 +2151,11 @@ kbd {
 #replay-scrub {
   flex: 1;
   accent-color: var(--gold-champ);
+}
+
+/* Keep Chromium from grouping the scoreboard into a full-screen HUD layer. */
+body.in-live-match .tv-scorebug {
+  will-change: transform;
 }
 
 /* Avoid recomputing four backdrop blurs over moving video on every frame. */

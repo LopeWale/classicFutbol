@@ -22,6 +22,31 @@ needed when you change the Rust code), `--port 9000` / `-Port 9000`, `--no-open`
 `.local/psfc_world.db`.
 
 
+### Live Premier League season
+
+Open **Parallel Season → Real Results** to see scores and the time the host last checked the feed. The 2026/27 world checks Fantasy Premier League on menu entry and about once a minute while the season hub is open. If the official feed is unreachable, the host uses matching fixtures from the [steinim](https://github.com/steinim/fpl-data) and [ShmayLabs](https://github.com/ShmayLabs/fpl-data) FPL mirrors. The hub identifies the source. Mirrors can lag the match. If sources fail, the saved season remains playable.
+
+The table compares parallel points with confirmed real points. Live and provisional scores stay out of both totals. Final scores for clubs controlled by participants are for comparison only. The automatic feed covers Premier League fixtures, kickoff changes and scores. For matching imported finals with a complete breakdown, the career table uses FPL goals, fantasy assists, saves and cards for the 220 linked catalogue players. Unknown players receive no credit. Until a verified breakdown arrives, seed statistics can include demo attributions. Transfers and cup results have separate workflows.
+
+### Keeping the season across server restarts
+
+The Vercel entry point is in `host/pyproject.toml`. Set `PSFC_DATABASE_URL` to
+a PostgreSQL connection URL in the project environment and redeploy. The database
+role must be able to create and update `psfc_world_snapshot`. Production and each
+preview branch have separate worlds. A new world starts from the seed. This does
+not migrate an existing local save. A conflicting write returns HTTP 409 and
+a database connection failure returns 503. Check `/api/health` for
+`season_storage`. Without a database, Vercel temporary files can expire.
+An explicit `PSFC_DB_PATH` selects local SQLite even if a URL is configured.
+
+Official browser results are replayed from the frozen match snapshot and inputs.
+When the native verifier is unavailable the host runs its bundled WASM simulation
+with Wasmtime. It never accepts the browser's score as proof of a result.
+
+### Checking 5v5 frame pacing
+
+Open the game with `?perf=1` to show the running count of display gaps over 25 ms and the largest such gap during play. For a local 60-second run with Playwright and Chromium installed, use `node host/psfc_host/web/static/tests/pace/realtime_probe.cjs 8800 5v5 /tmp/5v5.json 1 1 60 tele active` with your host port in place of 8800. The report includes the worst refresh interval in each five-second window and the times of late refreshes.
+
 Complete product vision, gameplay requirements, profile-cartridge system, and technical architecture
 
 Parallel Season FC is a fully 3D, controller-driven football game inspired by the playing experience of classic FIFA titles from approximately 2009–2012, built around a shared season that you and your friends change by playing your clubs’ actual fixtures.
@@ -444,7 +469,11 @@ command for up to 250 ms while you are in position to receive.
 | Call a teammate short | Tap RB | Tap R1 | Tap E |
 | Sprint / close control | RT / LT | R2 / L2 | Shift / F |
 
-Tap Shoot inside 10 m for a softer finish. A power shot trades accuracy for speed.
+Aim toward the corner and tap Shoot for an immediate low finish. To drive a
+charged shot low, release Shoot and press it again before the boot makes contact
+(five simulation ticks, about 83 ms). Chips and power shots keep their own flight.
+Aim toward a teammate and tap LB / L1 / Q to send that player on a run.
+Use Through to lead the runner. A defender in the lane can intercept it.
 Call short by aiming at a teammate and releasing the shoulder button alone.
 On the second keyboard layout, comma acts as LB, numpad 9 as RB and numpad 7 as LT.
 

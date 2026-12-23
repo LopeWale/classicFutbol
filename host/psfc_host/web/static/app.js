@@ -392,6 +392,10 @@ let focusedBladeIdx = 0;
 let activeWorldId = DEFAULT_WORLD_ID;
 let activeCompFilter = "all";
 let latestOverview = null;
+let feedStatus = null;
+let feedRequest = null;
+let seasonTimer;
+let overviewRevision = 0;
 let currentSnapshot = null;
 let isAttractMatch = true;
 let matchSessionSeq = 0;
@@ -471,7 +475,9 @@ const contextPassLatches = [createContextPassLatch(), createContextPassLatch()];
 let lastPrimaryInputKind = "keyboard";
 let lastPrimaryPadIndex = 0;
 
+let controlRevision = 0;
 function saveControlProfile() {
+  controlRevision++;
   try {
     // Persist the canonical snake_case schema form (sanitizeControlProfile reads both spellings)
     localStorage.setItem(CONTROL_PROFILE_STORAGE_KEY, JSON.stringify(profileToCanonical(controlProfile)));
@@ -520,7 +526,31 @@ function enqueueControlSettingsSync() {
 }
 
 // Instant Replay Theater
-let replayBuffer = [];
+// Keep one copy per replay slot. The oldest slot is always well outside
+// the previous/current pair used for interpolation when we recycle it.
+const replayBuffer = [];
+let replayCount = 0;
+let replayHead = 0;
+function prepareReplayBuffer(length) {
+  if (replayBuffer[0]?.length === length) return;
+  // Allocate one contiguous block at match setup, including the views.
+  // Only slots written in the current match are eligible for playback.
+  const words = new Int32Array(REPLAY_CAPACITY * length);
+  for (let i = 0; i < REPLAY_CAPACITY; i++) {
+    replayBuffer[i] = words.subarray(i * length, (i + 1) * length);
+  }
+  replayCount = replayHead = 0;
+}
+function recordReplayFrame(words) {
+  const frame = replayBuffer[(replayHead + replayCount) % REPLAY_CAPACITY];
+  frame.set(words);
+  if (replayCount < REPLAY_CAPACITY) replayCount++;
+  else replayHead = (replayHead + 1) % REPLAY_CAPACITY;
+  return frame;
+}
+function replayFrame(index) {
+  return replayBuffer[(replayHead + index) % REPLAY_CAPACITY];
+}
 let replayActive = false;
 let replayCursor = 0.0;
 let replayCamIdx = 0;
@@ -560,12 +590,18 @@ function wasmWriteInputText(str) {
   new Uint8Array(wasm.memory.buffer, ptr, bytes.length).set(bytes);
 }
 
+let packedView;
 function readPackedState() {
   if (!wasm) return null;
   const count = wasm.sim_pack_render_state();
   if (!count) return null;
   const ptr = wasm.wasm_packed_state_ptr();
-  return new Int32Array(wasm.memory.buffer, ptr, count);
+  // A simulation step may grow WASM memory or move the packed buffer.
+  // Replay frames own their copies, this view only survives until the next pack.
+  if (packedView?.buffer !== wasm.memory.buffer || packedView.byteOffset !== ptr || packedView.length !== count) {
+    packedView = new Int32Array(wasm.memory.buffer, ptr, count);
+  }
+  return packedView;
 }
 
 // --- Screen Router ---
@@ -587,6 +623,7 @@ function navigateTo(screen) {
   if (currentScreen !== screen && currentScreen !== "match" && currentScreen !== "title") {
     previousScreen = currentScreen;
   }
+  if (currentScreen === "match" && screen !== "match") resetMatchKeys();
   currentScreen = screen;
 
   document.querySelectorAll(".game-screen").forEach((el) => {
@@ -596,6 +633,9 @@ function navigateTo(screen) {
   });
 
   const topbar = document.getElementById("console-topbar");
+  clearTimeout(seasonTimer);
+  if (screen === "season" || screen === "menu") refreshLiveSeason();
+
   const showTopbar = screen !== "title" && screen !== "match";
   topbar.hidden = !showTopbar;
   if (showTopbar) {
@@ -638,7 +678,7 @@ let customPadMap = (() => {
 
 const webHidPads = [];
 const padAxisBaselines = new Map();
-let lastGamepadSig = "";
+const connectedSlots = [];
 let framePads = null;
 let framePhysical = null;
 const padEdges = [];
@@ -748,6 +788,7 @@ function getConnectedPads() {
       // Ignore transient Gamepad API access error
     }
   }
+  if (!webHidPads.length) return browserPads;
   const out = browserPads.slice();
   const consumedBrowserSlots = new Set();
   for (let i = 0; i < webHidPads.length; i++) {
@@ -1152,10 +1193,17 @@ function updateGamepadBadges() {
 
 function syncGamepadConnectionState() {
   const pads = getConnectedPads();
-  const sig = pads.map((p) => `${p.index}:${p.id}`).join("|");
-  if (sig !== lastGamepadSig) {
+  let changed = pads.length !== connectedSlots.length;
+  for (let i = 0; i < pads.length; i++) {
+    const p = pads[i], last = connectedSlots[i];
+    if (!last || p.index !== last.index || p.id !== last.id) {
+      connectedSlots[i] = { index: p.index, id: p.id };
+      changed = true;
+    }
+  }
+  if (changed) {
+    connectedSlots.length = pads.length;
     padEdges.length = 0;
-    lastGamepadSig = sig;
     updateGamepadBadges();
   }
 }
@@ -1457,16 +1505,21 @@ function samplePhysicalGamepad(logicalSlot) {
 // High-refresh displays can poll a whole button tap between two sim ticks.
 // Remember rising edges only: releasing a charged shot must never cost a
 // further tick. Keep brief flicks too, but use live movement and trigger pressure.
-function latchPadPresses() {
+function latchPadPresses(deadline) {
   for (let i = 0; i < framePads.length; i++) {
     const phys = samplePhysicalGamepad(i);
-    if (!phys) continue;
-    const state = padEdges[i] ??= { previous: {}, pending: new Set() };
+    // A newly reported controller state cannot apply to an earlier tick.
+    // Retain the last sampled values until the hardware timestamp. Pads
+    // without timestamps keep the original immediate sampling behavior.
+    if (!phys || phys.rawPad.timestamp > deadline) continue;
+    const state = padEdges[i] ??= { pending: new Set() };
+    if (state.sample === phys) continue;
+    const previous = state.sample?.buttons;
     const active = Math.hypot(Math.round(phys.rx * 127), Math.round(phys.ry * 127)) > 0.58 * 127;
     if (active && !state.active) state.flick = { rx: phys.rx, ry: phys.ry };
     state.active = active;
     for (const key of Object.keys(phys.buttons)) {
-      if (key !== "start" && phys.buttons[key] && !state.previous[key]) {
+      if (key !== "start" && phys.buttons[key] && !previous?.[key]) {
         // Preserve only overlapping edges. A released LB followed by Shoot
         // must not become a chip, and held buttons must release immediately.
         for (const old of state.pending) {
@@ -1475,7 +1528,7 @@ function latchPadPresses() {
         state.pending.add(key);
       }
     }
-    state.previous = phys.buttons;
+    state.sample = phys;
   }
 }
 
@@ -1747,9 +1800,9 @@ function mapPhysicalToSimInput(phys, prof = controlProfile, isAttacking = true) 
 }
 
 function sampleRawGamepad(logicalSlot, isAttacking = true, gameplay = false) {
-  const phys = samplePhysicalGamepad(logicalSlot);
-  if (!phys) return null;
   const edge = gameplay && padEdges[logicalSlot];
+  const phys = gameplay ? edge?.sample : samplePhysicalGamepad(logicalSlot);
+  if (!phys) return null;
   if (edge?.pending?.size || edge?.flick) {
     const buttons = { ...phys.buttons };
     for (const key of edge.pending) buttons[key] = true;
@@ -2056,22 +2109,11 @@ window.addEventListener("keydown", (ev) => {
     return;
   }
   GameAudio.ensureCtx();
-  if (!keysDown.has(ev.code)) {
-    // A separate action supersedes a released tap on this seat only.
-    const seat = keyboardActionSeat(ev.code);
-    if (seat) {
-      for (const code of keysReleasePending) {
-        if (keyboardActionSeat(code) !== seat) continue;
-        keysDown.delete(code);
-        keysReleasePending.delete(code);
-        keysUnsampled.delete(code);
-      }
-    }
-    keysUnsampled.add(ev.code);
+  if (currentScreen === "match" && !paused && !replayActive) {
+    if (!ev.repeat) keyChanges.push({ at: ev.timeStamp, code: ev.code, down: true });
+  } else {
+    keysDown.add(ev.code);
   }
-  keysDown.add(ev.code);
-  // Pressed again before the tap's buffered release ran: the key is held now, so it stays down.
-  keysReleasePending.delete(ev.code);
 
   if (currentScreen === "title") {
     if (["Enter", "Space"].includes(ev.code)) {
@@ -2204,8 +2246,48 @@ function keyboardActionSeat(code) {
   if (/^(Numpad[0123479]|Comma|Period|Slash)$/.test(code)) return 2;
   return 0;
 }
+// DOM timestamps share the display clock. Keep the order of transitions
+// even when Chrome delivers multiple ticks' worth before one callback.
+const keyChanges = [];
 const keysUnsampled = new Set();
 const keysReleasePending = new Set();
+
+function applyKeyDown(code) {
+  if (!keysDown.has(code)) {
+    // A separate action supersedes a released tap on this seat only.
+    const seat = keyboardActionSeat(code);
+    if (seat) {
+      for (const released of keysReleasePending) {
+        if (keyboardActionSeat(released) !== seat) continue;
+        keysDown.delete(released);
+        keysReleasePending.delete(released);
+        keysUnsampled.delete(released);
+      }
+    }
+    keysUnsampled.add(code);
+  }
+  keysDown.add(code);
+  // Pressed again before the tap's buffered release ran: the key is held now, so it stays down.
+  keysReleasePending.delete(code);
+}
+
+function sampleKeysThrough(deadline) {
+  if (!keyChanges.length) return;
+  let count = 0;
+  while (count < keyChanges.length && keyChanges[count].at <= deadline) {
+    const { code, down } = keyChanges[count++];
+    if (down) applyKeyDown(code);
+    else if (keysUnsampled.has(code)) keysReleasePending.add(code);
+    else keysDown.delete(code);
+  }
+  if (count === keyChanges.length) keyChanges.length = 0;
+  else if (count) keyChanges.splice(0, count);
+}
+
+function resetMatchKeys() {
+  sampleKeysThrough(Infinity);
+  releaseSampledKeys();
+}
 function releaseSampledKeys() {
   for (const code of keysReleasePending) keysDown.delete(code);
   keysReleasePending.clear();
@@ -2213,11 +2295,12 @@ function releaseSampledKeys() {
 }
 window.addEventListener("keyup", (ev) => {
   const inMatch = currentScreen === "match" && !paused && !replayActive;
-  if (inMatch && keysUnsampled.has(ev.code)) keysReleasePending.add(ev.code);
+  if (inMatch) keyChanges.push({ at: ev.timeStamp, code: ev.code, down: false });
   else keysDown.delete(ev.code);
 });
 window.addEventListener("blur", () => {
   padEdges.length = 0;
+  keyChanges.length = 0;
   keysDown.clear();
   keysUnsampled.clear();
   keysReleasePending.clear();
@@ -2593,8 +2676,9 @@ function getOfficialFixtureRepresentation(fx) {
   const assignments = (latestOverview && latestOverview.assignments) || [];
   const homeClubId = fx.homeClubId || (fx.home_club && fx.home_club.club_id) || fx.home_club_id;
   const awayClubId = fx.awayClubId || (fx.away_club && fx.away_club.club_id) || fx.away_club_id;
-  const homeAsgn = assignments.find((a) => a.club_id === homeClubId) || null;
-  const awayAsgn = assignments.find((a) => a.club_id === awayClubId) || null;
+  const effective = a => fx.stage !== "league" || a.effective_from_round <= fx.round;
+  const homeAsgn = assignments.find(a => a.club_id === homeClubId && effective(a)) || null;
+  const awayAsgn = assignments.find(a => a.club_id === awayClubId && effective(a)) || null;
   const homeRep = Boolean(homeAsgn);
   const awayRep = Boolean(awayAsgn);
   const actorId =
@@ -2674,12 +2758,13 @@ function resolvePreMatchControllers() {
 function setupLiveMatchHud(snapshot, contextLabel) {
   ++matchSessionSeq;
   currentSnapshot = snapshot;
-  releaseSampledKeys();
+  resetMatchKeys();
   padEdges.length = 0;
   isAttractMatch = false;
   paused = false;
   fulltimeShown = false;
-  replayBuffer = [];
+  replayCount = replayHead = 0;
+  longestGapMs = lateFrames = 0;
   replayActive = false;
   goalBannerTicks = 0;
   lastShootoutScore = null;
@@ -2780,7 +2865,6 @@ async function launchSelectedMatch() {
     };
     const etTag = payload.snapshot.rules.extra_time_enabled ? " · ET + PENS" : "";
     setupLiveMatchHud(payload.snapshot, `OFFICIAL ${fx.stageLabel} · ${payload.snapshot.format.name}${etTag}`);
-    refreshWorldOverview();
     return;
   }
 
@@ -2863,7 +2947,8 @@ async function submitOfficialSessionResult() {
   lastShootoutScore = summary.shootout_score || null;
 
   const btn = document.getElementById("btn-submit-session");
-  activeOfficialSession.submitting = true;
+  const session = activeOfficialSession;
+  session.submitting = true;
   btn.textContent = "VERIFYING REPLAY LOG…";
 
   wasm.sim_export_input_log_json();
@@ -2871,22 +2956,32 @@ async function submitOfficialSessionResult() {
   const verifyBanner = document.getElementById("verify-banner");
 
   try {
-    const res = await fetch(`/api/sessions/${encodeURIComponent(activeOfficialSession.sessionId)}/complete`, {
+    const url = `/api/sessions/${encodeURIComponent(session.sessionId)}/complete`;
+    const request = {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        actor_id: activeOfficialSession.actorId || "part-alex",
+        actor_id: session.actorId || "part-alex",
         frames_hex: log.frames_hex,
         claimed_final_hash_hex: log.claimed_final_hash_hex,
         claimed_score: log.claimed_score,
         hash_checkpoints: log.hash_checkpoints,
       }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      throw new Error(data.detail || "Host psfc-replay unavailable or rejected log");
+    };
+    let res = await fetch(url, request);
+    let data = await res.json();
+    // A concurrent feed refresh can win the database write. Completion
+    // is idempotent. Retry the same log once, never a rejected replay.
+    if (res.status === 409 && data.code === "world_revision_conflict") {
+      res = await fetch(url, request);
+      data = await res.json();
     }
-    activeOfficialSession.completed = true;
+    if (!res.ok) throw new Error(data.detail || "Host could not verify this match");
+    session.completed = true;
+    if (session !== activeOfficialSession) {
+      if (currentScreen === "season" || currentScreen === "menu") await refreshWorldOverview();
+      return;
+    }
     btn.hidden = true;
     const ar = data.accepted_result;
     const penTag =
@@ -2896,14 +2991,14 @@ async function submitOfficialSessionResult() {
           ? " (AET)"
           : "";
     verifyBanner.hidden = false;
-    verifyBanner.innerHTML = `<strong>OFFICIAL RESULT VERIFIED &amp; RECORDED:</strong> ${currentSnapshot.home.short_name} ${ar.home_goals} - ${ar.away_goals} ${currentSnapshot.away.short_name}${penTag}`;
-    await refreshWorldOverview();
+    verifyBanner.textContent = `OFFICIAL RESULT VERIFIED · ${currentSnapshot.home.short_name} ${ar.home_goals} - ${ar.away_goals} ${currentSnapshot.away.short_name}${penTag}`;
   } catch (err) {
+    if (session !== activeOfficialSession) return;
     verifyBanner.hidden = false;
-    verifyBanner.innerHTML = `<strong>Verification Notice:</strong> ${err.message}`;
+    verifyBanner.textContent = `Verification failed · ${err.message}`;
   } finally {
-    activeOfficialSession.submitting = false;
-    btn.textContent = "VERIFY & RECORD OFFICIAL RESULT";
+    session.submitting = false;
+    if (session === activeOfficialSession) btn.textContent = "VERIFY & RECORD OFFICIAL RESULT";
   }
 }
 
@@ -3230,7 +3325,7 @@ function cycleMatchCamera(direction = 1) {
 }
 
 function togglePauseModal() {
-  releaseSampledKeys();
+  resetMatchKeys();
   padEdges.length = 0;
   paused = !paused;
   const modal = document.getElementById("pause-modal");
@@ -3447,21 +3542,21 @@ function renderPauseSubsPanel() {
 }
 
 function toggleInstantReplay() {
-  if (replayBuffer.length < 2) return;
+  if (replayCount < 2) return;
   if (replayActive) {
     exitInstantReplay();
     return;
   }
-  releaseSampledKeys();
+  resetMatchKeys();
   padEdges.length = 0;
   paused = true;
   document.getElementById("pause-modal").hidden = true;
   replayActive = true;
   document.getElementById("hud-prompt-strip").hidden = true;
-  replayCursor = Math.max(0, replayBuffer.length - 180);
+  replayCursor = Math.max(0, replayCount - 180);
   const bar = document.getElementById("replay-bar");
   const scrub = document.getElementById("replay-scrub");
-  scrub.max = String(Math.max(1, replayBuffer.length - 1));
+  scrub.max = String(Math.max(1, replayCount - 1));
   scrub.value = String(Math.floor(replayCursor));
   bar.hidden = false;
   document.getElementById("radar-wrap").hidden = true;
@@ -3507,6 +3602,8 @@ function openFullTimeSummaryModal() {
     : "<li>Clean tactical contest — no goals recorded in regulation.</li>";
 
   const submitBtn = document.getElementById("btn-submit-session");
+  document.getElementById("btn-ft-rematch").hidden = !!activeOfficialSession;
+  submitBtn.textContent = "VERIFY & RECORD OFFICIAL RESULT";
   submitBtn.hidden = !(activeOfficialSession && !activeOfficialSession.completed);
   document.getElementById("fulltime-modal").hidden = false;
 
@@ -3604,6 +3701,7 @@ function setHudText(id, text) {
   if (node.textContent !== text) node.textContent = text;
 }
 
+const cornerCache = [{}, {}];
 function updatePlayerCornerHuds(packed) {
   if (!currentSnapshot) return;
   const pps = packed[6];
@@ -3638,6 +3736,17 @@ function updatePlayerCornerHuds(packed) {
 
     const team = side === 0 ? currentSnapshot.home : currentSnapshot.away;
     const member = team.starters && team.starters[ctrlIdx];
+    const cache = cornerCache[side];
+    // Ignore facing, animation ticks and imperceptible stamina differences.
+    // Only a changed percentage or badge needs a style or text update.
+    const bars = Math.round(stamina * 100) * 128 + Math.round(charge * 100);
+    const badge = (cueWord & 15) | (sentOff << 4) | (hasYellow << 5) | ((charge > 0.01) << 6)
+      | ((stamina < 0.3) << 7) | ((stamina < 0.55) << 8);
+    if (cache.member === member && cache.shirt === shirt && cache.bars === bars && cache.badge === badge) return;
+    cache.member = member;
+    cache.shirt = shirt;
+    cache.bars = bars;
+    cache.badge = badge;
     const surname = member && member.name ? member.name.trim().split(/\s+/).slice(-1)[0].toUpperCase() : `PLAYER ${shirt}`;
 
     setHudText(`hud-${prefix}-num`, String(shirt));
@@ -3648,16 +3757,16 @@ function updatePlayerCornerHuds(packed) {
       cardEl.classList.toggle("card-red", sentOff);
     }
     const stamEl = document.getElementById(`hud-${prefix}-stam`);
-    stamEl.style.width = `${Math.round(stamina * 100)}%`;
+    stamEl.style.transform = `scaleX(${stamina})`;
     stamEl.style.background = stamina < 0.3 ? "#ef4444" : stamina < 0.55 ? "#facc15" : "#22c55e";
-    document.getElementById(`hud-${prefix}-pow`).style.width = `${Math.round(charge * 100)}%`;
+    document.getElementById(`hud-${prefix}-pow`).style.transform = `scaleX(${charge})`;
 
     const kickEl = document.getElementById(`hud-${prefix}-kick`);
     if (kickEl) {
       if (charge > 0.01 && kickKind > 0) {
         const isChip = kickKind === 5;
         const isFinesse = !isChip && kickFinesse && kickKind === 4;
-        kickEl.textContent = isFinesse ? "FINESSE" : KICK_BADGE_LABELS[kickKind] || "KICK";
+        setHudText(kickEl.id, isFinesse ? "FINESSE" : KICK_BADGE_LABELS[kickKind] || "KICK");
         kickEl.classList.toggle("badge-finesse", isFinesse);
         kickEl.classList.toggle("badge-chip", isChip);
         kickEl.hidden = false;
@@ -3671,15 +3780,9 @@ function updatePlayerCornerHuds(packed) {
   updateCorner(1, awayCtrl, "away");
 }
 
-function drawPitchRadar(packed) {
-  if (!currentSnapshot) return;
-  const W = radarCanvas.width;
-  const H = radarCanvas.height;
-  const halfL = currentSnapshot.format.pitch_length_mm / 2000;
-  const halfW = currentSnapshot.format.pitch_width_mm / 2000;
-
-  radarCtx.clearRect(0, 0, W, H);
-
+const radarBase = document.createElement("canvas");
+let radarPitch;
+function drawRadarBase(radarCtx, W, H, halfL, halfW) {
   // Alternating botanical mower stripes (`IMG_0350.webp`!)
   const stripes = 8;
   const sw = (W - 8) / stripes;
@@ -3708,7 +3811,6 @@ function drawPitchRadar(packed) {
   radarCtx.strokeRect(W - 4 - boxW, (H - boxH) * 0.5, boxW, boxH);
 
   const mapX = (wx) => 4 + ((wx + halfL) / (halfL * 2)) * (W - 8);
-  const mapY = (wy) => 4 + ((wy + halfW) / (halfW * 2)) * (H - 8);
 
   if ((currentSnapshot.format.players_per_side || 5) <= 6) {
     radarCtx.save();
@@ -3724,6 +3826,27 @@ function drawPitchRadar(packed) {
     }
     radarCtx.restore();
   }
+}
+
+function drawPitchRadar(packed) {
+  if (!currentSnapshot) return;
+  const W = radarCanvas.width;
+  const H = radarCanvas.height;
+  const halfL = currentSnapshot.format.pitch_length_mm / 2000;
+  const halfW = currentSnapshot.format.pitch_width_mm / 2000;
+
+  // The markings and stripes only change on a new pitch or radar resize.
+  if (radarPitch !== currentSnapshot.format || radarBase.width !== W || radarBase.height !== H) {
+    radarPitch = currentSnapshot.format;
+    radarBase.width = W;
+    radarBase.height = H;
+    drawRadarBase(radarBase.getContext("2d"), W, H, halfL, halfW);
+  }
+  radarCtx.clearRect(0, 0, W, H);
+  radarCtx.drawImage(radarBase, 0, 0);
+  const mapX = (wx) => 4 + ((wx + halfL) / (halfL * 2)) * (W - 8);
+  const mapY = (wy) => 4 + ((wy + halfW) / (halfW * 2)) * (H - 8);
+
 
   const kits = engine3d.stadiumData ? engine3d.stadiumData.kits : null;
   const homeCol = kits ? kits.homeOutfield.shirt : "#ef4444";
@@ -3864,6 +3987,7 @@ function projectInputToCameraBasis(inObj, slotIdx) {
   }
   st.prevBasis = liveBasis;
 
+  if (moveBasis.basisKey === "rail" && liveBasis.basisKey === "rail") return inObj;
   const [mx, my] = projectStickAxes(inObj.mx || 0, inObj.my || 0, moveBasis);
   const [ax, ay] = projectStickAxes(inObj.ax || 0, inObj.ay || 0, liveBasis);
   return { ...inObj, mx, my, ax, ay };
@@ -3910,30 +4034,31 @@ function updateHudPromptStrip(packed) {
   const strip = document.getElementById("hud-prompt-strip");
   if (!strip) return;
   const sideMode = SIDE_MODES[pmSideIdx]?.id || "home_vs_cpu";
-  const rows = [];
-  if (sideMode === "home_vs_cpu" || sideMode === "local_2p") rows.push({ side: 0, slot: 0 });
-  if (sideMode === "away_vs_cpu") rows.push({ side: 1, slot: 0 });
-  if (sideMode === "local_2p") rows.push({ side: 1, slot: 1 });
-  if (!hudPromptsEnabled || !rows.length || replayActive) {
+  if (!hudPromptsEnabled || sideMode === "cpu_vs_cpu" || replayActive) {
     strip.hidden = true;
     hudPromptCacheKey = "";
     return;
   }
-  const resolved = rows.map((r) => ({
-    ...r,
-    ctx: sideAttackingFromPacked(packed, r.side) ? "attack" : "defense",
-    family: promptFamilyForSlot(r.slot),
-  }));
-  const key = JSON.stringify([resolved, controlProfile.attack, controlProfile.defense]);
+  // Rebuild only on possession, device or binding changes. Avoid a map,
+  // spread objects and a second array on every live frame.
+  const first = sideMode === "away_vs_cpu" ? 1 : 0;
+  const local = sideMode === "local_2p";
+  const ctx = sideAttackingFromPacked(packed, first) ? "attack" : "defense";
+  const family = promptFamilyForSlot(0);
+  const otherCtx = local && sideAttackingFromPacked(packed, 1) ? "attack" : "defense";
+  const otherFamily = local ? promptFamilyForSlot(1) : "";
+  const key = `${controlRevision}|${sideMode}|${ctx}|${family}|${otherCtx}|${otherFamily}`;
   if (key === hudPromptCacheKey && !strip.hidden) return;
   hudPromptCacheKey = key;
+  const resolved = [{ slot: 0, ctx, family }];
+  if (local) resolved.push({ slot: 1, ctx: otherCtx, family: otherFamily });
   strip.innerHTML = "";
   for (const r of resolved) {
     const row = document.createElement("div");
     row.className = `hud-prompt-row hud-prompt-${r.ctx}`;
     const tag = document.createElement("span");
     tag.className = "hud-prompt-tag";
-    tag.textContent = `${rows.length > 1 ? `P${r.slot + 1} ` : ""}${r.ctx === "attack" ? "ATTACK" : "DEFEND"}`;
+    tag.textContent = `${local ? `P${r.slot + 1} ` : ""}${r.ctx === "attack" ? "ATTACK" : "DEFEND"}`;
     row.appendChild(tag);
     for (const e of buildPromptEntries(controlProfile, r.ctx, r.family)) {
       const item = document.createElement("span");
@@ -3998,6 +4123,7 @@ function resetSimInterpState() {
   }
   const p = readPackedState();
   if (p) {
+    prepareReplayBuffer(p.length);
     currSimPacked = new Int32Array(p);
     prevSimPacked = new Int32Array(p);
   } else {
@@ -4011,9 +4137,15 @@ function resetSimInterpState() {
 // more than a second is the tab having been suspended, not a slow frame, and is not played back.
 const MAX_SIM_STEPS_PER_FRAME = 60;
 const SIM_CATCHUP_BUDGET_MS = 150;
-const FRAME_ROUNDING_MS = 0.2;
+// A nominal 60 Hz Chrome clock advances by 16,666 us. Allow its drift
+// plus a small scheduling wobble, keeping the full signed time debt.
+// Sub-tick refreshes only need rounding tolerance (e.g. 8.3 + 8.3 ms).
+const FRAME_ROUNDING_MS = 1;
+const FRAME_JITTER_MS = 3;
 const FRAME_GAP_IS_SUSPEND_MS = 1000;
 let previousFrameStalled = false;
+let longestGapMs = 0;
+let lateFrames = 0;
 
 function mainLoop(nowMs) {
   // One hardware sample per display frame, including multi-tick catch-up.
@@ -4030,6 +4162,10 @@ function mainLoop(nowMs) {
 
 function runFrame(nowMs) {
   const rawDelta = Math.max(0, nowMs - lastLoopMs);
+  if (currentScreen === "match" && !paused && rawDelta > 25 && rawDelta <= FRAME_GAP_IS_SUSPEND_MS) {
+    longestGapMs = Math.max(longestGapMs, rawDelta);
+    lateFrames++;
+  }
   const frameDelta = rawDelta > FRAME_GAP_IS_SUSPEND_MS ? SIM_STEP_MS : rawDelta;
   lastLoopMs = nowMs;
   // A single suspend must not lower quality. Repeated slow frames in a
@@ -4043,28 +4179,27 @@ function runFrame(nowMs) {
   syncGamepadConnectionState();
   pollGamepadMenuActions(nowMs);
   updateControllerVisualizer();
-  if (currentScreen === "match" && !paused && !replayActive) latchPadPresses();
-  else padEdges.length = 0;
+  if (currentScreen !== "match" || paused || replayActive) padEdges.length = 0;
 
   if (wasm && currentSnapshot) {
-    if (currentScreen === "match" && replayActive && replayBuffer.length > 0) {
-      const idx0 = Math.min(replayBuffer.length - 1, Math.floor(replayCursor));
-      const idx1 = Math.min(replayBuffer.length - 1, idx0 + 1);
+    if (currentScreen === "match" && replayActive && replayCount > 0) {
+      const idx0 = Math.min(replayCount - 1, Math.floor(replayCursor));
+      const idx1 = Math.min(replayCount - 1, idx0 + 1);
       const rAlpha = Math.max(0, Math.min(1, replayCursor - idx0));
       const camMode = REPLAY_CAM_MODES[replayCamIdx];
       engine3d.renderFrame(
-        replayBuffer[idx1],
+        replayFrame(idx1),
         {
           active: true,
           camMode,
           playbackRate: REPLAY_RATE,
           orbitAngle: replayCursor * 0.025 + 0.65,
         },
-        replayBuffer[idx0],
+        replayFrame(idx0),
         rAlpha, false, nowMs
       );
       replayCursor += (frameDelta / SIM_STEP_MS) * REPLAY_RATE;
-      if (replayCursor >= replayBuffer.length) {
+      if (replayCursor >= replayCount) {
         replayCursor = 0;
       }
       document.getElementById("replay-scrub").value = String(Math.floor(replayCursor));
@@ -4080,7 +4215,8 @@ function runFrame(nowMs) {
       // and keep the signed remainder so real clock drift is paid back.
       // Two 8.3 ms frames can also leave one tick just short at 120 Hz.
       const expected = Math.max(1, Math.round(frameDelta / SIM_STEP_MS));
-      const due = Math.abs(simAccumMs - expected * SIM_STEP_MS) <= FRAME_ROUNDING_MS
+      const tolerance = frameDelta >= SIM_STEP_MS - FRAME_JITTER_MS ? FRAME_JITTER_MS : FRAME_ROUNDING_MS;
+      const due = Math.abs(simAccumMs - expected * SIM_STEP_MS) <= tolerance
         ? expected : Math.floor(simAccumMs / SIM_STEP_MS);
       steps = Math.min(MAX_SIM_STEPS_PER_FRAME, Math.max(0, due));
       simAccumMs -= steps * SIM_STEP_MS;
@@ -4088,9 +4224,10 @@ function runFrame(nowMs) {
       // force max-step frames until it drains (spiral of catch-up frames).
       if (simAccumMs >= SIM_STEP_MS) simAccumMs = SIM_STEP_MS * 0.999;
     }
-    // CPU playback interpolates the last pair. Live input uses this same
-    // residual fraction to advance continuous motion from the latest tick.
-    const interpAlpha = paused ? 1.0 : Math.min(1.0, Math.max(0.0, simAccumMs / SIM_STEP_MS));
+    // Preserve the sign. A borrowed tick is slightly ahead of display time.
+    // Clamping here makes the player and ball take a short step every time
+    // a near-60 Hz display drifts across a simulation boundary.
+    const interpAlpha = paused ? 1.0 : simAccumMs / SIM_STEP_MS;
 
     // Advance simulation ticks at deterministic 60.0 Hz wall-clock pace
     if (isAttractMatch) {
@@ -4113,6 +4250,7 @@ function runFrame(nowMs) {
       }
       engine3d.renderFrame(p, null, prevSimPacked || p, interpAlpha, false, nowMs);
     } else {
+      if (!paused && currentScreen === "match" && steps === 0) latchPadPresses(Infinity);
       if (!paused && currentScreen === "match" && steps > 0) {
         const sideMode = SIDE_MODES[pmSideIdx].id;
         const homeHuman = sideMode === "home_vs_cpu" || sideMode === "local_2p";
@@ -4123,6 +4261,13 @@ function runFrame(nowMs) {
         for (let s = 0; s < steps; s++) {
           if (s >= 6 && performance.now() - stepStartMs > SIM_CATCHUP_BUDGET_MS) break;
           if (currSimPacked) prevSimPacked = currSimPacked;
+          // Reconstruct earlier tick boundaries from the signed remainder.
+          // The final tick always accepts the newest available input, even
+          // when its event was delivered after the rAF timestamp.
+          const remaining = steps - s - 1;
+          const deadline = remaining ? nowMs - simAccumMs - remaining * SIM_STEP_MS : Infinity;
+          sampleKeysThrough(deadline);
+          latchPadPresses(deadline);
           const ownerNow = currSimPacked ? currSimPacked[15] : -1;
           const effOwner = ownerNow === 0 || ownerNow === 1 ? ownerNow : lastKnownOwnerSide;
           const ppsNow = currSimPacked ? currSimPacked[6] : 0;
@@ -4171,15 +4316,12 @@ function runFrame(nowMs) {
           wasm.sim_tick(hIn.mx, hIn.my, hIn.ax, hIn.ay, hBtns, aIn.mx, aIn.my, aIn.ax, aIn.ay, aBtns);
           const subPacked = readPackedState();
           if (subPacked) {
-            currSimPacked = new Int32Array(subPacked);
+            currSimPacked = subPacked[3] === 12 ? new Int32Array(subPacked) : recordReplayFrame(subPacked);
             if (simInterpPairBroken(prevSimPacked, currSimPacked)) {
               prevSimPacked = currSimPacked;
             }
           }
           if (subPacked && subPacked[3] !== 12) {
-            if (replayBuffer.length >= REPLAY_CAPACITY) replayBuffer.shift();
-            // currSimPacked is already an immutable copy outside WASM memory.
-            replayBuffer.push(currSimPacked);
             if (subPacked[15] === 0) {
               if (subPacked[3] === 1) homePossTicks++;
               lastKnownOwnerSide = 0;
@@ -4191,13 +4333,11 @@ function runFrame(nowMs) {
           if (subPacked && subPacked[17] > 0) {
             drainLiveMatchEvents(subPacked);
           }
-          if (s === 0) {
-            releaseSampledKeys();
-            for (const state of padEdges) {
-              if (!state) continue;
-              state.pending.clear();
-              state.flick = null;
-            }
+          releaseSampledKeys();
+          for (const state of padEdges) {
+            if (!state) continue;
+            state.pending.clear();
+            state.flick = null;
           }
         }
       }
@@ -4219,8 +4359,9 @@ function runFrame(nowMs) {
           const ss = String(totalSec % 60).padStart(2, "0");
           setHudText("sb-time", `${mm}:${ss}`);
           // Kick-off prompt resolved from the live profile: action -> physical -> glyph for the active device
-          const passGlyph = glyphFor(controlProfile, "pass", "attack", promptFamilyForSlot(0));
-          setHudText("sb-phase", phase === 0 ? `KICK OFF · PRESS PASS [${passGlyph}]` : PHASE_LABELS[phase] || "OPEN PLAY");
+          setHudText("sb-phase", phase === 0
+            ? `KICK OFF · PRESS PASS [${glyphFor(controlProfile, "pass", "attack", promptFamilyForSlot(0))}]`
+            : PHASE_LABELS[phase] || "OPEN PLAY");
           updateHudPromptStrip(packed);
 
           updatePlayerCornerHuds(packed);
@@ -4482,6 +4623,42 @@ async function saveActiveClubLineup() {
 
 // --- Parallel Season World Hub Sync ---
 
+// Never poll the season API or rebuild hundreds of fixture cards during play.
+async function refreshLiveSeason() {
+  clearTimeout(seasonTimer);
+  const world = activeWorldId;
+  if (currentScreen !== "season" && currentScreen !== "menu") return;
+  const status = document.getElementById("season-feed");
+  status.hidden = world !== DEFAULT_WORLD_ID;
+  if (world === DEFAULT_WORLD_ID) {
+    if (!feedStatus) status.textContent = "Checking Premier League fixtures…";
+    if (!feedRequest) {
+      feedRequest = fetchWithDeadline(`/api/worlds/${world}/sync-season`, { method: "POST" }, 12000)
+        .then(res => res.ok ? res.json() : null).catch(() => null).finally(() => { feedRequest = null; });
+    }
+    feedStatus = await feedRequest;
+  }
+  if (world !== activeWorldId || !["season", "menu"].includes(currentScreen)) return;
+  try {
+    await refreshWorldOverview();
+  } catch {
+    status.textContent = "Season host offline · Showing last available data";
+  }
+  if (currentScreen === "season" && activeWorldId === DEFAULT_WORLD_ID) {
+    clearTimeout(seasonTimer);
+    seasonTimer = setTimeout(refreshLiveSeason, 61000);
+  }
+}
+
+function canPlayOfficial(fx) {
+  if (!["played_vs_friend", "played_vs_cpu"].includes(fx.result_source)) return false;
+  if (fx.state === "in_session") return true;
+  const now = Date.now();
+  return ["open", "scheduled"].includes(fx.state) &&
+    (!fx.window_open_utc || now >= Date.parse(fx.window_open_utc)) &&
+    (!fx.window_close_utc || now <= Date.parse(fx.window_close_utc));
+}
+
 async function refreshWorldsDropdown() {
   const res = await fetch("/api/worlds");
   if (!res.ok) return;
@@ -4491,7 +4668,7 @@ async function refreshWorldsDropdown() {
   for (const w of data.worlds) {
     const opt = document.createElement("option");
     opt.value = w.id;
-    opt.textContent = `${w.season_label} · ${w.name} (${w.status})`;
+    opt.textContent = w.name.includes(w.season_label) ? w.name : `${w.season_label} · ${w.name}`;
     if (w.id === activeWorldId) opt.selected = true;
     sel.appendChild(opt);
   }
@@ -4508,9 +4685,8 @@ function buildFixtureCardElement(fx) {
           ? "src-generated"
           : "src-imported";
 
-  const isPlayable =
-    fx.state !== "accepted" &&
-    (fx.result_source === "played_vs_friend" || fx.result_source === "played_vs_cpu");
+  const isPlayable = canPlayOfficial(fx);
+  const live = fx.liveReference;
   const isGeneratable = fx.state !== "accepted" && fx.result_source === "generated";
   const isAdminPending = fx.state === "awaiting_admin";
 
@@ -4534,10 +4710,15 @@ function buildFixtureCardElement(fx) {
       ? "FA CUP SEMI-FINAL"
       : fx.stage === "cup_final"
         ? "FA CUP FINAL"
-        : `PREMIER LEAGUE R${fx.round}`;
+        : `PL R${fx.round} · ${fx.kickoff_utc.slice(0, 10)}`;
 
-  const realNote =
-    fx.real_home_goals !== null && fx.real_away_goals !== null
+  const resultsOnly = activeCompFilter === "results" && !isCup;
+  if (resultsOnly) {
+    scoreText = live ? live.score.join(" - ") : `${fx.real_home_goals} - ${fx.real_away_goals}`;
+  }
+  const realNote = live
+    ? `Real ${live.state} · ${live.score.join("-")}`
+    : fx.real_home_goals !== null && fx.real_away_goals !== null
       ? `Real Football: ${fx.real_home_goals}-${fx.real_away_goals}`
       : isCup
         ? "Parallel-Only Divergent Tie"
@@ -4548,9 +4729,11 @@ function buildFixtureCardElement(fx) {
       ? fx.accepted_source === "imported"
         ? "Inherited"
         : "Verified"
-      : "Awaiting Real Kickoff"
+      : live ? "Awaiting confirmation" : fx.result_source === "imported" ? "Awaiting result" : "Outside playing window"
   }</span>`;
-  if (isPlayable) {
+  if (resultsOnly) {
+    actionHtml = "<span>Premier League</span>";
+  } else if (isPlayable) {
     actionHtml = `<button class="console-btn console-btn-primary btn-play-fx" type="button" style="font-size:14px;padding:6px 14px">
       ${fx.state === "in_session" ? "RESUME MATCH ▶" : "PLAY OFFICIAL ▶"}
     </button>`;
@@ -4564,8 +4747,8 @@ function buildFixtureCardElement(fx) {
   card.className = `fixture-card${isCup ? " cup-card" : ""}`;
   card.innerHTML = `
     <div class="fx-top">
-      <span>${stageBadge} · ${fx.state.toUpperCase()}</span>
-      <span class="fx-source ${srcClass}">${fx.result_source.replace(/_/g, " ")}</span>
+      <span>${stageBadge} · ${resultsOnly ? (live?.state || "final").toUpperCase() : fx.state.toUpperCase()}</span>
+      <span class="fx-source ${srcClass}">${resultsOnly ? "REAL" : fx.result_source.replace(/_/g, " ")}</span>
     </div>
     <div class="fx-mid">
       <span>${fx.home_club.name}</span>
@@ -4573,7 +4756,7 @@ function buildFixtureCardElement(fx) {
       <span>${fx.away_club.name}</span>
     </div>
     <div class="fx-bottom">
-      <span>${realNote}</span>
+      <span>${resultsOnly ? (live ? "Awaiting confirmation" : "Confirmed") : realNote}</span>
       ${actionHtml}
     </div>
   `;
@@ -4585,6 +4768,8 @@ function buildFixtureCardElement(fx) {
         id: fx.id,
         homeClubId: fx.home_club.club_id || fx.home_club_id,
         awayClubId: fx.away_club.club_id || fx.away_club_id,
+        stage: fx.stage,
+        round: fx.round,
         result_source: fx.result_source,
         stageLabel: stageBadge,
       };
@@ -4622,11 +4807,27 @@ function buildFixtureCardElement(fx) {
 }
 
 async function refreshWorldOverview() {
+  const revision = ++overviewRevision;
+  const world = activeWorldId;
   await refreshWorldsDropdown();
-  const res = await fetch(`/api/worlds/${encodeURIComponent(activeWorldId)}/overview`);
-  if (!res.ok) return;
+  const res = await fetch(`/api/worlds/${encodeURIComponent(world)}/overview`);
+  if (!res.ok) throw new Error("Season overview unavailable");
+  if (currentScreen === "match") return;
   const data = await res.json();
+  if (revision !== overviewRevision || world !== activeWorldId || currentScreen === "match") return;
   latestOverview = data;
+  if (world === DEFAULT_WORLD_ID) {
+    const status = document.getElementById("season-feed");
+    const league = data.fixtures.filter(fx => fx.stage === "league");
+    const finals = league.filter(fx => fx.real_home_goals != null).length;
+    const ongoing = feedStatus?.ongoing || {};
+    for (const fx of league) fx.liveReference = ongoing[fx.id];
+    const source = feedStatus?.available
+      ? `${feedStatus.provider} · checked ${new Date(feedStatus.checked).toLocaleString()} · ${feedStatus.coverage}/380 fixtures`
+      : "Feed unavailable · Saved season";
+    const storage = data.temporary_storage ? " · Temporary server storage — career changes may expire" : "";
+    status.textContent = `${source} · ${finals} confirmed · ${Object.keys(ongoing).length} awaiting confirmation${storage}`;
+  }
 
   const hasSeasonInName = String(data.world.name || "").includes(String(data.world.season_label || ""));
   document.getElementById("top-world-chip").textContent = hasSeasonInName
@@ -4643,17 +4844,14 @@ async function refreshWorldOverview() {
 
   // Main Menu Spotlight Card (Next Playable Official Fixture chronologically by kickoff_utc + Mini Standings)
   const nextPlayable = data.fixtures
-    .filter(
-      (fx) =>
-        fx.state !== "accepted" &&
-        (fx.result_source === "played_vs_friend" || fx.result_source === "played_vs_cpu")
-    )
+    .filter(canPlayOfficial)
     .sort((a, b) => String(a.kickoff_utc || "").localeCompare(String(b.kickoff_utc || "")))[0];
   const hubMatchup = document.getElementById("hub-next-matchup");
   const hubMeta = document.getElementById("hub-next-meta");
   const hubPlayBtn = document.getElementById("btn-hub-play-official");
 
   if (nextPlayable) {
+    hubPlayBtn.textContent = "PLAY OFFICIAL MATCH ▶";
     const stg =
       nextPlayable.stage === "cup_sf"
         ? "FA Parallel Cup Semi-Final"
@@ -4668,6 +4866,8 @@ async function refreshWorldOverview() {
         id: nextPlayable.id,
         homeClubId: nextPlayable.home_club.club_id || nextPlayable.home_club_id,
         awayClubId: nextPlayable.away_club.club_id || nextPlayable.away_club_id,
+        stage: nextPlayable.stage,
+        round: nextPlayable.round,
         result_source: nextPlayable.result_source,
         stageLabel: stg.toUpperCase(),
       };
@@ -4676,8 +4876,8 @@ async function refreshWorldOverview() {
       navigateTo("prematch");
     };
   } else {
-    hubMatchup.textContent = "ALL MATCHDAYS PLAYED";
-    hubMeta.textContent = "Advance FA Parallel Cup or Roll Over Season in Hub";
+    hubMatchup.textContent = "NO OPEN MATCH";
+    hubMeta.textContent = "Check playing windows and fixtures in the season hub";
     hubPlayBtn.disabled = false;
     hubPlayBtn.textContent = "OPEN PARALLEL SEASON HUB ▶";
     hubPlayBtn.onclick = () => navigateTo("season");
@@ -4714,6 +4914,12 @@ async function refreshWorldOverview() {
   }
   miniTbody.innerHTML = miniRows.join("");
 
+  if (currentScreen !== "season") {
+    if (currentScreen === "prematch") renderPreMatchScreen();
+    if (currentScreen === "squad") renderSquadBuilder();
+    return;
+  }
+
   // Honours banner
   const honStrip = document.getElementById("honours-strip");
   if (data.honours && data.honours.length > 0) {
@@ -4730,6 +4936,7 @@ async function refreshWorldOverview() {
   fxGrid.innerHTML = "";
   const filtered = data.fixtures
     .filter((fx) => {
+      if (activeCompFilter === "results") return fx.stage === "league" && (fx.liveReference || fx.real_home_goals != null);
       if (activeCompFilter === "upcoming") return fx.state !== "accepted";
       if (activeCompFilter === "league") return fx.stage === "league";
       if (activeCompFilter === "knockout") return fx.stage !== "league";
@@ -4737,6 +4944,8 @@ async function refreshWorldOverview() {
     })
     .slice()
     .sort((a, b) => {
+      if (activeCompFilter === "results") return b.kickoff_utc.localeCompare(a.kickoff_utc);
+      if (!!a.liveReference !== !!b.liveReference) return a.liveReference ? -1 : 1;
       const aDone = a.state === "accepted" ? 1 : 0;
       const bDone = b.state === "accepted" ? 1 : 0;
       if (aDone !== bDone) return aDone - bDone;
@@ -4772,6 +4981,7 @@ async function refreshWorldOverview() {
           <td>${r.inherited_points}</td>
           <td>${r.earned_points}</td>
           <td><strong>${r.points}</strong></td>
+          <td>${r.real_reference_points}</td>
           <td>${dHtml}</td>
         </tr>`;
     })
@@ -4820,8 +5030,6 @@ async function refreshWorldOverview() {
     .map((ev) => `<li><span>#${ev.seq} <strong>${ev.type}</strong></span><span>${ev.aggregate_id}</span></li>`)
     .join("");
 
-  if (currentScreen === "prematch") renderPreMatchScreen();
-  if (currentScreen === "squad") renderSquadBuilder();
 }
 
 // --- UI Event Wiring ---
@@ -5065,7 +5273,7 @@ document.querySelectorAll(".comp-pill").forEach((pill) => {
 document.getElementById("world-select").addEventListener("change", (ev) => {
   activeWorldId = ev.currentTarget.value;
   Object.keys(draftLineups).forEach((k) => delete draftLineups[k]);
-  refreshWorldOverview();
+  refreshLiveSeason();
 });
 
 document.getElementById("btn-advance-cup").addEventListener("click", async () => {
@@ -5133,8 +5341,8 @@ document.getElementById("btn-reset-world").addEventListener("click", async () =>
     return;
   }
   activeWorldId = DEFAULT_WORLD_ID;
-  box.textContent = "Demo world reset to 2026/27 Premier League Matchweek 11.";
-  await refreshWorldOverview();
+  box.textContent = "Demo world reset. Refreshing Premier League fixtures…";
+  await refreshLiveSeason();
 });
 
 document.getElementById("btn-season-back").addEventListener("click", () => {
@@ -5463,6 +5671,9 @@ async function bootGame() {
     let text = stampBase;
     if (qualityLabel) text += ` · GRAPHICS ${qualityLabel}`;
     if (fps > 0 && (alwaysPerf || fps < 50)) text += ` · ${fps} FPS`;
+    if (alwaysPerf && currentScreen === "match") {
+      text += ` · ${lateFrames} GAPS >25ms · MAX ${Math.round(longestGapMs)}ms`;
+    }
     if (stamp.textContent !== text) stamp.textContent = text;
   };
   engine3d.onQualityChange = (level, label) => {
@@ -5518,8 +5729,7 @@ window.__psfcDiagnostics = {
       const p = readPackedState();
       if (!p) break;
       if (p[3] !== 12) {
-        if (replayBuffer.length >= REPLAY_CAPACITY) replayBuffer.shift();
-        replayBuffer.push(new Int32Array(p));
+        recordReplayFrame(p);
       }
       if (p[17] > 0) drainLiveMatchEvents(p);
       if (p[3] === 12) break;

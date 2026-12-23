@@ -17,6 +17,13 @@ pub enum PlayerActionState {
         finesse: bool,
         aim: Vec2,
     },
+    /// Power is locked. Aim and the second Shoot press remain live until boot contact.
+    Striking {
+        ticks: u16,
+        finesse: bool,
+        aim: Vec2,
+        contact_in: u8,
+    },
     Tackling {
         ticks_left: u8,
     },
@@ -368,6 +375,7 @@ impl PlayerState {
     pub fn charge_ratio_permille(&self) -> u16 {
         match self.action {
             PlayerActionState::Charging { button, ticks, .. } => charge_permille_for(button, ticks),
+            PlayerActionState::Striking { ticks, .. } => charge_permille_for(crate::input::BTN_SHOOT, ticks),
             _ => 0,
         }
     }
@@ -1802,6 +1810,14 @@ impl MatchState {
                         h.u8(u8::from(finesse));
                         h.i64(aim.x.raw());
                         h.i64(aim.y.raw());
+                    }
+                    PlayerActionState::Striking { ticks, finesse, aim, contact_in } => {
+                        h.u8(9);
+                        h.u16(ticks);
+                        h.u8(u8::from(finesse));
+                        h.i64(aim.x.raw());
+                        h.i64(aim.y.raw());
+                        h.u8(contact_in);
                     }
                     PlayerActionState::Tackling { ticks_left } => {
                         h.u8(2);

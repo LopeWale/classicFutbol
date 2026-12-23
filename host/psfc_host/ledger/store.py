@@ -594,11 +594,13 @@ class WorldLedgerStore:
         ).fetchall()
         return [dict(r) for r in rows]
 
-    def represented_clubs(self, world_id: str) -> dict[str, str]:
-        """Return mapping `club_id -> participant_id` for active club assignments."""
+    def represented_clubs(self, world_id: str, *, league_round: int | None = None) -> dict[str, str]:
+        """Return active assignments, optionally limited to takeovers effective by a league round."""
         rows = self._conn.execute(
-            "SELECT club_id, participant_id FROM club_assignment WHERE world_id = ? AND effective_to IS NULL",
-            (world_id,),
+            """SELECT club_id, participant_id FROM club_assignment
+               WHERE world_id = ? AND effective_to IS NULL
+                 AND (? IS NULL OR effective_from_round <= ?)""",
+            (world_id, league_round, league_round),
         ).fetchall()
         return {r["club_id"]: r["participant_id"] for r in rows}
 
@@ -609,8 +611,9 @@ class WorldLedgerStore:
         away_club_id: str,
         *,
         has_real_equivalent: bool = True,
+        league_round: int | None = None,
     ) -> str:
-        rep = self.represented_clubs(world_id)
+        rep = self.represented_clubs(world_id, league_round=league_round)
         h_rep = home_club_id in rep
         a_rep = away_club_id in rep
         if h_rep and a_rep:
@@ -638,6 +641,7 @@ class WorldLedgerStore:
                 f["home_club_id"],
                 f["away_club_id"],
                 has_real_equivalent=has_real,
+                league_round=f["round"] if f["stage"] == "league" else None,
             )
             if new_src != f["result_source"]:
                 self._conn.execute(

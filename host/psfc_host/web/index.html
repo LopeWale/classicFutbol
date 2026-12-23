@@ -41,7 +41,7 @@
   <!-- ===================================================================== -->
   <section id="screen-title" class="game-screen active" data-screen="title">
     <div class="title-center">
-      <div class="title-season-tag">OFFICIAL 2026/27 PREMIER LEAGUE · MATCHWEEK 11 LIVE</div>
+      <div class="title-season-tag">PREMIER LEAGUE 2026/27 · PARALLEL SEASON</div>
       <h1 class="title-logo">
         <span class="title-logo-top">CLASSIC FUTBOL</span>
         <span class="title-logo-main">PARALLEL SEASON FC</span>
@@ -94,9 +94,9 @@
       <aside class="hub-spotlight">
         <div class="spotlight-card" id="hub-next-match-card">
           <div class="sp-eyebrow">NEXT OFFICIAL PARALLEL FIXTURE</div>
-          <div class="sp-matchup" id="hub-next-matchup">LIV vs MUN</div>
-          <div class="sp-meta" id="hub-next-meta">Premier League · Matchweek 11 · Playable Official Session</div>
-          <button class="console-btn console-btn-gold" id="btn-hub-play-official" type="button">
+          <div class="sp-matchup" id="hub-next-matchup">Checking fixtures…</div>
+          <div class="sp-meta" id="hub-next-meta">Premier League · Parallel Season</div>
+          <button class="console-btn console-btn-gold" id="btn-hub-play-official" disabled type="button">
             PLAY OFFICIAL MATCH ▶
           </button>
         </div>
@@ -361,8 +361,8 @@
           <button class="season-tab active" data-stab="fixtures" type="button">MATCHDAY &amp; FIXTURES</button>
           <button class="season-tab" data-stab="cup" type="button">FA PARALLEL CUP</button>
           <button class="season-tab" data-stab="standings" type="button">LEAGUE TABLE</button>
-          <button class="season-tab" data-stab="scorers" type="button">PLAYER STATS (INH + EARN)</button>
-          <button class="season-tab" data-stab="commissioner" type="button">WORLD &amp; COMMISSIONER</button>
+          <button class="season-tab" data-stab="scorers" type="button">PLAYER STATS</button>
+          <button class="season-tab" data-stab="commissioner" type="button">COMMISSIONER</button>
         </div>
 
         <div class="season-world-picker">
@@ -371,6 +371,7 @@
         </div>
       </div>
 
+      <div id="season-feed" role="status" class="season-meta-note" hidden></div>
       <div id="honours-strip" class="honours-banner" hidden></div>
 
       <!-- SUB-VIEW A: FIXTURES -->
@@ -379,6 +380,7 @@
           <div class="comp-pills" id="comp-filter-pills">
             <button class="comp-pill active" data-comp="all" type="button">ALL COMPETITIONS</button>
             <button class="comp-pill" data-comp="upcoming" type="button">LIVE &amp; UPCOMING</button>
+            <button class="comp-pill" data-comp="results" type="button">REAL RESULTS</button>
             <button class="comp-pill" data-comp="league" type="button">PREMIER LEAGUE</button>
             <button class="comp-pill" data-comp="knockout" type="button">FA PARALLEL CUP</button>
           </div>
@@ -407,7 +409,7 @@
         <div class="cup-header-bar">
           <div>
             <h2 class="pane-h2" id="world-name">PREMIER LEAGUE 2026/27</h2>
-            <p class="pane-sub">Projected strictly from League stage results · Inherited 2026/27 Premier League baseline + Earned 5v5 points</p>
+            <p class="pane-sub">Parallel results and points compared with confirmed Premier League scores</p>
           </div>
           <button class="console-btn console-btn-gold" id="btn-rollover-season" type="button">
             COMPLETE SEASON &amp; ROLLOVER →
@@ -426,6 +428,7 @@
                 <th>INHERITED</th>
                 <th>EARNED</th>
                 <th>TOTAL PTS</th>
+                <th>REAL PTS</th>
                 <th>VS REAL</th>
               </tr>
             </thead>

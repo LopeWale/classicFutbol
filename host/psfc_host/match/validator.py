@@ -128,7 +128,9 @@ class MatchSessionService:
                     "snapshot": existing_snap["snapshot"],
                 }
 
-        rep = self.store.represented_clubs(world_id)
+        rep = self.store.represented_clubs(
+            world_id, league_round=fx["round"] if fx["stage"] == "league" else None,
+        )
         if home_controller is None:
             home_controller = (
                 {"kind": "Human"}
@@ -262,7 +264,14 @@ class MatchSessionService:
         input_log: dict[str, Any],
     ) -> dict[str, Any]:
         """Execute `psfc-replay verify` against a frozen snapshot and recorded input log."""
-        replay_bin = self._bin()
+        try:
+            replay_bin = self._bin()
+        except FileNotFoundError:
+            from .wasm_verifier import verify
+            try:
+                return verify(snapshot, input_log)
+            except ValueError as exc:
+                raise ReplayValidationError(str(exc)) from exc
         with tempfile.TemporaryDirectory(prefix="psfc_verify_") as tmpdir:
             snap_path = Path(tmpdir) / "snapshot.json"
             inp_path = Path(tmpdir) / "inputs.json"

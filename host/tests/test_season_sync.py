@@ -1,0 +1,217 @@
+"""Negative cases for the automatic Premier League feed. No network required."""
+import pytest
+from fastapi.testclient import TestClient
+
+from psfc_host.api.app import create_app
+from psfc_host.ingest import premier_league as pl
+from psfc_host.seed import DEFAULT_WORLD_ID
+
+ROOT = f"/api/worlds/{DEFAULT_WORLD_ID}"
+
+
+def test_only_final_unrepresented_matches_count_once(tmp_path, monkeypatch):
+    client = TestClient(create_app(db_path=tmp_path / "season.db"))
+    baseline = client.get(ROOT + "/overview").json()
+    schedule = {
+        ("hull", "brighton"): (1, 11, "2026-11-22T14:00:00Z", "final", [0, 2]),
+        ("liverpool", "man-utd"): (2, 11, "2026-11-22T16:30:00Z", "final", [1, 3]),
+        ("brentford", "everton"): (3, 11, "2026-11-23T20:00:00Z", "provisional", [1, 2]),
+        ("arsenal", "coventry"): (4, 1, "2026-08-21T19:00:00Z", "final", [0, 9]),
+        ("man-city", "arsenal"): (5, 31, "2027-04-01T14:00:00Z", "scheduled", None),
+        ("liverpool", "chelsea"): (6, 34, "2027-05-01T14:00:00Z", "scheduled", None),
+    }
+    calls = []
+    def fetch():
+        calls.append(True)
+        return "test", schedule
+    monkeypatch.setattr(pl, "fetch_schedule", fetch)
+    assert client.post("/api/worlds/other/sync-season").status_code == 409
+    assert not calls
+    result = client.post(ROOT + "/sync-season").json()
+    assert result["ongoing"]["fix-mw11-bre-eve"]["state"] == "provisional"
+    assert client.post(ROOT + "/sync-season").json() == result
+    assert len(calls) == 1
+    data = client.get(ROOT + "/overview").json()
+    fixtures = {f["id"]: f for f in data["fixtures"]}
+    assert len(fixtures) == len(baseline["fixtures"]) + 1
+    assert fixtures["fix-mw15-liv-che"]["round"] == 34
+    assert fixtures["fix-mw31-mci-ars"]["result_source"] == "played_vs_cpu"
+    assert fixtures["fix-mw11-hul-bha"]["accepted_away_goals"] == 2
+    assert fixtures["fix-mw11-liv-mun"]["accepted_home_goals"] is None
+    assert fixtures["fix-mw11-liv-mun"]["real_away_goals"] == 3
+    assert fixtures["fix-mw11-bre-eve"]["real_home_goals"] is None
+    assert fixtures["fix-mw1-ars-cov"]["accepted_home_goals"] == 3
+    old = {x["club_id"]: x for x in baseline["standings"]}
+    new = {x["club_id"]: x for x in data["standings"]}
+    assert new["man-utd"]["points"] == old["man-utd"]["points"]
+    assert new["man-utd"]["real_reference_points"] == old["man-utd"]["real_reference_points"] + 3
+    assert new["brighton"]["points"] == old["brighton"]["points"] + 3
+    # Retry after a cold start. No second fixture, proposal or points.
+    again = TestClient(create_app(db_path=tmp_path / "season.db"))
+    again.post(ROOT + "/sync-season")
+    assert again.get(ROOT + "/overview").json()["total_events"] == data["total_events"]
+
+
+def test_late_fixtures_use_takeover_round_for_points(monkeypatch):
+    client = TestClient(create_app(db_path=":memory:"))
+    assert client.post(ROOT + "/assignments", json={
+        "club_id": "chelsea", "participant_id": "part-che", "display_name": "Chris",
+        "effective_from_round": 30,
+    }).status_code == 200
+    before = client.get(ROOT + "/overview").json()
+    schedule = {
+        ("chelsea", "man-city"): (1, 13, "2026-12-05T15:00:00Z", "final", [2, 1]),
+        ("man-city", "chelsea"): (2, 30, "2027-03-20T15:00:00Z", "final", [0, 2]),
+    }
+    monkeypatch.setattr(pl, "fetch_schedule", lambda: ("test", schedule))
+    client.post(ROOT + "/sync-season").raise_for_status()
+    after = client.get(ROOT + "/overview").json()
+    fixtures = {f["id"]: f for f in after["fixtures"]}
+    assert fixtures["fix-mw13-che-mci"]["accepted_home_goals"] == 2
+    assert fixtures["fix-mw30-mci-che"]["result_source"] == "played_vs_cpu"
+    assert fixtures["fix-mw30-mci-che"]["accepted_away_goals"] is None
+    old = next(x for x in before["standings"] if x["club_id"] == "chelsea")
+    new = next(x for x in after["standings"] if x["club_id"] == "chelsea")
+    assert new["points"] == old["points"] + 3
+
+    # A second, earlier takeover refreshes open fixtures without moving Chelsea's boundary.
+    client.post(ROOT + "/assignments", json={
+        "club_id": "man-city", "participant_id": "part-mci", "display_name": "Morgan",
+        "effective_from_round": 14,
+    }).raise_for_status()
+    fixtures = {f["id"]: f for f in client.get(ROOT + "/overview").json()["fixtures"]}
+    assert fixtures["fix-mw15-liv-che"]["result_source"] == "imported"
+    assert fixtures["fix-mw30-mci-che"]["result_source"] == "played_vs_friend"
+
+
+def test_unavailable_provider_preserves_saved_world(monkeypatch):
+    client = TestClient(create_app(db_path=":memory:"))
+    before = client.get(ROOT + "/overview").json()
+    def fail():
+        raise TimeoutError()
+    monkeypatch.setattr(pl, "fetch_schedule", fail)
+    assert client.post(ROOT + "/sync-season").json() == {"available": False}
+    assert client.get(ROOT + "/overview").json()["fixtures"] == before["fixtures"]
+
+
+def test_mirrors_cannot_decide_disputed_score(monkeypatch):
+    def mirror(url):
+        if url == pl.FPL:
+            raise OSError()
+        return {"agreed": 1, "disputed": url}
+    monkeypatch.setattr(pl, "read_feed", mirror)
+    assert pl.fetch_schedule()[1] == {"agreed": 1}
+
+
+@pytest.mark.parametrize("bad", [
+    {"team_a": 1}, {"team_a": 3}, {"code": 999}, {"kickoff_time": "2025-09-01T10:00:00Z"},
+    {"finished": True}, {"started": True, "team_h_score": -1, "team_a_score": 2},
+])
+def test_invalid_schedule_rejected_before_import(bad, monkeypatch):
+    monkeypatch.setattr(pl, "utc_now_iso", lambda: "2026-12-01T00:00:00Z")
+    pairs = [(i, j) for i in pl.CLUBS for j in pl.CLUBS if i != j]
+    rows = [dict(team_h=h, team_a=a, code=2645195+i, event=1, kickoff_time="2026-09-01T10:00:00Z",
+                 started=False, finished=False, finished_provisional=False)
+            for i, (h, a) in enumerate(pairs)]
+    assert len(pl.normalize(rows)) == 380
+    rows[0].update(bad)
+    with pytest.raises(ValueError):
+        pl.normalize(rows)
+
+
+def test_postgres_workers_keep_points_and_reject_stale_writes(monkeypatch):
+    import os
+    import uuid
+    import psycopg
+    from psfc_host.ledger.postgres import WorldSnapshots
+
+    url = os.getenv("PSFC_TEST_DATABASE_URL")
+    if not url:
+        pytest.skip("Requires a disposable PostgreSQL database")
+    branch = "test-" + uuid.uuid4().hex
+    monkeypatch.delenv("PSFC_DB_PATH", raising=False)
+    monkeypatch.setenv("PSFC_DATABASE_URL", url)
+    monkeypatch.setenv("VERCEL_ENV", "preview")
+    monkeypatch.setenv("VERCEL_GIT_COMMIT_REF", branch)
+    snapshots = WorldSnapshots(url, "preview/" + branch)
+    first = TestClient(create_app())
+    before = first.get(ROOT + "/overview").json()
+    revision, stale = snapshots.load(b"")
+    try:
+        monkeypatch.setattr(pl, "fetch_schedule", lambda: ("test", {
+            ("chelsea", "man-city"): (1, 13, "2026-12-05T15:00:00Z", "final", [2, 1]),
+        }))
+        assert first.post(ROOT + "/sync-season").json()["available"]
+        assert not snapshots.save(revision, stale)
+        second = TestClient(create_app())
+        assert second.post(ROOT + "/sync-season").json()["available"]
+        after = second.get(ROOT + "/overview").json()
+        def points(data):
+            return next(row["points"] for row in data["standings"] if row["club_id"] == "chelsea")
+        assert points(after) == points(before) + 3
+    finally:
+        stale.close()
+        with psycopg.connect(url) as db:
+            db.execute("DELETE FROM psfc_world_snapshot WHERE name=%s", (snapshots.name,))
+
+
+def test_reschedule_crosses_takeover_boundary_in_both_directions(monkeypatch):
+    client = TestClient(create_app(db_path=":memory:"))
+    client.post(ROOT + "/assignments", json={
+        "club_id": "chelsea", "participant_id": "part-che", "display_name": "Chris",
+        "effective_from_round": 30,
+    }).raise_for_status()
+    monkeypatch.setattr(pl, "fetch_schedule", lambda: ("test", {
+        ("liverpool", "chelsea"): (1, 30, "2027-03-20T15:00:00Z", "final", [2, 1]),
+        ("arsenal", "man-city"): (2, 10, "2026-11-07T15:00:00Z", "final", [0, 2]),
+    }))
+    client.post(ROOT + "/sync-season").raise_for_status()
+    fixtures = {f["id"]: f for f in client.get(ROOT + "/overview").json()["fixtures"]}
+    assert fixtures["fix-mw15-liv-che"]["result_source"] == "played_vs_cpu"
+    assert fixtures["fix-mw15-liv-che"]["accepted_home_goals"] is None
+    assert fixtures["fix-mw12-ars-mci"]["accepted_away_goals"] == 2
+
+
+def test_disputed_stats_keep_score_but_cannot_credit_a_player(monkeypatch):
+    stats = [{"identifier": k, "h": [], "a": []} for k in pl.STAT_TYPES]
+    goals = stats[0]["h"]
+    goals.extend([{"element": 12, "value": 1}, {"element": 99001, "value": 1}])
+    events = pl._player_events(stats, [2, 0])
+    assert events == (("Goal", "ars-fwd-1"),)
+    assert pl._player_events(stats, [1, 0]) is None
+    goals[1]["element"] = 12
+    assert pl._player_events(stats, [2, 0]) is None
+    row = (1, 1, "2026-09-01T15:00:00Z", "final", [2, 0])
+    def mirror(url):
+        if url == pl.FPL:
+            raise OSError()
+        return {"fixture": (*row, events if url == pl.MIRRORS[0] else ())}
+    monkeypatch.setattr(pl, "read_feed", mirror)
+    assert pl.fetch_schedule()[1]["fixture"] == (*row, None)
+
+
+def test_feed_events_replace_demo_stats_once_and_skip_human_results():
+    from psfc_host.ledger.projections import project_player_stats
+    from psfc_host.seed import ensure_demo_world
+
+    store = pl.WorldLedgerStore()
+    cat = pl.ClubCatalogue()
+    ensure_demo_world(store, cat)
+    def totals():
+        return {p["footballer_id"]: p["inherited"] for p in
+                project_player_stats(store.list_events(DEFAULT_WORLD_ID), cat.active_footballers())}
+    before = totals()
+    schedule = {
+        ("arsenal", "coventry"): (1, 1, "2026-08-21T19:00:00Z", "final", [3, 0],
+                                  (("Goal", "ars-fwd-1"),) * 3),
+        ("man-city", "arsenal"): (2, 31, "2027-04-01T14:00:00Z", "final", [0, 3],
+                                   (("Goal", "ars-fwd-1"),) * 3),
+    }
+    pl.apply_schedule(store, cat, "test", schedule)
+    first = store.list_events(DEFAULT_WORLD_ID)
+    pl.apply_schedule(store, cat, "test", schedule)
+    assert first == store.list_events(DEFAULT_WORLD_ID)
+    assert [e["aggregate_id"] for e in first if e["type"] == "league_stats_verified"] == ["fix-mw1-ars-cov"]
+    after = totals()
+    assert sum(p["goals"] for p in before.values()) == sum(p["goals"] for p in after.values())
+    assert after["ars-fwd-1"]["goals"] > before["ars-fwd-1"]["goals"]

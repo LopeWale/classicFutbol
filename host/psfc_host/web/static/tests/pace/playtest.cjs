@@ -1,9 +1,9 @@
 // Exercise the visible menus and real match clock with no diagnostic hooks.
-// Usage: CHROMIUM_PATH=/usr/bin/chromium node playtest.cjs 8787 [screenshot-directory]
+// Usage: CHROMIUM_PATH=/usr/bin/chromium node playtest.cjs 8787 [screenshot-directory] [format=5v5]
 const { chromium } = require("playwright");
 const assert = require("node:assert/strict");
 const path = require("node:path");
-const [port = "8787", output] = process.argv.slice(2);
+const [port = "8787", output, format = "5v5"] = process.argv.slice(2);
 
 (async () => {
   const browser = await chromium.launch({
@@ -50,8 +50,9 @@ const [port = "8787", output] = process.argv.slice(2);
     await tap("Enter");
     await page.getByText("EXHIBITION MATCH", { exact: true }).first().waitFor();
     await tap("Enter");
-    await page.click("#pm-fmt-next");
-    assert.match(await page.innerText("#pm-fmt-val"), /11v11/);
+    assert.match(await page.innerText("#pm-fmt-val"), /5v5/);
+    if (format === "11v11") await page.click("#pm-fmt-next");
+    assert.ok((await page.innerText("#pm-fmt-val")).includes(format));
     await wait(500);
     await shot("setup");
     const bar = await page.locator("#screen-prematch footer").boundingBox();

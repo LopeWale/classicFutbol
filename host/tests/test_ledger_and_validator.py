@@ -551,3 +551,65 @@ def test_browser_wasm_client_routes_serve_bundle() -> None:
     r_wasm = client.get("/wasm/psfc_wasm.wasm")
     assert r_wasm.status_code == 200
     assert r_wasm.content[:4] == b"\x00asm"
+
+
+def test_serverless_verifier_rejects_altered_input_and_stale_checkpoint(monkeypatch):
+    from psfc_host.match import validator
+    snapshot = ClubCatalogue().build_fixture_snapshot(
+        "wasm-verify", "man-utd", "arsenal", seed=33, format_name="5v5", half_duration_ticks=120,
+    )
+    log = _simulate_frames_for_snapshot(snapshot)
+    service = validator.MatchSessionService(WorldLedgerStore(), ClubCatalogue())
+    def missing():
+        raise FileNotFoundError()
+    monkeypatch.setattr(validator, "resolve_replay_binary", missing)
+    report = service.run_replay_verifier(snapshot, dict(log, claimed_score=[99, 99]))
+    assert report["finished"] and report["score"] == log["claimed_score"]
+    for changes in ({"frames_hex": "00" * (60 * 16) + log["frames_hex"][60 * 32:]},
+                    {"claimed_final_hash_hex": "bad"},
+                    {"hash_checkpoints": [{"tick": 60, "hash_hex": "bad"}]},
+                    {"frames_hex": log["frames_hex"][:-1]}):
+        with pytest.raises(validator.ReplayValidationError):
+            service.run_replay_verifier(snapshot, {**log, **changes})
+
+
+def test_official_finish_on_cold_workers_ignores_false_score_and_retry(monkeypatch):
+    import os
+    import uuid
+    import psycopg
+    from psfc_host.match import validator
+
+    url = os.getenv("PSFC_TEST_DATABASE_URL")
+    if not url:
+        pytest.skip("Requires a disposable PostgreSQL database")
+    branch = "test-" + uuid.uuid4().hex
+    monkeypatch.delenv("PSFC_DB_PATH", raising=False)
+    monkeypatch.setenv("PSFC_DATABASE_URL", url)
+    monkeypatch.setenv("VERCEL_ENV", "preview")
+    monkeypatch.setenv("VERCEL_GIT_COMMIT_REF", branch)
+
+    def missing():
+        raise FileNotFoundError()
+    monkeypatch.setattr(validator, "resolve_replay_binary", missing)
+    try:
+        opened = TestClient(create_app()).post(
+            "/api/fixtures/fix-mw23-mun-liv/sessions",
+            json={"actor_id": "part-alex", "format_name": "5v5", "half_duration_ticks": 360},
+        )
+        opened.raise_for_status()
+        snapshot = opened.json()["snapshot"]
+        endpoint = f"/api/sessions/{opened.json()['session_id']}/complete"
+        log = _simulate_frames_for_snapshot(snapshot)
+        payload = {**log, "claimed_score": [99, 0]}
+        damaged = {**payload, "claimed_final_hash_hex": "deadbeef00000000"}
+        assert TestClient(create_app()).post(endpoint, json=damaged).status_code == 422
+        accepted = TestClient(create_app()).post(endpoint, json=payload)
+        accepted.raise_for_status()
+        result = accepted.json()["accepted_result"]
+        assert [result["home_goals"], result["away_goals"]] == log["claimed_score"]
+        duplicate = TestClient(create_app()).post(endpoint, json=payload).json()
+        assert duplicate["idempotent_duplicate"]
+        assert duplicate["accepted_result"] == result
+    finally:
+        with psycopg.connect(url) as db:
+            db.execute("DELETE FROM psfc_world_snapshot WHERE name=%s", ("preview/" + branch,))
