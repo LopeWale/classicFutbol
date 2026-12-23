@@ -113,6 +113,14 @@ async function ladder(browser) {
       e.viewMode = "match";
       e.broadcastActive = false;
       out.halfRefresh = run(120, lv => lv < 4 ? 33.3 : 16.7);
+      // Both loads have a 33 ms p90. The first one ignores detail changes,
+      // then the match drops to 30 fps. Turning off post effects recovers
+      // only 50 fps, so the retry must continue until shadows are off too.
+      out.changedLoad = run(120, (lv, t, i) => {
+        if (t < 20000) return i % 8 === 0 ? 33.3 : 16.7;
+        return lv < 3 || (lv === 3 && i % 5 === 0) ? 33.3 : 16.7;
+      });
+      out.cappedMatch = run(120, () => 33.3);
       out.partial = run(120, (lv, t, i) => lv < 4 || i % 5 === 0 ? 33.3 : 16.7);
       out.sparse = run(120, (lv, t, i) => lv === 0 && i % 22 === 0 ? 33.3 : 16.7);
       out.isolated = run(120, (lv, t, i) => i % 300 === 299 ? 33.3 : 16.7);
@@ -131,6 +139,8 @@ async function ladder(browser) {
     });
     const tag = `dpr ${dpr}`;
     check(`${tag}: live play escapes a 30 fps plateau and holds`, res.halfRefresh.level === 4 && res.halfRefresh.changes <= 4, JSON.stringify(res.halfRefresh));
+    check(`${tag}: a later 30 fps plateau can escape an earlier failed reduction`, res.changedLoad.level === 4, JSON.stringify(res.changedLoad));
+    check(`${tag}: a fixed 30 Hz match does not continually resize`, res.cappedMatch.level === 0 && res.cappedMatch.changes <= 7, JSON.stringify(res.cappedMatch));
     check(`${tag}: 50 fps is not mistaken for a 30 Hz cap`, res.partial.level === 4, JSON.stringify(res.partial));
     check(`${tag}: repeated missed refreshes below p90 are handled`, res.sparse.changes === 1, JSON.stringify(res.sparse));
     check(`${tag}: no graphics churn for isolated misses or a short burst`, !res.isolated.changes && !res.burst.changes);
