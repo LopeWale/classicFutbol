@@ -361,6 +361,7 @@
           <button class="season-tab active" data-stab="fixtures" type="button">MATCHDAY &amp; FIXTURES</button>
           <button class="season-tab" data-stab="cup" type="button">FA PARALLEL CUP</button>
           <button class="season-tab" data-stab="standings" type="button">LEAGUE TABLE</button>
+          <button class="season-tab" data-stab="football" type="button">NEWS &amp; CUPS</button>
           <button class="season-tab" data-stab="scorers" type="button">PLAYER STATS</button>
           <button class="season-tab" data-stab="commissioner" type="button">COMMISSIONER</button>
         </div>
@@ -389,6 +390,31 @@
         <div class="season-fixtures-grid" id="fixture-list"></div>
       </div>
 
+      <div class="season-pane" id="spane-football" hidden>
+        <div class="season-filter-bar">
+          <h2 class="pane-h2">REAL FOOTBALL</h2>
+          <select id="football-feed" aria-label="News or competition" class="console-select">
+            <option value="news" data-slug="eng.1">Premier League news</option>
+            <option value="fa-cup" data-slug="eng.fa">FA Cup</option>
+            <option value="league-cup" data-slug="eng.league_cup">EFL Cup</option>
+            <option value="champions-league" data-slug="uefa.champions">UEFA Champions League</option>
+            <option value="europa-league" data-slug="uefa.europa">UEFA Europa League</option>
+            <option value="conference-league" data-slug="uefa.europa.conf">UEFA Conference League</option>
+          </select>
+          <select id="football-month" aria-label="Competition month" class="console-select" hidden></select>
+        </div>
+        <p class="pane-sub">These scores and headlines are for comparison. Your parallel cup follows your results.</p>
+        <div class="season-filter-bar">
+          <span id="football-status" class="season-meta-note" role="status"></span>
+          <a id="football-source" class="season-meta-note" target="_blank" rel="noopener noreferrer">Open on ESPN ↗</a>
+        </div>
+        <div class="football-list" id="football-items"></div>
+        <div id="football-recent">
+          <h3 class="pane-h2">LATEST CONFIRMED LEAGUE RESULTS</h3>
+          <div class="football-list" id="football-finals"></div>
+        </div>
+      </div>
+
       <!-- SUB-VIEW B: FA PARALLEL CUP BRACKET -->
       <div class="season-pane" id="spane-cup" hidden>
         <div class="cup-header-bar">
@@ -409,8 +435,12 @@
         <div class="cup-header-bar">
           <div>
             <h2 class="pane-h2" id="world-name">PREMIER LEAGUE 2026/27</h2>
-            <p class="pane-sub">Parallel results and points compared with confirmed Premier League scores</p>
+            <p class="pane-sub" id="table-note">Parallel results and points compared with confirmed Premier League scores</p>
           </div>
+          <select id="league-view" aria-label="League table" class="console-select">
+            <option value="parallel">Parallel standings</option>
+            <option value="real">Real standings</option>
+          </select>
           <button class="console-btn console-btn-gold" id="btn-rollover-season" type="button">
             COMPLETE SEASON &amp; ROLLOVER →
           </button>
@@ -428,11 +458,19 @@
                 <th>INHERITED</th>
                 <th>EARNED</th>
                 <th>TOTAL PTS</th>
+                <th>REAL POS</th>
                 <th>REAL PTS</th>
                 <th>VS REAL</th>
               </tr>
             </thead>
             <tbody id="standings-tbody"></tbody>
+          </table>
+          <table class="console-table" id="real-table" hidden>
+            <thead><tr>
+              <th>POS</th><th>CLUB</th><th>P</th><th>W</th><th>D</th><th>L</th>
+              <th>GF</th><th>GA</th><th>GD</th><th>PTS</th>
+            </tr></thead>
+            <tbody id="real-standings"></tbody>
           </table>
         </div>
       </div>

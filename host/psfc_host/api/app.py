@@ -24,6 +24,7 @@ from psfc_host.community.cartridge import CartridgeSyncService
 from psfc_host.competition.engine import CompetitionEngine
 from psfc_host.ingest.adapters import ProviderFeedAdapter
 from psfc_host.ingest.premier_league import SeasonSync
+from psfc_host.ingest.football_updates import FEEDS, FootballUpdates
 from psfc_host.ingest.proposal_gate import ProposalGate
 from psfc_host.ledger.projections import project_player_stats, project_standings
 from psfc_host.ledger.store import WorldLedgerStore
@@ -356,7 +357,7 @@ def create_app(
 
         @app.middleware("http")
         async def persistent_world(request, call_next):
-            if not request.url.path.startswith("/api/") or request.url.path in ("/api/health", "/api/build"):
+            if not request.url.path.startswith("/api/") or request.url.path in ("/api/health", "/api/build", "/api/football-updates"):
                 return await call_next(request)
             token = state_holder.current.set({})
             store = None
@@ -490,6 +491,18 @@ def create_app(
         gate: ProposalGate = state_holder["gate"]
         return {"world_id": world_id, "proposals": gate.list_proposals(world_id)}
 
+    football_updates = FootballUpdates()
+
+    @app.get("/api/football-updates")
+    def get_football_updates(feed: str, month: str = "") -> dict[str, Any]:
+        if feed not in FEEDS:
+            raise HTTPException(status_code=404, detail="Unknown competition")
+        if feed == "news":
+            month = ""
+        elif month not in {f"2026-{m:02d}" for m in range(7, 13)} | {f"2027-{m:02d}" for m in range(1, 7)}:
+            raise HTTPException(status_code=400, detail="Select a month of the 2026/27 season")
+        return football_updates.get(feed, month)
+
     season_sync = SeasonSync()
 
     @app.post("/api/worlds/{world_id}/sync-season")
@@ -545,6 +558,7 @@ def create_app(
             "rosters": rosters,
             "assignments": assignments,
             "standings": standings_proj["standings"],
+            "real_standings": standings_proj["real_standings"],
             "players": player_stats[:25],
             "fixtures": fixtures,
             "appointments": appointments.list_appointments(world_id)[:12],
