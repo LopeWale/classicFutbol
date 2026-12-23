@@ -3290,7 +3290,7 @@ function applyWorldFootPin(
   return w;
 }
 
-function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
+function animateFootballerActor(actor, state, dt, nowSec, particleSystem, strideDt = dt) {
   const {
     wx,
     wy,
@@ -3721,8 +3721,11 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem) {
   const dirStrideLen = gaitCycleLength(speed, backBlend, strafeRatio);
   actor.gaitDuty = gaitDutyFactor(speed, backBlend, strafeRatio);
   if (speed > 0.04) {
+    // Follow the distance actually displayed, even after a late frame.
+    // Limit separation pushes to running speed and ignore jumps on cuts.
+    const travel = discontinuousMove ? speed * dt : Math.min(frameJumpDist, speed * strideDt);
     actor.stridePhase =
-      (actor.stridePhase + ((speed * dt) / Math.max(0.55, dirStrideLen)) * Math.PI * 2) %
+      (actor.stridePhase + (travel / Math.max(0.55, dirStrideLen)) * Math.PI * 2) %
       (Math.PI * 2);
   } else if (pivotWeight > 0.02) {
     actor.stridePhase = (actor.stridePhase + Math.abs(yawRate) * 1.45 * dt) % (Math.PI * 2);
@@ -7427,11 +7430,14 @@ export class ClassicFifa3DEngine {
   // Input and tick work before this call can take a different time each frame.
   renderFrame(currPacked, replayOpts = null, prevPacked = null, alpha = 1.0, liveInput = false, now = performance.now()) {
     const nowSec = now * 0.001;
-    const dt = Math.min(0.05, Math.max(0.002, (now - this.lastTime) / 1000));
+    const elapsed = Math.max(0.002, (now - this.lastTime) / 1000);
+    const dt = Math.min(0.05, elapsed);
     this.lastTime = now;
     // Replays advance at half speed. Keep steps, strikes and ball spin
     // in time with playback while the camera still responds in real time.
-    const motionDt = dt * (replayOpts?.playbackRate ?? 1);
+    const playbackRate = replayOpts?.playbackRate ?? 1;
+    const motionDt = dt * playbackRate;
+    const strideDt = elapsed * playbackRate;
 
     this.particles.step(dt);
 
@@ -7826,7 +7832,7 @@ export class ClassicFifa3DEngine {
         pose.oppWorldDy = oppWorldDy;
         pose.celebrating = celebrating;
         pose.teleported = teleported;
-        animateFootballerActor(actor, pose, motionDt, nowSec, replayOpts?.active ? null : this.particles);
+        animateFootballerActor(actor, pose, motionDt, nowSec, replayOpts?.active ? null : this.particles, strideDt);
         if (phase === 3 || phase === 5 || phase === 6) {
           actor.nameplate.visible = false;
         }

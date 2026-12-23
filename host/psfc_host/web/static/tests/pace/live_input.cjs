@@ -151,6 +151,11 @@ const { chromium } = require("playwright");
       const view = e.broadcast;
       const recovered = view.atlases.has(actor.bodyMesh.material.map.image) &&
         view.meshes.has(actor.distantBody.userData.broadcastIndex);
+      const meshFormats = [actor.closeBody.index.array, actor.distantBody.index.array,
+        actor.distantBody.userData.broadcastIndex, actor.distantBody.userData.smallIndex].map(indices => {
+        const model = view.meshes.get(indices);
+        return [model.skinIndex.constructor.name, model.projectedBones?.length === actor.bodyMesh.skeleton.boneMatrices.length];
+      });
       const original = view.turf.slice();
       const base = view.baseTurf;
       for (const mode of ["rain", "day", e.weatherMode]) view.preparePitch(e.stadiumData, mode);
@@ -210,6 +215,26 @@ const { chromium } = require("playwright");
       const halfStride = strideAt(0.5);
       present();
       const orbit = e.broadcastActive;
+      // A five-tick gap covers half a metre at 6 m/s. The pose springs
+      // cap their delta at 50 ms, but the stride must cover the full step.
+      const runStride = gaps => {
+        actor.hasPrevPos = false;
+        actor.interpOffX = actor.interpOffY = 0;
+        let x = 0;
+        for (const ticks of [0, ...gaps]) {
+          x += 100 * ticks;
+          prev[b+4] = x - 100;
+          curr[b+4] = x;
+          e.renderFrame(curr, null, prev, 0, true, e.lastTime + step * Math.max(1, ticks));
+          if (!x) actor.stridePhase = 0;
+        }
+        return actor.stridePhase;
+      };
+      const fiveSteps = runStride([1, 1, 1, 1, 1]);
+      const lateStep = runStride([5]);
+      const heldStep = runStride([5, 0]);
+      prev[b+4] = 0;
+      curr[b+4] = 100;
       const cuts = [];
       for (const side of [0, 1]) {
         e.cameraMode = "pro";
@@ -458,7 +483,7 @@ const { chromium } = require("playwright");
       pose();
       const resetCount = keeper.saveStaleCount;
       const keeperClock = [firstCount, stillCount, repaintedCount, resetCount];
-      return { keeperClock, runError, ballError, windup, releaseFoot, contactReach, padShot, padRelease, fakeShot, lateShot, doubleTap, jitter, lastTick, playbackTick, resumeTick, stride, halfStride, orbit, cuts, culled, prepared, recovered, rounded, highHz, fast, suspend, weatherRestored, logLength, sizes, release, sequentialKeys, simultaneousKeys, separated, disconnected, resumed, power, wire, setting, occlusion, visible, restartGuide, coverage, projectionError, restored, start, middle, phase, catchupPolls, catchupTicks, motion, ball, restart, distant, close };
+      return { meshFormats, fiveSteps, lateStep, heldStep, keeperClock, runError, ballError, windup, releaseFoot, contactReach, padShot, padRelease, fakeShot, lateShot, doubleTap, jitter, lastTick, playbackTick, resumeTick, stride, halfStride, orbit, cuts, culled, prepared, recovered, rounded, highHz, fast, suspend, weatherRestored, logLength, sizes, release, sequentialKeys, simultaneousKeys, separated, disconnected, resumed, power, wire, setting, occlusion, visible, restartGuide, coverage, projectionError, restored, start, middle, phase, catchupPolls, catchupTicks, motion, ball, restart, distant, close };
     });
     const { rounded, highHz, fast, ...details } = result;
     console.log(details);
@@ -476,6 +501,11 @@ const { chromium } = require("playwright");
     assert.equal(result.playbackTick, result.lastTick - 178, "replay wrapped out of order");
     assert.equal(result.resumeTick, result.lastTick + 1, "replay changed the live clock");
     assert.ok(result.orbit, "orbit replay fell through to software WebGL");
+    assert.ok(result.fiveSteps > 0 && Math.abs(result.fiveSteps - result.lateStep) < 1e-6,
+      "stride fell behind a runner after a five-tick display gap");
+    assert.equal(result.heldStep, result.lateStep, "running legs advanced while the same position was displayed");
+    assert.deepEqual(result.meshFormats, Array(4).fill(["Uint16Array", true]),
+      "a camera change switched bone index types or allocated projection storage on first draw");
     assert.ok(result.stride > 0 && Math.abs(result.stride - 2 * result.halfStride) < 1e-6);
     assert.ok(result.cuts.every(Boolean), "lost the ball or controlled player after a camera cut");
     assert.ok(result.culled, "stale marker after culling");
