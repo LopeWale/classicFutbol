@@ -30,6 +30,18 @@ const { chromium } = require("playwright");
         axes: [0, 0, 0, 0],
         buttons: Array.from({ length: 17 }, () => ({ pressed: false, value: 0 })),
       };
+      const device = Object.assign(new EventTarget(), {
+        vendorId: 0x1209, productId: 0xf5fc, productName: "PSFC", opened: true,
+      });
+      Object.defineProperty(navigator, "hid", { value: Object.assign(new EventTarget(), {
+        requestDevice: async () => [device],
+      }) });
+      window.report = (ms, buttons, x) => {
+        const event = new Event("inputreport");
+        Object.defineProperty(event, "timeStamp", { value: performance.now() + ms });
+        event.data = new DataView(Uint8Array.of(x, 0, 0, 0, buttons, 0, 0, 0).buffer);
+        device.dispatchEvent(event);
+      };
       window.polls = 0;
       navigator.getGamepads = () => {
         window.polls++;
@@ -64,7 +76,7 @@ const { chromium } = require("playwright");
       document.querySelector("#btn-pm-kickoff").click();
     });
     await page.waitForFunction(() => !document.querySelector("#screen-match").hidden, null, wait);
-    const result = await page.evaluate(() => {
+    const result = await page.evaluate(async () => {
       const e = window.__psfcDiagnostics.engine3d;
       const step = 1000 / 60;
       const prepared = [...e.actors, e.refereeActor].every(actor => {
@@ -444,6 +456,101 @@ const { chromium } = require("playwright");
         frame(step);
         shotEdges.push(lastButtons() & 8);
       }
+      // Check the actual WASM log, including the first input after a camera cut.
+      const lastMove = () => {
+        wasm.sim_export_input_log_json();
+        const bytes = new Uint8Array(wasm.memory.buffer, wasm.wasm_output_ptr(), wasm.wasm_output_len());
+        const hex = JSON.parse(new TextDecoder().decode(bytes)).frames_hex.slice(-32);
+        return [0, 2].map(i => (parseInt(hex.slice(i, i+2), 16) << 24) >> 24);
+      };
+      const oldBasis = e.getInputBasis;
+      const rail = { rightX: 1, rightZ: 0, fwdX: 0, fwdZ: -1, basisKey: "rail" };
+      const pro = { rightX: 0, rightZ: 1, fwdX: 1, fwdZ: 0, basisKey: "pro:1" };
+      let basis = rail;
+      e.getInputBasis = () => basis;
+      frame(step);
+      const directed = [];
+      for (const button of [0, 1, 2, 3]) {
+        pad.axes[0] = -1;
+        press(button, true);
+        frame(step/2);
+        pad.axes[0] = 0;
+        press(button, false);
+        frame(step/2);
+        directed.push([...lastMove(), lastButtons() & 15]);
+        frame(step);
+        directed.push([...lastMove(), lastButtons() & 15]);
+      }
+      press(4, true);
+      press(5, true);
+      frame(step);
+      press(1, true);
+      pad.axes[0] = -1;
+      frame(step/2);
+      for (const i of [1, 4, 5]) press(i, false);
+      pad.axes[0] = 1;
+      frame(step/2);
+      const chord = [...lastMove(), lastButtons() & 0xa08];
+      pad.axes[0] = 0;
+      frame(step);
+      basis = pro;
+      pad.axes[1] = -1;
+      press(0, true);
+      frame(step);
+      const fresh = lastMove();
+      press(0, false);
+      basis = rail;
+      frame(step);
+      const held = lastMove();
+      basis = pro;
+      pad.axes[1] = 0;
+      pad.axes[0] = 1;
+      frame(step);
+      const turned = lastMove();
+      pad.axes[0] = 0;
+      basis = rail;
+      frame(step);
+      press(1, true);
+      const untimed = stalledKeys([]);
+      press(1, false);
+      frame(step);
+      e.getInputBasis = oldBasis;
+      // A very slow catch-up used to break out before polling the newest
+      // report. Inject elapsed CPU time without making the test actually wait.
+      const clock = performance.now;
+      let reads = 0;
+      performance.now = () => clock() + (reads++ ? 160 : 0);
+      press(1, true);
+      const before = packed[0];
+      frame(step * 12);
+      performance.now = clock;
+      const overrun = [packed[0] - before, lastButtons() & 15];
+      press(1, false);
+      frame(step);
+      // The USB receiver can report both edges before Chrome draws again.
+      pad.connected = false;
+      document.getElementById("btn-pair-webhid").click();
+      await Promise.resolve();
+      // A newly connected pad has no previous sample for the first two ticks.
+      report(45, 2, 0);
+      const firstUsb = stalledKeys([]);
+      report(0, 0, 0);
+      frame(step);
+      report(20, 1, -127);
+      report(26, 0, 0);
+      const usb = stalledKeys([]);
+      report(2, 2, 127);
+      report(4, 0, 0);
+      frame(step);
+      const usbShot = [...lastMove(), lastButtons() & 15];
+      frame(step);
+      report(5, 2, -127);
+      report(10, 0, 0);
+      document.querySelector("#btn-hud-pause").click();
+      document.querySelector("#btn-hud-pause").click();
+      frame(step);
+      const afterPause = lastButtons() & 15;
+      const commands = { afterPause, directed, chord, fresh, held, turned, untimed, overrun, firstUsb, usb, usbShot };
       // Rounded 60 Hz timestamps must not alternate a frozen frame and
       // a double step. A real speed mismatch must still accumulate.
       const advance = ms => {
@@ -577,7 +684,7 @@ const { chromium } = require("playwright");
       pose();
       const resetCount = keeper.saveStaleCount;
       const keeperClock = [firstCount, stillCount, repaintedCount, resetCount];
-      return { lostPlay, shotEdges, meshFormats, fiveSteps, lateStep, heldStep, keeperClock, runError, ballError, windup, releaseFoot, contactReach, padShot, padRelease, fakeShot, lateShot, doubleTap, jitter, lastTick, playbackTick, resumeTick, stride, halfStride, orbit, cuts, culled, prepared, recovered, rounded, highHz, fast, suspend, weatherRestored, logLength, sizes, release, sequentialKeys, simultaneousKeys, separated, disconnected, resumed, power, wire, setting, occlusion, visible, restartGuide, coverage, projectionError, restored, start, middle, phase, catchupPolls, catchupTicks, motion, ball, restart, distant, close };
+      return { commands, lostPlay, shotEdges, meshFormats, fiveSteps, lateStep, heldStep, keeperClock, runError, ballError, windup, releaseFoot, contactReach, padShot, padRelease, fakeShot, lateShot, doubleTap, jitter, lastTick, playbackTick, resumeTick, stride, halfStride, orbit, cuts, culled, prepared, recovered, rounded, highHz, fast, suspend, weatherRestored, logLength, sizes, release, sequentialKeys, simultaneousKeys, separated, disconnected, resumed, power, wire, setting, occlusion, visible, restartGuide, coverage, projectionError, restored, start, middle, phase, catchupPolls, catchupTicks, motion, ball, restart, distant, close };
     });
     const { rounded, highHz, fast, ...details } = result;
     console.log(details);
@@ -586,6 +693,12 @@ const { chromium } = require("playwright");
     assert.equal(result.windup, 1);
     assert.equal(result.releaseFoot, result.windup, "strike switched feet after the backswing");
     assert.ok(result.contactReach > 0.1, "kicking foot was still behind the hips at release");
+    assert.deepEqual(result.commands, {
+      afterPause: 0,
+      directed: [1, 8, 4, 2].flatMap(bit => [[-127,0,bit], [0,0,0]]),
+      chord: [127,0,0xa08], fresh: [127,0], held: [127,0], turned: [0,127], untimed: [0,0,8],
+      overrun: [6,8], firstUsb: [0,0,8], usb: [0,1,0], usbShot: [127,0,8],
+    });
     assert.deepEqual(result.padShot, [0, 0, 8], "a new pad press was backdated");
     assert.deepEqual(result.padRelease, [8, 0, 0], "a pad release erased a previous tick");
     assert.deepEqual(result.lostPlay, [], "near touchline, restart or outlet outside the playable view");

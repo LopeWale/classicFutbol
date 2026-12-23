@@ -27,6 +27,20 @@ frame interval so missed refreshes affect the number. Run `realtime_probe.cjs` t
 browser frames and simulation ticks separately. A frame interval includes browser scheduling
 and rendering and does not measure physical controller-to-screen latency.
 
+### Direction and timing during a camera cut or a late frame
+
+The left stick supplies the kick direction. If a gamepad tap is sampled between two ticks,
+returning to neutral preserves the direction and overlapping kick modifiers for that tap.
+Steering again before the tick overrides the saved direction. Across a camera cut, a continuing
+run briefly retains its heading. A turn or a fresh input uses the new camera immediately.
+
+During catch-up, a pad without a usable timestamp applies its latest state on the last tick.
+A polling-only device cannot reveal a tap that starts and ends between browser polls. For a
+paired WebHID receiver the game also accepts timestamped button transitions, keeping up to
+64 changes per seat before dropping the oldest. Pausing or changing connected seats clears
+the queue. The browser input check uses synthetic controller reports and verifies the input
+words actually consumed by the WASM simulation.
+
 ### Local software rendering check
 
 Headless Chromium at 1280 × 720, pixel ratio 1, SwiftShader, automatic quality. Each run used

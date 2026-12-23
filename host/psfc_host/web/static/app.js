@@ -1106,6 +1106,22 @@ async function pairWebHidUsbReceiver() {
       dev.addEventListener("inputreport", (ev) => {
         const view = new Uint8Array(ev.data.buffer, ev.data.byteOffset, ev.data.byteLength);
         decodeWebHidReport(vPad, view);
+        vPad.timestamp = ev.timeStamp;
+        // Keep short USB taps even if both reports arrive between draws.
+        // Ignore unchanged reports and receivers already handled by Chrome.
+        let bits = 0;
+        for (let i = 0; i < vPad.buttons.length; i++) {
+          if (vPad.buttons[i].pressed) bits |= 1 << i;
+        }
+        if (bits === vPad.lastButtons) return;
+        vPad.lastButtons = bits;
+        if (currentScreen !== "match" || paused || replayActive) return;
+        const slot = connectedSlots.findIndex(p => p.index === vPad.index && p.id === vPad.id);
+        if (slot < 0) return;
+        const state = padEdges[slot] ??= { pending: new Set() };
+        const reports = state.reports ??= [];
+        if (reports.length >= 64) reports.shift();
+        reports.push({ at: ev.timeStamp, sample: readPhysicalGamepad(vPad) });
       });
       webHidPads.push(vPad);
     }
@@ -1499,8 +1515,8 @@ function promptFamilyForSlot(slot) {
  * radial deadzones and 0.0–1.0 analog trigger pressure.
  */
 function samplePhysicalGamepad(logicalSlot) {
-  if (!framePhysical) return readPhysicalGamepad(logicalSlot);
-  return framePhysical[logicalSlot] ??= readPhysicalGamepad(logicalSlot);
+  if (!framePhysical) return readPhysicalGamepad(getConnectedPads()[logicalSlot]);
+  return framePhysical[logicalSlot] ??= readPhysicalGamepad(getConnectedPads()[logicalSlot]);
 }
 
 // High-refresh displays can poll a whole button tap between two sim ticks.
@@ -1509,36 +1525,47 @@ function samplePhysicalGamepad(logicalSlot) {
 function latchPadPresses(deadline) {
   for (let i = 0; i < framePads.length; i++) {
     const phys = samplePhysicalGamepad(i);
-    // A newly reported controller state cannot apply to an earlier tick.
-    // Retain the last sampled values until the hardware timestamp. Pads
-    // without timestamps keep the original immediate sampling behavior.
-    if (!phys || phys.rawPad.timestamp > deadline) continue;
     const state = padEdges[i] ??= { pending: new Set() };
-    if (state.sample === phys) continue;
-    const previous = state.sample?.buttons;
-    const active = Math.hypot(Math.round(phys.rx * 127), Math.round(phys.ry * 127)) > 0.58 * 127;
-    if (active && !state.active) state.flick = { rx: phys.rx, ry: phys.ry };
-    state.active = active;
-    for (const key of Object.keys(phys.buttons)) {
-      if (key !== "start" && phys.buttons[key] && !previous?.[key]) {
-        // Preserve only overlapping edges. A released LB followed by Shoot
-        // must not become a chip, and held buttons must release immediately.
-        for (const old of state.pending) {
-          if (!phys.buttons[old]) state.pending.delete(old);
-        }
-        // A release and a re-press can both be sampled between ticks at
-        // 120 Hz. Send the release first so a low shot cannot become a hold.
-        if (key === controlProfile.attack.shoot && state.shotDown) state.repress = key;
-        state.pending.add(key);
-      }
+    const reports = state.reports;
+    while (reports?.length && reports[0].at <= deadline) {
+      latchPadSample(state, reports.shift().sample);
     }
-    state.sample = phys;
+    // A newly reported controller state cannot apply to an earlier tick.
+    // Without a hardware timestamp, we only know the input is current
+    // on this refresh. Applying it to earlier ticks overcharges new shots.
+    const stamp = phys?.rawPad.timestamp;
+    if (!phys || (deadline !== Infinity && (!(stamp > 0) || stamp > deadline))) continue;
+    latchPadSample(state, phys);
   }
 }
 
-function readPhysicalGamepad(logicalSlot) {
-  const pads = getConnectedPads();
-  const pad = pads[logicalSlot];
+function latchPadSample(state, phys) {
+  if (state.sample === phys) return;
+  const previous = state.sample?.buttons;
+  const active = Math.hypot(Math.round(phys.rx * 127), Math.round(phys.ry * 127)) > 0.58 * 127;
+  if (active && !state.active) state.flick = { rx: phys.rx, ry: phys.ry };
+  state.active = active;
+  for (const key of Object.keys(phys.buttons)) {
+    if (key !== "start" && phys.buttons[key] && !previous?.[key]) {
+      // Preserve only overlapping edges. A released LB followed by Shoot
+      // must not become a chip, and held buttons must release immediately.
+      for (const old of state.pending) {
+        if (!phys.buttons[old]) state.pending.delete(old);
+      }
+      // A release and a re-press can both be sampled between ticks at
+      // 120 Hz. Send the release first so a low shot cannot become a hold.
+      if (key === controlProfile.attack.shoot && state.shotDown) state.repress = key;
+      state.pending.add(key);
+      const attack = controlProfile.attack;
+      if (key === attack.pass || key === attack.shoot || key === attack.cross || key === attack.throughBall) {
+        state.kick = { key, sample: phys };
+      }
+    }
+  }
+  state.sample = phys;
+}
+
+function readPhysicalGamepad(pad) {
   if (!pad) return null;
 
   const profileSel = document.getElementById("pad-profile-select");
@@ -1811,7 +1838,19 @@ function sampleRawGamepad(logicalSlot, isAttacking = true, gameplay = false) {
     const buttons = { ...phys.buttons };
     for (const key of edge.pending) buttons[key] = true;
     if (edge.repress) buttons[edge.repress] = false;
-    return mapPhysicalToSimInput({ ...phys, ...edge.flick, buttons }, controlProfile, isAttacking);
+    // Keep the stick and shoulders that actually overlapped a short kick.
+    // A later non-neutral stick can still redirect it before the tick.
+    let { lx, ly } = phys;
+    const kick = edge.kick;
+    if (kick && edge.pending.has(kick.key) && kick.key !== edge.repress) {
+      if (!lx && !ly) ({ lx, ly } = kick.sample);
+      if (!phys.buttons[kick.key]) {
+        const { chipRun, finesse } = controlProfile.attack;
+        if (chipRun && kick.sample.buttons[chipRun]) buttons[chipRun] = true;
+        if (finesse && kick.sample.buttons[finesse]) buttons[finesse] = true;
+      }
+    }
+    return mapPhysicalToSimInput({ ...phys, ...edge.flick, lx, ly, buttons }, controlProfile, isAttacking);
   }
   return mapPhysicalToSimInput(phys, controlProfile, isAttacking);
 }
@@ -2326,12 +2365,15 @@ function sampleAnyMenuGamepad() {
   let chosen = null;
   let anyStart = false;
   let anySelect = false;
+  // Live play needs only pause/replay edges here. The simulation resolves
+  // each side's bindings below, after applying the input timestamp.
+  const live = currentScreen === "match" && !paused;
   for (let i = 0; i < pads.length; i++) {
-    const gp = sampleRawGamepad(i);
+    const gp = live ? samplePhysicalGamepad(i)?.buttons : sampleRawGamepad(i);
     if (!gp) continue;
     if (gp.start) anyStart = true;
     if (gp.select) anySelect = true;
-    if (!chosen || (!isPadInputActive(chosen) && isPadInputActive(gp))) {
+    if (!chosen || (!live && !isPadInputActive(chosen) && isPadInputActive(gp))) {
       chosen = gp;
     }
   }
@@ -3988,8 +4030,8 @@ function simInterpPairBroken(prev, curr) {
 }
 
 const camBasisLatch = [
-  { prevKey: "rail", prevBasis: null, latchedBasis: null, ticksLeft: 0, refX: 0, refY: 0 },
-  { prevKey: "rail", prevBasis: null, latchedBasis: null, ticksLeft: 0, refX: 0, refY: 0 },
+  { prevKey: "rail", prevBasis: null, latchedBasis: null, ticksLeft: 0, refX: 0, refY: 0, lastX: 0, lastY: 0 },
+  { prevKey: "rail", prevBasis: null, latchedBasis: null, ticksLeft: 0, refX: 0, refY: 0, lastX: 0, lastY: 0 },
 ];
 
 function projectStickAxes(sx, sy, basis) {
@@ -4014,11 +4056,15 @@ function projectInputToCameraBasis(inObj, slotIdx) {
   const lMag = Math.hypot(inObj.mx || 0, inObj.my || 0);
 
   if (liveBasis.basisKey !== st.prevKey) {
-    if (lMag > 32 && st.prevBasis) {
+    // Only a run already in progress should keep the old camera's
+    // direction. Compare with the stick *before* the cut, so a fresh
+    // pass or turn uses the angle the player can now see.
+    const previous = Math.hypot(st.lastX, st.lastY);
+    if (lMag > 32 && previous > 32 && st.prevBasis) {
       st.latchedBasis = st.prevBasis;
       st.ticksLeft = 18;
-      st.refX = inObj.mx / lMag;
-      st.refY = inObj.my / lMag;
+      st.refX = st.lastX / previous;
+      st.refY = st.lastY / previous;
     } else {
       st.latchedBasis = null;
       st.ticksLeft = 0;
@@ -4042,6 +4088,8 @@ function projectInputToCameraBasis(inObj, slotIdx) {
       }
     }
   }
+  st.lastX = inObj.mx;
+  st.lastY = inObj.my;
   st.prevBasis = liveBasis;
 
   if (moveBasis.basisKey === "rail" && liveBasis.basisKey === "rail") return inObj;
@@ -4186,6 +4234,7 @@ function resetSimInterpState() {
   for (const st of camBasisLatch) {
     st.prevKey = "rail";
     st.prevBasis = null;
+    st.lastX = st.lastY = 0;
     st.latchedBasis = null;
     st.ticksLeft = 0;
   }
@@ -4327,7 +4376,11 @@ function runFrame(nowMs) {
         const gameplayFlags = 0x0800 | (fastCharge ? 0x0080 : 0);
 
         for (let s = 0; s < steps; s++) {
-          if (s >= 6 && performance.now() - stepStartMs > SIM_CATCHUP_BUDGET_MS) break;
+          // If catch-up exhausts the budget, reserve the final step for
+          // current input. Otherwise a tap can disappear before the next poll.
+          if (s >= 5 && s + 1 < steps && performance.now() - stepStartMs > SIM_CATCHUP_BUDGET_MS) {
+            steps = s + 1;
+          }
           if (currSimPacked) prevSimPacked = currSimPacked;
           // Reconstruct earlier tick boundaries from the signed remainder.
           // The final tick always accepts the newest available input, even
@@ -4403,12 +4456,13 @@ function runFrame(nowMs) {
           }
           releaseSampledKeys();
           for (const state of padEdges) {
-            if (!state) continue;
+            if (!state?.sample) continue;
             const shoot = controlProfile.attack.shoot;
             state.shotDown = !state.repress && (state.sample.buttons[shoot] || state.pending.has(shoot));
             const deferred = state.repress && state.pending.has(state.repress);
             state.pending.clear();
             if (deferred) state.pending.add(state.repress);
+            else state.kick = null;
             state.repress = null;
             state.flick = null;
           }
