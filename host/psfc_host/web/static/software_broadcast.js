@@ -141,6 +141,20 @@ function drawMesh({ index, screen: v }, atlas, width, height, color, depth) {
   }
 }
 
+// Clip to [0, size) in either direction. In reverse the starting edge
+// is exclusive: sampling at size would wrap to the next row or column.
+function firstSample(origin, step, size, width) {
+  if (step > 0) return Math.ceil(-origin / step);
+  if (step < 0) return Math.floor((size - origin) / step) + 1;
+  return origin >= 0 && origin < size ? 0 : width;
+}
+
+function pastLastSample(origin, step, size, width) {
+  if (step > 0) return Math.ceil((size - origin) / step);
+  if (step < 0) return Math.floor(-origin / step) + 1;
+  return width;
+}
+
 export class SoftwareBroadcast {
   constructor(original) {
     this.canvas = document.createElement("canvas");
@@ -182,6 +196,7 @@ export class SoftwareBroadcast {
       this.image = image;
       this.baseTurf = pixels(image, tw, th);
       this.turf = new Uint32Array(this.baseTurf.length);
+      this.columns = new Uint32Array(this.turf.length);
       this.terrace = pixels(stadium.crowdTierTex.image, 256, 64);
     }
     this.weather = weather;
@@ -201,13 +216,26 @@ export class SoftwareBroadcast {
       dst[i+2] = lut[src[i+2]+512];
       dst[i+3] = src[i+3];
     }
+    // Pro looks along the pitch. Stepping down a 2048-wide texture costs
+    // an 8 KiB jump per texel. Build contiguous columns before kickoff in
+    // small blocks so both directions stay local, even after a camera cut.
+    const { turf, columns } = this;
+    for (let block = 0; block < th; block += 16) {
+      const stop = Math.min(th, block + 16);
+      for (let x = 0; x < tw; x++) {
+        for (let y = block; y < stop; y++) columns[x*th+y] = turf[y*tw+x];
+      }
+    }
   }
 
   pitch(camera, stadium, weather) {
     this.preparePitch(stadium, weather);
     const { width, height, color } = this;
     const { width: tw, height: th } = this.image;
-    const turf = this.turf, c = camera.matrixWorld.elements;
+    const c = camera.matrixWorld.elements;
+    const across = Math.abs(c[2]) > Math.abs(c[0]);
+    const turf = across ? this.columns : this.turf;
+    const stride = across ? th : tw;
     const sx = tw / stadium.pitchMesh.geometry.parameters.width;
     const sz = th / stadium.pitchMesh.geometry.parameters.height;
     const left = 0.5-width*0.5;
@@ -229,18 +257,26 @@ export class SoftwareBroadcast {
       // Clip each row once. The common inner loop samples only the pitch
       // and needs no per-pixel boundary checks or perspective divides.
       const start = row * width;
-      const x0 = du === 0 ? (u >= 0 && u < tw ? 0 : width) : -u / du;
-      const x1 = du === 0 ? width : (tw-u) / du;
-      const z0 = dv === 0 ? (v >= 0 && v < th ? 0 : width) : -v / dv;
-      const z1 = dv === 0 ? width : (th-v) / dv;
-      const first = Math.min(width, Math.ceil(Math.max(0,Math.min(x0,x1),Math.min(z0,z1))));
-      const last = Math.max(first, Math.ceil(Math.min(width,Math.max(x0,x1),Math.max(z0,z1))));
+      const first = Math.min(width, Math.max(0,
+        firstSample(u, du, tw, width), firstSample(v, dv, th, width)));
+      const last = Math.max(first, Math.min(width,
+        pastLastSample(u, du, tw, width), pastLastSample(v, dv, th, width)));
       if (first > 0) this.stand(start, first, u, v, du, dv, tw, th);
       if (last < width) this.stand(start+last, width-last, u+du*last, v+dv*last, du, dv, tw, th);
       u += du*first;
       v += dv*first;
-      for (let i = start+first, end = start+last; i < end; i++, u += du, v += dv) {
-        color[i] = turf[(v|0)*tw + (u|0)];
+      const begin = start+first, end = start+last;
+      let col = across ? v : u, rowTex = across ? u : v;
+      const step = across ? dv : du, drift = across ? du : dv;
+      // The rail camera stays on one texture row. A near-axis camera
+      // can use the same loop only if the increment rounds away exactly.
+      if (rowTex + drift === rowTex) {
+        const offset = (rowTex|0)*stride;
+        for (let i = begin; i < end; i++, col += step) color[i] = turf[offset + (col|0)];
+      } else {
+        for (let i = begin; i < end; i++, col += step, rowTex += drift) {
+          color[i] = turf[(rowTex|0)*stride + (col|0)];
+        }
       }
     }
   }

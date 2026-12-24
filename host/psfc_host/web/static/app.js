@@ -1106,6 +1106,22 @@ async function pairWebHidUsbReceiver() {
       dev.addEventListener("inputreport", (ev) => {
         const view = new Uint8Array(ev.data.buffer, ev.data.byteOffset, ev.data.byteLength);
         decodeWebHidReport(vPad, view);
+        vPad.timestamp = ev.timeStamp;
+        // Keep short USB taps even if both reports arrive between draws.
+        // Ignore unchanged reports and receivers already handled by Chrome.
+        let bits = 0;
+        for (let i = 0; i < vPad.buttons.length; i++) {
+          if (vPad.buttons[i].pressed) bits |= 1 << i;
+        }
+        if (bits === vPad.lastButtons) return;
+        vPad.lastButtons = bits;
+        if (currentScreen !== "match" || paused || replayActive) return;
+        const slot = connectedSlots.findIndex(p => p.index === vPad.index && p.id === vPad.id);
+        if (slot < 0) return;
+        const state = padEdges[slot] ??= { pending: new Set() };
+        const reports = state.reports ??= [];
+        if (reports.length >= 64) reports.shift();
+        reports.push({ at: ev.timeStamp, sample: readPhysicalGamepad(vPad) });
       });
       webHidPads.push(vPad);
     }
@@ -1499,8 +1515,8 @@ function promptFamilyForSlot(slot) {
  * radial deadzones and 0.0–1.0 analog trigger pressure.
  */
 function samplePhysicalGamepad(logicalSlot) {
-  if (!framePhysical) return readPhysicalGamepad(logicalSlot);
-  return framePhysical[logicalSlot] ??= readPhysicalGamepad(logicalSlot);
+  if (!framePhysical) return readPhysicalGamepad(getConnectedPads()[logicalSlot]);
+  return framePhysical[logicalSlot] ??= readPhysicalGamepad(getConnectedPads()[logicalSlot]);
 }
 
 // High-refresh displays can poll a whole button tap between two sim ticks.
@@ -1509,36 +1525,47 @@ function samplePhysicalGamepad(logicalSlot) {
 function latchPadPresses(deadline) {
   for (let i = 0; i < framePads.length; i++) {
     const phys = samplePhysicalGamepad(i);
-    // A newly reported controller state cannot apply to an earlier tick.
-    // Retain the last sampled values until the hardware timestamp. Pads
-    // without timestamps keep the original immediate sampling behavior.
-    if (!phys || phys.rawPad.timestamp > deadline) continue;
     const state = padEdges[i] ??= { pending: new Set() };
-    if (state.sample === phys) continue;
-    const previous = state.sample?.buttons;
-    const active = Math.hypot(Math.round(phys.rx * 127), Math.round(phys.ry * 127)) > 0.58 * 127;
-    if (active && !state.active) state.flick = { rx: phys.rx, ry: phys.ry };
-    state.active = active;
-    for (const key of Object.keys(phys.buttons)) {
-      if (key !== "start" && phys.buttons[key] && !previous?.[key]) {
-        // Preserve only overlapping edges. A released LB followed by Shoot
-        // must not become a chip, and held buttons must release immediately.
-        for (const old of state.pending) {
-          if (!phys.buttons[old]) state.pending.delete(old);
-        }
-        // A release and a re-press can both be sampled between ticks at
-        // 120 Hz. Send the release first so a low shot cannot become a hold.
-        if (key === controlProfile.attack.shoot && state.shotDown) state.repress = key;
-        state.pending.add(key);
-      }
+    const reports = state.reports;
+    while (reports?.length && reports[0].at <= deadline) {
+      latchPadSample(state, reports.shift().sample);
     }
-    state.sample = phys;
+    // A newly reported controller state cannot apply to an earlier tick.
+    // Without a hardware timestamp, we only know the input is current
+    // on this refresh. Applying it to earlier ticks overcharges new shots.
+    const stamp = phys?.rawPad.timestamp;
+    if (!phys || (deadline !== Infinity && (!(stamp > 0) || stamp > deadline))) continue;
+    latchPadSample(state, phys);
   }
 }
 
-function readPhysicalGamepad(logicalSlot) {
-  const pads = getConnectedPads();
-  const pad = pads[logicalSlot];
+function latchPadSample(state, phys) {
+  if (state.sample === phys) return;
+  const previous = state.sample?.buttons;
+  const active = Math.hypot(Math.round(phys.rx * 127), Math.round(phys.ry * 127)) > 0.58 * 127;
+  if (active && !state.active) state.flick = { rx: phys.rx, ry: phys.ry };
+  state.active = active;
+  for (const key of Object.keys(phys.buttons)) {
+    if (key !== "start" && phys.buttons[key] && !previous?.[key]) {
+      // Preserve only overlapping edges. A released LB followed by Shoot
+      // must not become a chip, and held buttons must release immediately.
+      for (const old of state.pending) {
+        if (!phys.buttons[old]) state.pending.delete(old);
+      }
+      // A release and a re-press can both be sampled between ticks at
+      // 120 Hz. Send the release first so a low shot cannot become a hold.
+      if (key === controlProfile.attack.shoot && state.shotDown) state.repress = key;
+      state.pending.add(key);
+      const attack = controlProfile.attack;
+      if (key === attack.pass || key === attack.shoot || key === attack.cross || key === attack.throughBall) {
+        state.kick = { key, sample: phys };
+      }
+    }
+  }
+  state.sample = phys;
+}
+
+function readPhysicalGamepad(pad) {
   if (!pad) return null;
 
   const profileSel = document.getElementById("pad-profile-select");
@@ -1811,7 +1838,19 @@ function sampleRawGamepad(logicalSlot, isAttacking = true, gameplay = false) {
     const buttons = { ...phys.buttons };
     for (const key of edge.pending) buttons[key] = true;
     if (edge.repress) buttons[edge.repress] = false;
-    return mapPhysicalToSimInput({ ...phys, ...edge.flick, buttons }, controlProfile, isAttacking);
+    // Keep the stick and shoulders that actually overlapped a short kick.
+    // A later non-neutral stick can still redirect it before the tick.
+    let { lx, ly } = phys;
+    const kick = edge.kick;
+    if (kick && edge.pending.has(kick.key) && kick.key !== edge.repress) {
+      if (!lx && !ly) ({ lx, ly } = kick.sample);
+      if (!phys.buttons[kick.key]) {
+        const { chipRun, finesse } = controlProfile.attack;
+        if (chipRun && kick.sample.buttons[chipRun]) buttons[chipRun] = true;
+        if (finesse && kick.sample.buttons[finesse]) buttons[finesse] = true;
+      }
+    }
+    return mapPhysicalToSimInput({ ...phys, ...edge.flick, lx, ly, buttons }, controlProfile, isAttacking);
   }
   return mapPhysicalToSimInput(phys, controlProfile, isAttacking);
 }
@@ -2326,12 +2365,15 @@ function sampleAnyMenuGamepad() {
   let chosen = null;
   let anyStart = false;
   let anySelect = false;
+  // Live play needs only pause/replay edges here. The simulation resolves
+  // each side's bindings below, after applying the input timestamp.
+  const live = currentScreen === "match" && !paused;
   for (let i = 0; i < pads.length; i++) {
-    const gp = sampleRawGamepad(i);
+    const gp = live ? samplePhysicalGamepad(i)?.buttons : sampleRawGamepad(i);
     if (!gp) continue;
     if (gp.start) anyStart = true;
     if (gp.select) anySelect = true;
-    if (!chosen || (!isPadInputActive(chosen) && isPadInputActive(gp))) {
+    if (!chosen || (!live && !isPadInputActive(chosen) && isPadInputActive(gp))) {
       chosen = gp;
     }
   }
@@ -2436,7 +2478,50 @@ function pollGamepadMenuActions(nowMs) {
   } else if (gp.east) {
     prevPadNavTick = nowMs + 320;
     navigateTo("menu");
+  } else if (currentScreen === "season") {
+    browseSeason(gp, nowMs);
   }
+}
+
+// Only operate view controls. A held menu button must never start a
+// fixture, advance a cup or confirm a commissioner action.
+function browseSeason(gp, nowMs) {
+  const horizontal = Math.abs(gp.lx) > 0.55;
+  const vertical = Math.abs(gp.ly) > 0.55;
+  if (!gp.l1 && !gp.r1 && !gp.l2 && !gp.r2 && !horizontal && !vertical) return;
+  const pane = document.querySelector(".season-pane:not([hidden])");
+  if (!pane) return;
+  const scroller = pane.querySelector(".console-table-wrap") || pane;
+  const cycle = (selector, direction) => {
+    const buttons = [...document.querySelectorAll(selector)];
+    const i = buttons.findIndex(btn => btn.classList.contains("active"));
+    const next = buttons[(i + direction + buttons.length) % buttons.length];
+    next.click();
+    next.scrollIntoView({ block: "nearest", inline: "nearest" });
+  };
+  prevPadNavTick = nowMs + 240;
+  if (gp.l1 || gp.r1) {
+    if (gp.l1 !== gp.r1) cycle(".season-tab", gp.r1 ? 1 : -1);
+    return;
+  }
+  if (vertical && Math.abs(gp.ly) >= Math.abs(gp.lx)) {
+    scroller.scrollTop += Math.sign(gp.ly) * Math.max(48, scroller.clientHeight * 0.65);
+    prevPadNavTick = nowMs + 160;
+    return;
+  }
+  const month = pane.id === "spane-football" && !footballMonth.hidden && (gp.l2 || gp.r2);
+  if (!month && !horizontal) return;
+  const direction = month ? Number(gp.r2) - Number(gp.l2) : Math.sign(gp.lx);
+  if (!direction) return;
+  if (pane.id === "spane-fixtures") {
+    cycle(".comp-pill", direction);
+  } else {
+    const select = month ? footballMonth : pane.querySelector("#players-view, #league-view, #football-feed");
+    if (!select || select.disabled || !select.length) return;
+    select.selectedIndex = (select.selectedIndex + direction + select.length) % select.length;
+    select.dispatchEvent(new Event("change"));
+  }
+  scroller.scrollTop = 0;
 }
 
 // --- Background Attract Match & Match Session Lifecycle ---
@@ -2548,7 +2633,7 @@ function buildOffline2026Snapshot(formatName, seed, halfTicks, homeCtrl, awayCtr
 
   return {
     fixture_id: "offline-2026-27",
-    gameplay_version: "0.1.1-5v5",
+    gameplay_version: "0.1.2-5v5",
     seed,
     format: is11
       ? {
@@ -3945,8 +4030,8 @@ function simInterpPairBroken(prev, curr) {
 }
 
 const camBasisLatch = [
-  { prevKey: "rail", prevBasis: null, latchedBasis: null, ticksLeft: 0, refX: 0, refY: 0 },
-  { prevKey: "rail", prevBasis: null, latchedBasis: null, ticksLeft: 0, refX: 0, refY: 0 },
+  { prevKey: "rail", prevBasis: null, latchedBasis: null, ticksLeft: 0, refX: 0, refY: 0, lastX: 0, lastY: 0 },
+  { prevKey: "rail", prevBasis: null, latchedBasis: null, ticksLeft: 0, refX: 0, refY: 0, lastX: 0, lastY: 0 },
 ];
 
 function projectStickAxes(sx, sy, basis) {
@@ -3971,11 +4056,15 @@ function projectInputToCameraBasis(inObj, slotIdx) {
   const lMag = Math.hypot(inObj.mx || 0, inObj.my || 0);
 
   if (liveBasis.basisKey !== st.prevKey) {
-    if (lMag > 32 && st.prevBasis) {
+    // Only a run already in progress should keep the old camera's
+    // direction. Compare with the stick *before* the cut, so a fresh
+    // pass or turn uses the angle the player can now see.
+    const previous = Math.hypot(st.lastX, st.lastY);
+    if (lMag > 32 && previous > 32 && st.prevBasis) {
       st.latchedBasis = st.prevBasis;
       st.ticksLeft = 18;
-      st.refX = inObj.mx / lMag;
-      st.refY = inObj.my / lMag;
+      st.refX = st.lastX / previous;
+      st.refY = st.lastY / previous;
     } else {
       st.latchedBasis = null;
       st.ticksLeft = 0;
@@ -3999,6 +4088,8 @@ function projectInputToCameraBasis(inObj, slotIdx) {
       }
     }
   }
+  st.lastX = inObj.mx;
+  st.lastY = inObj.my;
   st.prevBasis = liveBasis;
 
   if (moveBasis.basisKey === "rail" && liveBasis.basisKey === "rail") return inObj;
@@ -4143,6 +4234,7 @@ function resetSimInterpState() {
   for (const st of camBasisLatch) {
     st.prevKey = "rail";
     st.prevBasis = null;
+    st.lastX = st.lastY = 0;
     st.latchedBasis = null;
     st.ticksLeft = 0;
   }
@@ -4284,7 +4376,11 @@ function runFrame(nowMs) {
         const gameplayFlags = 0x0800 | (fastCharge ? 0x0080 : 0);
 
         for (let s = 0; s < steps; s++) {
-          if (s >= 6 && performance.now() - stepStartMs > SIM_CATCHUP_BUDGET_MS) break;
+          // If catch-up exhausts the budget, reserve the final step for
+          // current input. Otherwise a tap can disappear before the next poll.
+          if (s >= 5 && s + 1 < steps && performance.now() - stepStartMs > SIM_CATCHUP_BUDGET_MS) {
+            steps = s + 1;
+          }
           if (currSimPacked) prevSimPacked = currSimPacked;
           // Reconstruct earlier tick boundaries from the signed remainder.
           // The final tick always accepts the newest available input, even
@@ -4360,12 +4456,13 @@ function runFrame(nowMs) {
           }
           releaseSampledKeys();
           for (const state of padEdges) {
-            if (!state) continue;
+            if (!state?.sample) continue;
             const shoot = controlProfile.attack.shoot;
             state.shotDown = !state.repress && (state.sample.buttons[shoot] || state.pending.has(shoot));
             const deferred = state.repress && state.pending.has(state.repress);
             state.pending.clear();
             if (deferred) state.pending.add(state.repress);
+            else state.kick = null;
             state.repress = null;
             state.flick = null;
           }
@@ -4654,6 +4751,20 @@ async function saveActiveClubLineup() {
 // --- Parallel Season World Hub Sync ---
 
 // Never poll the season API or rebuild hundreds of fixture cards during play.
+async function fetchLiveSeason(world) {
+  const url = `/api/worlds/${world}/sync-season?include_overview=true`;
+  const active = () => world === activeWorldId && ["season", "menu"].includes(currentScreen);
+  let response = await fetchWithDeadline(url, { method: "POST" }, 12000);
+  // A competing worker may already have committed this refresh. Read the
+  // winner once, without retrying any user action or polling during play.
+  if (response.status === 409 && active()) {
+    const error = await response.json();
+    if (error.code !== "world_revision_conflict" || !active()) return null;
+    response = await fetchWithDeadline(url, { method: "POST" }, 12000);
+  }
+  return response.ok && active() ? response.json() : null;
+}
+
 async function refreshLiveSeason() {
   clearTimeout(seasonTimer);
   const world = activeWorldId;
@@ -4665,8 +4776,7 @@ async function refreshLiveSeason() {
       const revision = ++overviewRevision;
       if (!feedStatus) status.textContent = "Checking Premier League fixtures…";
       if (!feedRequest) {
-        feedRequest = fetchWithDeadline(`/api/worlds/${world}/sync-season?include_overview=true`, { method: "POST" }, 12000)
-          .then(res => res.ok && ["season", "menu"].includes(currentScreen) ? res.json() : null)
+        feedRequest = fetchLiveSeason(world)
           .catch(() => null).finally(() => { feedRequest = null; });
       }
       const result = await feedRequest;
@@ -4735,7 +4845,8 @@ function buildFixtureCardElement(fx) {
 
   const isPlayable = canPlayOfficial(fx);
   const live = fx.liveReference;
-  const isGeneratable = fx.state !== "accepted" && fx.result_source === "generated";
+  const postponed = fx.state === "postponed";
+  const isGeneratable = !postponed && fx.state !== "accepted" && fx.result_source === "generated";
   const isAdminPending = fx.state === "awaiting_admin";
 
   let scoreText = "VS";
@@ -4758,7 +4869,7 @@ function buildFixtureCardElement(fx) {
       ? "FA CUP SEMI-FINAL"
       : fx.stage === "cup_final"
         ? "FA CUP FINAL"
-        : `PL R${fx.round} · ${fx.kickoff_utc.slice(0, 10)}`;
+        : postponed ? "PL" : `PL R${fx.round} · ${fx.kickoff_utc.slice(0, 10)}`;
 
   const resultsOnly = activeCompFilter === "results" && !isCup;
   if (resultsOnly) {
@@ -4777,7 +4888,7 @@ function buildFixtureCardElement(fx) {
       ? fx.accepted_source === "imported"
         ? "Inherited"
         : "Verified"
-      : live ? "Awaiting confirmation" : fx.result_source === "imported" ? "Awaiting result" : "Outside playing window"
+      : postponed ? "Awaiting new date" : live ? "Awaiting confirmation" : fx.result_source === "imported" ? "Awaiting result" : "Outside playing window"
   }</span>`;
   if (resultsOnly) {
     actionHtml = "<span>Premier League</span>";
@@ -4907,6 +5018,31 @@ function showLeagueTable() {
     : "Parallel results and points compared with confirmed Premier League scores";
 }
 leagueView.addEventListener("change", showLeagueTable);
+
+const playersView = document.getElementById("players-view");
+function showPlayerStats() {
+  const real = playersView.value === "real";
+  document.getElementById("players-tbody").closest("table").hidden = real;
+  document.getElementById("real-players-table").hidden = !real;
+  const stats = latestOverview?.real_player_stats;
+  const note = document.getElementById("players-note");
+  if (real) {
+    const realPlayers = document.getElementById("real-players");
+    realPlayers.replaceChildren();
+    for (const p of stats?.players || []) {
+      const row = realPlayers.insertRow();
+      for (const value of [p.name, p.goals, p.assists, p.saves, p.yellow_cards, p.red_cards]) {
+        row.insertCell().textContent = value;
+      }
+    }
+    note.textContent = stats?.fixtures
+      ? `FPL breakdowns from ${stats.fixtures} confirmed matches · Linked players only · Includes user-controlled clubs`
+      : "No confirmed player breakdowns yet";
+  } else {
+    note.textContent = "Top 25 by career goals · Inherited records may include demo stats until verified";
+  }
+}
+playersView.addEventListener("change", showPlayerStats);
 
 const footballFeed = document.getElementById("football-feed");
 const footballMonth = document.getElementById("football-month");
@@ -5162,6 +5298,10 @@ function renderWorldOverview(data) {
       </tr>`
     )
     .join("");
+
+  playersView.disabled = data.world.id !== DEFAULT_WORLD_ID;
+  if (playersView.disabled) playersView.value = "parallel";
+  showPlayerStats();
 
   // Commissioner Appointments & Ledger
   const apptList = document.getElementById("appointment-list");

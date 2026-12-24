@@ -66,6 +66,11 @@ export const DEFENSE_ACTION_BITS = {
   jockey: BTN_JOCKEY,
   switchPlayer: BTN_SWITCH,
 };
+// Action bits are fixed. Read the actual bindings from the current profile
+// every tick, without allocating two sets of entry arrays for every player.
+const attackBits = Object.entries(ATTACK_ACTION_BITS).filter(([name]) => name !== "sprint");
+const defenseBits = Object.entries(DEFENSE_ACTION_BITS).filter(([name]) => name !== "sprint");
+
 /** Pass-family actions: when two or more share ONE physical input the
  *  context-sensitive pass resolver picks exactly one of them per press. */
 export const PASS_FAMILY_ACTIONS = ["pass", "throughBall", "cross"];
@@ -412,13 +417,11 @@ export function mapPhysicalToSimInput(phys, prof, isAttacking = true) {
   let ctxPassMask = 0;
 
   // --- In Possession (Attacking) Map ---
-  for (const [action, bit] of Object.entries(ATTACK_ACTION_BITS)) {
-    if (action === "sprint") continue;
+  for (const [action, bit] of attackBits) {
     const key = prof.attack[action];
     if (!pressed(key)) continue;
     if (PASS_FAMILY_ACTIONS.includes(action)) {
-      const sharers = PASS_FAMILY_ACTIONS.filter((a) => prof.attack[a] === key);
-      if (sharers.length > 1) {
+      if (PASS_FAMILY_ACTIONS.some(a => a !== action && prof.attack[a] === key)) {
         ctxPassMask |= bit;
         continue;
       }
@@ -427,8 +430,7 @@ export function mapPhysicalToSimInput(phys, prof, isAttacking = true) {
   }
 
   // --- Out of Possession (Defending) Map ---
-  for (const [action, bit] of Object.entries(DEFENSE_ACTION_BITS)) {
-    if (action === "sprint") continue;
+  for (const [action, bit] of defenseBits) {
     if (pressed(prof.defense[action])) buttons |= bit;
   }
 

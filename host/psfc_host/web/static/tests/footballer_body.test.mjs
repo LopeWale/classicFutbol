@@ -103,3 +103,22 @@ test("face profiles vary the head while preserving the kit and skeleton", () => 
   }
   assert.equal(shapes.size, 4);
 });
+
+test("match-distance heads retain both cheeks and a rounded skull", () => {
+  const g = body.buildFootballerBodyGeometry({ hairStyle: "crop" });
+  const { position, skinIndex } = g.attributes;
+  const head = Array.from({ length: position.count }, (_, i) => i).find(i =>
+    skinIndex.getX(i) === body.B_HEAD &&
+    Math.abs(position.getY(i) - (body.HEAD_CENTRE_Y + body.HEAD_ROWS_Y[0])) < 0.00001);
+  assert.ok(head !== undefined);
+  const distant = g.userData.distant;
+  const stride = body.HEAD_COLS + 1;
+  for (const indices of [distant.index.array, distant.userData.broadcastIndex, distant.userData.smallIndex]) {
+    const ring = [...new Set(indices)].filter(i => i >= head && i < head + stride).sort((a, b) => a - b);
+    const angles = ring.map(i => body.headColTheta(i - head));
+    assert.ok(angles.some(v => Math.abs(v) < 0.01), "missing front of face");
+    for (let i = 1; i < angles.length; i++) {
+      assert.ok(angles[i] - angles[i - 1] < 1.04, "flat side spans over 59 degrees");
+    }
+  }
+});

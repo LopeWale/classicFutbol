@@ -22,6 +22,30 @@ needed when you change the Rust code), `--port 9000` / `-Port 9000`, `--no-open`
 `.local/psfc_world.db`.
 
 
+### Playing 5v5 with Classic controls
+
+Use the left stick or WASD to aim relative to the camera. Choose pass, through ball, cross and shot assistance separately in controller settings.
+
+| Xbox | PlayStation | Keyboard | With the ball | Defending |
+|---|---|---|---|---|
+| A | Cross | J | Ground pass or headed pass | Contain |
+| B | Circle | L | Shoot or head at goal | Standing tackle |
+| X | Square | U | Lob or cross | Slide tackle |
+| Y | Triangle | K | Lead a runner | Hold to bring the keeper out |
+| LB | L1 | Q | Call a run or modify a shot into a chip | Switch player |
+| RB | R1 | E | Finesse modifier | Teammate contain |
+| LT | L2 | F | Pace control | Jockey |
+| RT | R2 | Shift | Sprint | Sprint |
+
+- For a low shot, aim with the stick and tap Shoot. On a charged shot, tap Shoot again before contact for a low drive.
+- For a cross from the wing, aim at a runner and release Cross. Queue Pass or Shoot as the ball arrives. A jumping player who wins it at head height can direct the header. Opponents can intercept a pass down a blocked lane.
+- When a defender blocks a short passing lane, a free supporting player can step up to 1.85 m sideways while keeping the same depth. Players already committed to runs or holding cover keep those assignments.
+- Markers read sideways cuts as well as forward runs. Keeper positioning accounts for a dribbler moving across goal, with a shorter adjustment threshold near the box. Reading the dribbler stops when the ball leaves their control.
+- Wide attacks use up to two automatic box runs. The runners adjust to the ball side and offside line. A defender covering a cutback checks whether a teammate has already picked up that runner.
+- The default small-sided rules use attacking-third offside, indirect free kicks and temporary blue-card suspensions. The keeper can use hand reach inside the area, including the line, subject to the back-pass restriction. The game uses the ball centre for this boundary.
+
+These controls describe new `0.1.2-5v5` matches. Frozen fixtures keep their original simulation rules. Design references include [EA's passing guide](https://help.ea.com/en/articles/ea-sports-fc/how-to-pass), [Rush](https://www.ea.com/en/games/ea-sports-fc/fc-25/news/pitch-notes-fc-25-rush-deep-dive), [FC IQ](https://www.ea.com/games/ea-sports-fc/fc-25/news/pitch-notes-fc-25-fc-iq-deep-dive) and [IFAB Law 12](https://www.theifab.com/laws/latest/fouls-and-misconduct/).
+
 ### 5v5 corners
 
 Use the left stick or movement keys to aim. With Classic controls, **Pass** (J or A on Xbox) plays to the short option. **Through Ball** leads the receiver infield. Hold **Cross** (U or X) for an aerial delivery or **Shoot** (L or B) for more curl. Release with less than 36% charge for the near post, 36–72% for the middle, or more than 72% for the far post. The ring marks the intended target as players move. A defender can still intercept the ball.
@@ -32,7 +56,11 @@ New 5v5 fixtures keep a short option with two runners in the box when both sides
 
 Open **Parallel Season → Real Results** to see scores and the time the host last checked the feed. The 2026/27 world checks Fantasy Premier League on menu entry and about once a minute while the season hub is open. If the official feed is unreachable, the host uses matching fixtures from the [steinim](https://github.com/steinim/fpl-data) and [ShmayLabs](https://github.com/ShmayLabs/fpl-data) FPL mirrors. The hub identifies the source. Mirrors can lag the match. If sources fail, the saved season remains playable.
 
-The table compares parallel points with confirmed real points. Live and provisional scores stay out of both totals. Final scores for clubs controlled by participants are for comparison only. The automatic feed covers Premier League fixtures, kickoff changes and scores. For matching imported finals with a complete breakdown, the career table uses FPL goals, fantasy assists, saves and cards for the 220 linked catalogue players. Unknown players receive no credit. Until a verified breakdown arrives, seed statistics can include demo attributions. Transfers and cup results have separate workflows.
+The table compares parallel points with confirmed real points. Live and provisional scores stay out of both totals. Final scores for clubs controlled by participants are for comparison only. The automatic feed covers Premier League fixtures, kickoff changes and scores. If the feed withdraws a playing date or round, open fixtures show **Postponed** and no longer expire or start on the old date. A new confirmed slot reopens play. For matching imported finals with a complete breakdown, the career table uses FPL goals, fantasy assists, saves and cards for the 220 linked catalogue players. Unknown players receive no credit. Until a verified breakdown arrives, seed statistics can include demo attributions. Transfers and cup results have separate workflows.
+
+**Player Stats → Real Premier League** shows linked players with goals, FPL assists, saves or cards in confirmed league breakdowns. It includes the real matches of user-controlled teams even when you have not played your parallel fixture. It excludes demo attributions and your gameplay events. The count above the table shows how many matches have verified breakdowns. Unlinked players and missing breakdowns can leave gaps in the rankings.
+
+With a standard controller, use **LB/RB** to change season tabs, left/right to change a filter or table, up/down to scroll, and **LT/RT** to change the month on a cup feed. These shortcuts only browse the season.
 
 **League Table → Real standings** ranks clubs independently from confirmed league scores by points, goal difference and goals scored. Exact ties share a position. The comparison does not include points deductions or end-of-season playoff rules. Parallel standings continue to use accepted results.
 
@@ -44,7 +72,7 @@ The table compares parallel points with confirmed real points. Live and provisio
 
 The Vercel entry point is in `host/pyproject.toml`. Set `PSFC_DATABASE_URL` to
 a PostgreSQL connection URL in the project environment and redeploy. The database
-role must be able to create and update `psfc_world_snapshot`. Production and each
+role must be able to create and update `psfc_world_snapshot` and `psfc_live_feed`. Workers share confirmed feed checks for 60 seconds. A check with no season changes leaves the world revision untouched. Production and each
 preview branch have separate worlds. A new world starts from the seed. This does
 not migrate an existing local save. A conflicting write returns HTTP 409 and
 a database connection failure returns 503. Check `/api/health` for

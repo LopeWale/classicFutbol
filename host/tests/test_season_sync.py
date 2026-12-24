@@ -160,19 +160,36 @@ def test_postgres_workers_keep_points_and_reject_stale_writes(monkeypatch):
     snapshots = WorldSnapshots(url, "preview/" + branch)
     first = TestClient(create_app())
     before = first.get(ROOT + "/overview").json()
-    revision, stale = snapshots.load(b"")
+    revision, stale, _ = snapshots.load(b"")
     try:
         monkeypatch.setattr(pl, "fetch_schedule", lambda: ("test", {
             ("chelsea", "man-city"): (1, 13, "2026-12-05T15:00:00Z", "final", [2, 1]),
         }))
+        fetch = pl.fetch_schedule
         assert first.post(ROOT + "/sync-season").json()["available"]
         assert not snapshots.save(revision, stale)
         second = TestClient(create_app())
+        monkeypatch.setattr(pl, "fetch_schedule", lambda: pytest.fail("cold worker refetched fresh feed"))
         assert second.post(ROOT + "/sync-season").json()["available"]
         after = second.get(ROOT + "/overview").json()
         def points(data):
             return next(row["points"] for row in data["standings"] if row["club_id"] == "chelsea")
         assert points(after) == points(before) + 3
+        # Expire only the feed. A subsequent unchanged check must leave the
+        # world revision usable for a match that was in progress at the time.
+        with psycopg.connect(url) as db:
+            db.execute("UPDATE psfc_live_feed SET expires=now() WHERE name=%s", (snapshots.name,))
+        current, pending, cached = snapshots.load(b"")
+        try:
+            assert cached is None
+            monkeypatch.setattr(pl, "fetch_schedule", fetch)
+            assert first.post(ROOT + "/sync-season").json()["available"]
+            assert snapshots.save(current, pending)
+            assert not snapshots.save(current, pending, {"available": True, "provider": "stale"})
+            monkeypatch.setattr(pl, "fetch_schedule", lambda: pytest.fail("fresh status lost on save"))
+            assert second.post(ROOT + "/sync-season").json()["provider"] == "test"
+        finally:
+            pending.close()
     finally:
         stale.close()
         with psycopg.connect(url) as db:
@@ -239,3 +256,75 @@ def test_feed_events_replace_demo_stats_once_and_skip_human_results():
     after = totals()
     assert sum(p["goals"] for p in before.values()) == sum(p["goals"] for p in after.values())
     assert after["ars-fwd-1"]["goals"] > before["ars-fwd-1"]["goals"]
+
+
+def test_provisional_feed_cannot_reopen_confirmed_score(tmp_path, monkeypatch):
+    path = tmp_path / "season.db"
+    def sync(state):
+        monkeypatch.setattr(pl, "fetch_schedule", lambda: ("test", {
+            ("chelsea", "man-city"): (1, 13, "2026-12-05T15:00:00Z", state, [2, 1]),
+        }))
+        return TestClient(create_app(db_path=path)).post(ROOT + "/sync-season").json()
+
+    assert sync("final")["available"]
+    assert sync("provisional")["ongoing"] == {}
+
+
+def test_postponement_blocks_old_window_until_confirmed_reschedule():
+    from psfc_host.seed import ensure_demo_world
+
+    store = pl.WorldLedgerStore()
+    cat = pl.ClubCatalogue()
+    ensure_demo_world(store, cat)
+    fixture = "fix-mw15-liv-che"
+    original = store.get_fixture(fixture)
+    assert original["state"] == "open"
+    missing = {
+        ("liverpool", "chelsea"): (1, None, None, "scheduled", None),
+        ("arsenal", "coventry"): (2, None, None, "scheduled", None),
+    }
+    for _ in range(2):
+        pl.apply_schedule(store, cat, "test", missing)
+    assert store.get_fixture(fixture)["state"] == "postponed"
+    assert store.get_fixture("fix-mw1-ars-cov")["state"] == "accepted"
+    assert len([e for e in store.list_events(DEFAULT_WORLD_ID) if e["type"] == "fixture_postponed"]) == 1
+    store.expire_overdue_windows(DEFAULT_WORLD_ID, as_of_utc="2027-07-01T00:00:00Z")
+    assert store.get_fixture(fixture)["state"] == "postponed"
+    # Even if the original slot is reinstated, recover the playing window.
+    pl.apply_schedule(store, cat, "test", {
+        ("liverpool", "chelsea"): (1, original["round"], original["kickoff_utc"], "scheduled", None),
+    })
+    assert store.get_fixture(fixture)["state"] == "open"
+
+
+def test_real_records_do_not_depend_on_playing_a_human_fixture(tmp_path, monkeypatch):
+    path = tmp_path / "stats.db"
+    client = TestClient(create_app(db_path=path))
+    baseline = client.get(ROOT + "/overview").json()
+    assert baseline["real_player_stats"] == {"fixtures": 0, "players": []}
+    schedule = {
+        ("man-city", "arsenal"): (1, 31, "2027-04-01T14:00:00Z", "final", [0, 1],
+                                  (("Goal", "ars-fwd-1"), ("Assist", "ars-mid-1"),
+                                   ("Save", "ars-gk-1"), ("Save", "ars-gk-1"))),
+        ("arsenal", "coventry"): (2, 1, "2026-08-21T19:00:00Z", "final", [3, 0], None),
+        ("brentford", "everton"): (3, 11, "2026-11-23T20:00:00Z", "provisional", [1, 0],
+                                    (("Goal", "ars-fwd-1"),)),
+    }
+    monkeypatch.setattr(pl, "fetch_schedule", lambda: ("test", schedule))
+    first = client.post(ROOT + "/sync-season?include_overview=true").json()["overview"]
+    assert first["players"] == baseline["players"]
+    assert first["real_player_stats"]["fixtures"] == 1
+    rows = first["real_player_stats"]["players"]
+    assert len(rows) == 3 and rows[0]["footballer_id"] == "ars-fwd-1"
+    assert (rows[0]["goals"], rows[1]["assists"], rows[2]["saves"]) == (1, 1, 2)
+    # Cold worker, repeated feed, then a failed feed. No lost or doubled stats.
+    second = TestClient(create_app(db_path=path)).post(ROOT + "/sync-season?include_overview=true")
+    assert second.json()["overview"]["total_events"] == first["total_events"]
+
+    def offline():
+        raise TimeoutError()
+
+    monkeypatch.setattr(pl, "fetch_schedule", offline)
+    stale = TestClient(create_app(db_path=path)).post(ROOT + "/sync-season?include_overview=true").json()
+    assert stale["available"] is False
+    assert stale["overview"]["real_player_stats"] == first["real_player_stats"]

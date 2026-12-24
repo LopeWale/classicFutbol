@@ -211,12 +211,18 @@ function addGrid(acc, rows, cols, fn, opts = {}) {
   const W = cols + 1;
   // The broadcast mesh reuses the exact skin weights, normals and atlas of
   // the close-up mesh. Keep both ends of every grid, including UV seams.
-  const connect = (indices, dr, dc) => {
-    for (let r = 0; r < rows; r += dr) {
-      const dy = Math.min(dr, rows - r) * W;
-      for (let c = 0; c < cols; c += dc) {
+  const connect = (indices, dr, dc, rings, meridians) => {
+    // Coarse grids keep anatomical landmarks even where the close mesh
+    // spends many rows on a tiny feature such as a rolled sock cuff.
+    let ri = 0;
+    for (let r = 0, nextR; r < rows; r = nextR) {
+      nextR = rings ? rings[++ri] : Math.min(r + dr, rows);
+      const dy = (nextR - r) * W;
+      let ci = 0;
+      for (let c = 0, nextC; c < cols; c = nextC) {
+        nextC = meridians ? meridians[++ci] : Math.min(c + dc, cols);
         const a = base + r * W + c;
-        const b = a + Math.min(dc, cols - c);
+        const b = a + nextC - c;
         const cc = a + dy;
         const d = b + dy;
         if (opts.skip && opts.skip(a, b, cc, d, acc)) continue;
@@ -228,15 +234,15 @@ function addGrid(acc, rows, cols, fn, opts = {}) {
   connect(acc.idx, 1, 1);
   if (!opts.closeOnly) {
     const step = cols >= 32 ? 4 : 2;
-    connect(acc.distant, rows < 5 ? 1 : step, cols < 8 ? 1 : step);
+    connect(acc.distant, rows < 5 ? 1 : step, cols < 8 ? 1 : step, opts.distantRows, opts.distantCols);
     // Below 60 pixels a hand is only a few pixels wide. Omit individual
     // fingers, retain wrists and sample the larger surfaces more sparsely.
     if (cols >= 8) {
       const stride = cols >= 32 ? 6 : 3;
-      connect(acc.broadcast, rows < 5 ? 1 : stride, cols < 12 ? 2 : stride);
+      connect(acc.broadcast, rows < 5 ? 1 : stride, cols < 12 ? 2 : stride, opts.broadcastRows, opts.broadcastCols);
       // At low software resolution keep at least four sides around each
       // limb, with the same seams, skinning and end rings.
-      connect(acc.small, rows < 3 ? 1 : Math.min(6, rows - 1), Math.max(2, Math.floor(cols / 4)));
+      connect(acc.small, rows < 3 ? 1 : Math.min(6, rows - 1), Math.max(2, Math.floor(cols / 4)), opts.smallRows, opts.smallCols);
     }
   }
 }
@@ -375,11 +381,15 @@ export function shirtCanvasX(theta) {
 }
 
 function torsoPoint(theta, y, collarTilt) {
-  const a = TORSO.a(y);
+  // Tailor the shirt from the rib cage to the waist without moving
+  // the shorts seam, shoulder sockets or collar.
+  const a = TORSO.a(y) - 0.009 * smoothstep(0.91, 1.06, y) * (1 - smoothstep(1.09, 1.32, y));
   const df = TORSO.df(y);
   const db = TORSO.db(y);
   const zc = TORSO.zc(y);
-  const n = TORSO.n(y);
+  // Ease the rib cage into the shoulder cap. Preserve the seam width
+  // while rounding off the front and back corners of the shirt.
+  const n = 2 + (TORSO.n(y) - 2) * 0.36;
   const s = Math.sin(theta);
   const c = Math.cos(theta);
   const e = 2 / n;
@@ -402,8 +412,9 @@ function torsoPoint(theta, y, collarTilt) {
   const tension = gauss(y - 1.17, 0.15) * s * s;
   const ripple = waist * (0.004 + 0.004 * Math.sin(70 * y + 5 * s + 2.5 * c))
     + tension * 0.004 * Math.sin(43 * y - 6 * c);
-  x += s * ripple;
-  z += c * ripple;
+  const taper = gauss(y - 1.085, 0.10);
+  x += s * (ripple - 0.009 * taper);
+  z += c * (ripple - 0.005 * taper);
   // collar line: lower at the front (sternal notch), higher at the back (C7)
   const yy = y - collarTilt * 0.022 * c + 0.005 * Math.sin(3 * theta) * gauss(y - TORSO_Y_HEM, 0.045);
   return [x, yy, z];
@@ -477,6 +488,10 @@ function buildTorso(acc) {
       const u = u0 + ((u1 - u0) * c) / colsN;
       const uv = [Math.min(511, Math.max(1, u)) / ATLAS_W, 1 - Math.max(1, Math.min(254, spec.vpx)) / ATLAS_H];
       return [x, y, z, uv, weights(x, y)];
+    }, {
+      // Keep the waist, rib cage, widest shoulder and collar.
+      broadcastRows: [0, 2, 7, 12, 17, 21, 23, 25, 27],
+      smallRows: [0, 7, 15, 21, 23, 27],
     });
   };
   strip(-Math.PI / 2, Math.PI / 2, 13, 0, 256);
@@ -549,6 +564,7 @@ function buildSleeves(acc, isGk) {
   const region = isGk ? GK_SLEEVE_L : AT.sleeveL;
   const yTop = rings[rings.length - 1].y;
   const yBot = rings[1].y;
+  const top = rings.length - 1;
   addGrid(acc, rings.length - 1, cols, (r, c) => {
     const R = rings[r];
     // seam on the medial (inner) side: theta from -pi/2 .. 3pi/2
@@ -569,6 +585,12 @@ function buildSleeves(acc, isGk) {
     const cap = smoothstep(1.33, 1.44, R.y) * smoothstep(0.15, 0.24, x);
     const crease = gauss(R.y - 1.28, 0.052) * Math.sin(th * 3 + 48 * R.y);
     return [x + s * crease * 0.003, R.y - 0.018 * cap, z + co * crease * 0.003, uv, sleeveWeights(R.y, x)];
+  }, {
+    // Retain the cuff and the deltoid apex. The sleeve otherwise collapses
+    // into a straight tube when decimated from the hidden inside fold.
+    broadcastRows: isGk ? undefined : [0, 1, top - 6, top - 4, top - 2, top],
+    smallRows: isGk ? undefined : [0, 1, top - 5, top - 3, top],
+    broadcastCols: [0, 2, 5, 7, 9, 12, 14],
   });
   mirrorAccRange(acc, startV, startI, MIRROR_BONES);
   // right sleeve uses its own atlas region
@@ -689,6 +711,9 @@ function buildArmAndHand(acc) {
     const [x, z] = armSurface(th, yy);
     const fy = clamp01((1.33 - yy) / (1.33 - 0.84));
     return [x, yy, z, regionUV(AT.armL, fu, fy), armWeights(yy)];
+  }, {
+    broadcastRows: [0, 2, 5, 8, 11, 13, 16, rowsN],
+    smallRows: [0, 5, 11, 14, rowsN],
   });
   // Four individually tapered fingers follow a relaxed curl into the palm.
   // The wrist drives them as a unit so outfielders need no extra bones.
@@ -1050,6 +1075,12 @@ function buildLegs(acc) {
     const ph = -Math.PI / 2 + (Math.PI * 2 * c) / cols; // medial seam
     const [x, z] = legPoint(ph, R.y, R.b || 0);
     return [x, R.y, z, regionUV(AT.legL, c / cols, legCanvasFy(R.y)), legWeights(R.y, ph)];
+  }, {
+    // Calf, sock edge, kneecap and quadriceps. Preserve a ring on both
+    // sides of the hinge so a flexed knee doesn't look like a cut pipe.
+    broadcastRows: [0, 3, 7, 12, 15, 17, 19, 21, rows.length - 1],
+    smallRows: [0, 7, 13, 17, 20, rows.length - 1],
+    broadcastCols: [0, 2, 5, 7, 9, 12, 14],
   });
   mirrorAccRange(acc, startV, startI, MIRROR_BONES);
   const nNew = (acc.pos.length / 3 - startV) / 2;
@@ -1303,6 +1334,13 @@ export function headSurface(theta, y) {
   return [x, y, z];
 }
 
+// The face grid is deliberately denser around the nose. Uniform index
+// strides omit the nose and flatten the back of the head on distant players.
+function skullColumns(count) {
+  return Array.from({ length: count + 1 }, (_, i) =>
+    Math.round(headThetaToCol(Math.PI * (2 * i / count - 1))));
+}
+
 function buildHead(acc) {
   const rows = HEAD_ROWS_Y.length - 1;
   addGrid(acc, rows, HEAD_COLS, (r, c) => {
@@ -1311,6 +1349,13 @@ function buildHead(acc) {
     const [x, yy, z] = headSurface(th, y);
     const uv = regionUV(AT.face, c / HEAD_COLS, 1 - r / rows);
     return [x, HEAD_CENTRE_Y + yy, HEAD_CENTRE_Z + z, uv, [[B_HEAD, 1]]];
+  }, {
+    distantCols: skullColumns(12),
+    broadcastCols: skullColumns(8),
+    smallCols: skullColumns(8),
+    distantRows: [0, 3, 6, 11, 16, 20, 24, 27, 30, rows],
+    broadcastRows: [0, 4, 11, 18, 25, 29, rows],
+    smallRows: [0, 5, 14, 24, 29, rows],
   });
 }
 

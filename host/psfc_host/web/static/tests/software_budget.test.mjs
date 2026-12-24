@@ -115,3 +115,34 @@ test("a bent joint blends bone positions before perspective division", () => {
   view.athlete(actor);
   assert.equal(model.screen[2], 0, "stale depth after crossing the near plane");
 });
+
+test("camera cuts and weather changes preserve both pitch edges in either direction", () => {
+  // Deliberately non-square with an incomplete 16-row block. Each texel
+  // has a distinct red channel so an off-by-one cannot hide in the grass.
+  const image = { width: 8, height: 18 };
+  const stadium = {
+    pitchMat: { map: { image } }, pitchMesh: { geometry: { parameters: image } },
+  };
+  const baseTurf = Uint32Array.from({ length: 144 }, (_, i) => 0xff002001 + i);
+  const view = Object.assign(Object.create(SoftwareBroadcast.prototype), {
+    image, baseTurf, turf: baseTurf.slice(), columns: new Uint32Array(144),
+    width: 25, height: 1, focal: 1, color: new Uint32Array(25),
+    stand(start, count) { this.color.fill(0, start, start + count); },
+  });
+  const elements = new Float64Array(16);
+  elements[9] = elements[13] = 1;
+  for (const weather of ["night", "rain", "day"]) {
+    // Rail, reverse rail, Pro from both ends and angled set pieces.
+    for (const [du, dv] of [[1,0], [-1,0], [0,1], [0,-1], [0.5,-1], [-1,0.5]]) {
+      elements[0] = du;
+      elements[2] = dv;
+      view.color.fill(1234);
+      view.pitch({ matrixWorld: { elements } }, stadium, weather);
+      for (let i = -12; i <= 12; i++) {
+        const x = Math.floor(4 + du*i), y = Math.floor(9 + dv*i);
+        const expected = x < 0 || x >= 8 || y < 0 || y >= 18 ? 0 : view.turf[8*y+x];
+        assert.equal(view.color[i+12], expected, `${weather}, direction ${du},${dv}, pixel ${i}`);
+      }
+    }
+  }
+});

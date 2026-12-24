@@ -359,6 +359,8 @@ impl MatchSimulation {
 
         let mut sim = Self {
             state: MatchState {
+                directed_five: snapshot.format.players_per_side == 5
+                    && !matches!(snapshot.gameplay_version.as_str(), "0.1.0-5v5" | "0.1.1-5v5"),
                 fixture_id: snapshot.fixture_id.clone(),
                 format: snapshot.format.clone(),
                 rules: snapshot.rules.clone(),
@@ -522,8 +524,9 @@ impl MatchSimulation {
     }
 
     pub fn load_state(&mut self, bytes: &[u8]) -> Result<(), SimError> {
-        let restored: MatchState =
+        let mut restored: MatchState =
             serde_json::from_slice(bytes).map_err(|e| SimError(e.to_string()))?;
+        restored.directed_five = self.state.directed_five;
         self.state = restored;
         Ok(())
     }
@@ -5555,7 +5558,9 @@ impl MatchSimulation {
         };
 
         let opp_gk_pos = self.state.players[opp_s_idx][0].pos;
-        let human_ground_pass = self.execution_profile(side).is_none() && !is_lob && !lofted_through;
+        let human = self.execution_profile(side).is_none();
+        let directed = self.state.directed_five && human;
+        let human_ground_pass = human && !is_lob && !lofted_through;
         let mut best_receiver: Option<(usize, Vec2)> = None;
         let mut best_score = Fp::from_int(-999_999);
 
@@ -5570,10 +5575,25 @@ impl MatchSimulation {
 
                 // Don't lock onto an offside runner when another teammate is available.
                 // A manual pass and a player actually touching the ball still follow Law 11.
-                if human_ground_pass && idx < 16 && self.state.ball.offside_mask & (1 << idx) != 0 {
+                if (human_ground_pass || directed) && idx < 16 && self.state.ball.offside_mask & (1 << idx) != 0 {
                     continue;
                 }
-                let mut lead_pos = if in_attacking_wing {
+                // Select from real running lanes before applying assistance.
+                // Pulling every teammate into the box first could select a
+                // retreating defender behind the crosser.
+                let user_alignment = if directed {
+                    let projected = mate.pos + mate.vel.scale(Fp::from_milli(450));
+                    (projected - kicker_pos).normalize_or_zero().dot(aim_norm)
+                } else { Fp::ZERO };
+                if directed && user_alignment < min_cone_align {
+                    continue;
+                }
+                let mut lead_pos = if directed && in_attacking_wing {
+                    // Meet a runner in stride. Power can lead him further,
+                    // but cannot move a stationary player across the box.
+                    let travel = Fp::from_milli(450) + charge_norm.mul(Fp::from_milli(500));
+                    mate.pos + mate.vel.scale(travel)
+                } else if in_attacking_wing {
                     let box_x = Fp::from_milli(
                         attack_sign * (half_len.to_milli() - self.state.format.box_deep(9_200)),
                     );
@@ -5658,8 +5678,14 @@ impl MatchSimulation {
                 }
                 let vision_bonus = Fp::from_milli((kicker_attrs.passing as i64 - 75).max(0) * 18);
                 let open_bonus = nearest_opp.min(Fp::from_milli(4_500)).mul(Fp::from_milli(360)) + vision_bonus;
-                let score =
-                    align.mul(Fp::from_int(32)) - dist_diff.mul(Fp::from_milli(920)) + open_bonus - lane_blocked_pen;
+                let score = if directed {
+                    // A marked runner in the requested lane is still a valid choice.
+                    user_alignment.mul(Fp::from_int(48)) + align.mul(Fp::from_int(16))
+                        - dist_diff.mul(Fp::from_milli(600)) + open_bonus
+                        - lane_blocked_pen.mul(Fp::from_milli(250))
+                } else {
+                    align.mul(Fp::from_int(32)) - dist_diff.mul(Fp::from_milli(920)) + open_bonus - lane_blocked_pen
+                };
                 if score > best_score {
                     best_score = score;
                     lead_pos = lead_pos.clamp_box(
@@ -5748,13 +5774,26 @@ impl MatchSimulation {
                 if along > Fp::from_milli(150) && along < init_dist - Fp::from_milli(750) {
                     let lat = rel.dot(perp);
                     if lat.abs() < Fp::from_milli(1_950) {
-                        let open_sign = if lat >= Fp::ZERO { Fp::NEG_ONE } else { Fp::ONE };
+                        // A straight stick accepts a possible interception.
+                        // A diagonal stick chooses which side to curl around.
+                        let open_sign = if directed {
+                            let steer = aim_norm.dot(perp);
+                            if steer.abs() < Fp::from_milli(120) {
+                                continue;
+                            }
+                            if steer > Fp::ZERO { Fp::ONE } else { Fp::NEG_ONE }
+                        } else if lat >= Fp::ZERO { Fp::NEG_ONE } else { Fp::ONE };
                         let bend_mag = if is_through || is_driven { 4_600 } else { 3_900 };
                         let needed_clear = (Fp::from_milli(2_350) - lat.abs()).max(Fp::from_milli(950));
-                        let aim_arc = (needed_clear.mul(Fp::from_milli(1_450)))
-                            .clamp(Fp::from_milli(1_250), Fp::from_milli(2_550));
+                        let aim_arc = if directed {
+                            (needed_clear + lat.mul(open_sign).max(Fp::ZERO)).mul(init_dist.div(along).min(Fp::from_int(3)))
+                                .min(Fp::from_int(4)).min(init_dist.mul(aim_norm.dot(perp).abs()))
+                        } else {
+                            needed_clear.mul(Fp::from_milli(1_450))
+                                .clamp(Fp::from_milli(1_250), Fp::from_milli(2_550))
+                        };
                         target_pos += perp.scale(open_sign.mul(aim_arc));
-                        if along < Fp::from_milli(2_000) && lat.abs() < Fp::from_milli(1_150) {
+                        if !directed && along < Fp::from_milli(2_000) && lat.abs() < Fp::from_milli(1_150) {
                             let step_out = perp.scale(open_sign.mul(Fp::from_milli(260)));
                             self.state.ball.pos.x = (self.state.ball.pos.x + step_out.x).clamp(
                                 -(half_len - Fp::from_milli(400)),
@@ -5778,7 +5817,8 @@ impl MatchSimulation {
         target_pos.x = target_pos.x.clamp(-max_x, max_x);
         target_pos.y = target_pos.y.clamp(-max_y, max_y);
 
-        if (is_through || in_attacking_wing) && receiver_idx != 0 && receiver_idx != kicker_idx {
+        let has_receiver = !directed || locked_teammate || assist_level == AssistLevel::Manual;
+        if has_receiver && (is_through || in_attacking_wing) && receiver_idx != 0 && receiver_idx != kicker_idx {
             self.state.players[s_idx][receiver_idx].run_boost_ticks =
                 self.state.players[s_idx][receiver_idx].run_boost_ticks.max(45);
         }
@@ -5905,7 +5945,7 @@ impl MatchSimulation {
             (spd, skim_vz, Fp::from_milli(-580))
         };
 
-        if !bypassing_blocker {
+        if directed || !bypassing_blocker {
             let launch_xy = (kicker_pos + dir.scale(Fp::from_milli(340)))
                 .clamp_box(half_len - Fp::from_milli(200), half_wid - Fp::from_milli(200));
             self.state.ball.pos.x = launch_xy.x;
@@ -5914,7 +5954,7 @@ impl MatchSimulation {
         self.state.ball.vel = Vec3::new(dir.x.mul(horiz_speed), dir.y.mul(horiz_speed), vz);
         self.state.ball.spin_side = pass_spin_side;
         self.state.ball.spin_top = pass_spin_top;
-        self.state.ball.pass_in_flight = Some(PassInFlight {
+        self.state.ball.pass_in_flight = has_receiver.then(|| PassInFlight {
             team: side,
             passer_idx: kicker_idx,
             passer_id: kicker_id.clone(),
@@ -5925,11 +5965,11 @@ impl MatchSimulation {
             receiver_was_offside,
         });
 
-        if give_and_go && kicker_idx != 0 && receiver_idx != kicker_idx {
+        if has_receiver && give_and_go && kicker_idx != 0 && receiver_idx != kicker_idx {
             crate::ai::start_return_run(&self.state, side, kicker_idx);
             self.state.players[s_idx][kicker_idx].run_boost_ticks = crate::ai::RUN_CALLED_TICKS as u16;
         }
-        if receiver_idx != 0 && receiver_idx != kicker_idx {
+        if has_receiver && receiver_idx != 0 && receiver_idx != kicker_idx {
             self.state.controlled_idx[s_idx] = receiver_idx;
             self.arm_switch_move_assist(side, receiver_idx);
         }
@@ -7626,9 +7666,13 @@ impl MatchSimulation {
                 }
                 let attack_sign = side.attack_sign(self.state.second_half_swapped());
                 let own_goal_x = Fp::from_milli(-attack_sign * half_len.to_milli());
-                let in_own_box = (p.pos.x - own_goal_x).abs()
+                // Hand reach follows the ball, including catches on the
+                // line. A boot inside the box cannot legalise an outside catch.
+                let contact = if self.state.directed_five { ball_xy } else { p.pos };
+                let in_own_box = (contact.x - own_goal_x).abs()
                     <= self.state.format.penalty_box_depth()
-                    && p.pos.y.abs() <= self.state.format.penalty_box_half_width();
+                    && contact.y.abs() <= self.state.format.penalty_box_half_width()
+                    && (!self.state.directed_five || self.state.ball.deliberate_foot_backpass != Some(side));
 
                 let is_intended_recv = self
                     .state
@@ -7734,9 +7778,13 @@ impl MatchSimulation {
                     } else {
                         d_xy.to_milli()
                     };
+                    // A leaping outfielder meets the ball at forehead height.
+                    // Do not extend a boot's interception radius up to his head.
+                    let heading = self.state.directed_five && idx != 0 && p.z > Fp::from_milli(140)
+                        && ball_z > Fp::from_milli(1_380);
                     (
-                        Fp::from_milli(reach_mm),
-                        Fp::from_milli(1_480) + p.z,
+                        Fp::from_milli(if heading { 380 } else { reach_mm }),
+                        Fp::from_milli(if heading { 1_800 } else { 1_480 }) + p.z,
                         d_xy,
                         metric,
                     )
@@ -8181,12 +8229,14 @@ impl MatchSimulation {
         if idx != 0
             && player_jump_z > Fp::from_milli(140)
             && ball_z > Fp::from_milli(1_380)
-            && self.state.input_buffer[s_idx].is_none()
+            && (self.state.directed_five || self.state.input_buffer[s_idx].is_none())
         {
+            let command = self.state.input_buffer[s_idx].take();
+            let shot = command.filter(|b| b.button & BTN_SHOOT != 0);
             let opp_goal_x = Fp::from_milli(attack_sign * half_len.to_milli());
             let dist_opp_goal = (self.state.players[s_idx][idx].pos.x - opp_goal_x).abs();
             // A header goes for goal within 12.5 m of the goal line: the same goal in every format.
-            if dist_opp_goal <= Fp::from_milli(HEADER_AT_GOAL_MAX_MM) {
+            if shot.is_some() || (command.is_none() && dist_opp_goal <= Fp::from_milli(HEADER_AT_GOAL_MAX_MM)) {
                 // Attacking downward bullet header toward goal mouth!
                 let opp_gk_y = self.state.players[side.opponent().index()][0].pos.y;
                 let corner_y = if opp_gk_y.abs() > Fp::from_milli(250) {
@@ -8212,7 +8262,16 @@ impl MatchSimulation {
                 let aim_err = Fp::from_milli(
                     hdr_sigma_urad * hdr_range_mm / 1_000_000 * self.unit_normal_milli() / 1_000,
                 );
-                let hdr_dir = (Vec2::new(opp_goal_x, corner_y + aim_err) - hdr_origin).normalize_or_zero();
+                let hdr_dir = if let Some(b) = shot {
+                    let aim = b.aim.normalize_or_zero();
+                    let y = shot_assist_target_y(aim, hdr_origin, attack_sign, opp_goal_x,
+                        self.state.format.goal_half_width(), opp_gk_y, false, self.execution_profile(side).is_some());
+                    let dir = shot_assist_base_dir(aim, hdr_origin, attack_sign, opp_goal_x, y,
+                        self.state.control_settings[s_idx].shot_assist);
+                    (dir.scale(dist_opp_goal.max(Fp::ONE)) + Vec2::new(Fp::ZERO, aim_err)).normalize_or_zero()
+                } else {
+                    (Vec2::new(opp_goal_x, corner_y + aim_err) - hdr_origin).normalize_or_zero()
+                };
                 let hdr_spd = Fp::from_milli(11_000 + hdr_shooting * 40).min(Fp::from_milli(15_500));
                 let hdr_spin_top = Fp::from_milli(1_400);
                 let hdr_pos = Vec3::new(self.state.ball.pos.x, self.state.ball.pos.y, ball_z);
@@ -8263,7 +8322,7 @@ impl MatchSimulation {
                     format!("{player_name} powers a header toward goal!"),
                 );
                 return;
-            } else if (self.state.players[s_idx][idx].pos.x - own_goal_x).abs() <= Fp::from_milli(16_000) {
+            } else if command.is_none() && (self.state.players[s_idx][idx].pos.x - own_goal_x).abs() <= Fp::from_milli(16_000) {
                 // Defensive clearing header away from danger!
                 let clr_dir = Vec2::new(
                     Fp::from_int(attack_sign as i32),
@@ -8295,6 +8354,8 @@ impl MatchSimulation {
                 // it mid-leap): nod it toward the best-placed forward teammate, else straight upfield.
                 let hdr_origin = self.state.players[s_idx][idx].pos;
                 let att = Fp::from_int(attack_sign as i32);
+                let aim = command.map(|b| b.aim.normalize_or_zero());
+                let mut receiver = None;
                 let mut best_target: Option<Vec2> = None;
                 let mut best_sc = Fp::from_int(-999_999);
                 for (m_i, mate) in self.state.players[s_idx].iter().enumerate().skip(1) {
@@ -8304,6 +8365,20 @@ impl MatchSimulation {
                     let rel = mate.pos - hdr_origin;
                     let along = rel.x.mul(att);
                     let d = rel.len();
+                    if let Some(dir) = aim {
+                        let align = rel.normalize_or_zero().dot(dir);
+                        if align < Fp::from_milli(600) || d > Fp::from_int(18)
+                            || self.is_player_offside_at_pass(side, idx, m_i) {
+                            continue;
+                        }
+                        let score = align.mul(Fp::from_int(25)) - d.mul(Fp::from_milli(300));
+                        if score > best_sc {
+                            best_sc = score;
+                            receiver = Some(m_i);
+                            best_target = Some(mate.pos + mate.vel.scale(Fp::from_milli(350)));
+                        }
+                        continue;
+                    }
                     if along < Fp::from_milli(2_500) || d < Fp::from_milli(4_500) || d > Fp::from_milli(21_000) {
                         continue;
                     }
@@ -8313,7 +8388,26 @@ impl MatchSimulation {
                         best_target = Some(mate.pos);
                     }
                 }
-                let target = best_target.unwrap_or(hdr_origin + Vec2::new(att.mul(Fp::from_milli(12_000)), Fp::ZERO));
+                let raw = hdr_origin + aim.unwrap_or(Vec2::new(att, Fp::ZERO)).scale(Fp::from_int(12));
+                let mut target = best_target.unwrap_or(raw);
+                if let (Some(b), Some(r)) = (command, receiver) {
+                    let control = self.state.control_settings[s_idx];
+                    let assist = if b.button & BTN_THROUGH != 0 { control.through_assist }
+                        else if b.button & BTN_LOB != 0 { control.cross_assist } else { control.pass_assist };
+                    target = match assist {
+                        AssistLevel::Assisted => target,
+                        AssistLevel::Semi => (target + raw).scale(Fp::from_milli(500)),
+                        AssistLevel::Manual => raw,
+                    };
+                    self.state.ball.pass_in_flight = Some(PassInFlight {
+                        team: side, passer_idx: idx, passer_id: player_id.clone(), passer_name: player_name.clone(),
+                        intended_receiver_idx: r, target_pos: target, launched_tick: self.state.tick,
+                        receiver_was_offside: false,
+                    });
+                    self.state.controlled_idx[s_idx] = r;
+                    self.arm_switch_move_assist(side, r);
+                    self.state.player_stats[s_idx][idx].passes_attempted += 1;
+                }
                 let rel = target - hdr_origin;
                 let hdr_dir = rel.normalize_or_zero();
                 let hdr_spd = (Fp::from_milli(6_200) + rel.len().mul(Fp::from_milli(330)))
@@ -14280,6 +14374,80 @@ mod tests {
             }
         }
         (pos.y, pos.z)
+    }
+
+    #[test]
+    fn five_directed_header_keeps_head_contact_and_user_intent() {
+        for button in [BTN_PASS, BTN_SHOOT] {
+            for lateral in [-1, 1] {
+                let mut s = kick_lab(8123);
+                place(&mut s, 0, 1, 27_000, 0);
+                place(&mut s, 0, 2, 27_000, lateral * 5_000);
+                s.state.players[0][1].z = Fp::from_milli(300);
+                s.state.ball.owner = None;
+                s.state.ball.pos = Vec3::from_milli(27_000, 0, 1_950);
+                s.state.ball.vel = Vec3::from_milli(0, 4_000, -750);
+                s.state.input_buffer[0] = Some(BufferedAction {
+                    button, aim: Vec2::from_milli(0, lateral * 1_000),
+                    finesse: false, low_driven: false, charge_ticks: 15,
+                    charging: false, ttl_ticks: 8,
+                });
+                s.resolve_ball_contacts(&[InputFrame::IDLE; 2]);
+                let ball = &s.state.ball;
+                assert!(s.state.input_buffer[0].is_none());
+                assert_eq!(ball.owner, None);
+                assert!(ball.pos.z > Fp::from_milli(1_800), "headed ball teleported to feet");
+                assert!(ball.vel.y.to_milli() * lateral > 0);
+                assert_eq!(ball.deliberate_foot_backpass, None);
+                if button == BTN_PASS {
+                    assert_eq!(ball.pass_in_flight.as_ref().unwrap().intended_receiver_idx, 2);
+                    assert_eq!(s.state.controlled_idx[0], 2);
+                } else {
+                    assert!(ball.vel.x > Fp::ZERO);
+                    assert!(ball.vel.xy().len() < Fp::from_int(16));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn five_directed_ground_pass_does_not_dodge_a_marker_for_the_user() {
+        let mut s = combination_lab();
+        place(&mut s, 0, 2, 7_000, 0);
+        place(&mut s, 1, 1, 1_600, 0);
+        s.execute_kick(TeamSide::Home, 1, BTN_PASS, 12, false, false, Vec2::new(Fp::ONE, Fp::ZERO));
+        assert_eq!(s.state.ball.pass_in_flight.as_ref().unwrap().target_pos.y, Fp::ZERO);
+        assert!(s.state.ball.pos.y.abs() < Fp::from_milli(100));
+    }
+
+    #[test]
+    fn five_directed_cross_cannot_select_a_teammate_behind_the_delivery() {
+        let mut s = combination_lab();
+        place(&mut s, 0, 1, 16_000, 14_000);
+        place(&mut s, 0, 2, 12_000, 15_000);
+        s.state.ball.pos = Vec3::from_milli(16_350, 14_000, 0);
+        s.execute_kick(TeamSide::Home, 1, BTN_LOB, 18, false, false, Vec2::from_milli(500, -1_000));
+        assert!(s.state.ball.vel.x > Fp::ZERO && s.state.ball.vel.y < Fp::ZERO);
+        assert!(s.state.ball.pass_in_flight.is_none());
+        assert_eq!(s.state.controlled_idx[0], 1);
+        assert_eq!(s.state.players[0][2].run_boost_ticks, 0);
+    }
+
+    #[test]
+    fn five_directed_keeper_reach_uses_ball_position_and_backpass_law() {
+        for (inside, backpass) in [(false, false), (true, true), (true, false)] {
+            let mut s = kick_lab(8123);
+            let edge = (-s.state.format.half_length() + s.state.format.penalty_box_depth()).to_milli();
+            let offset = if inside { -150 } else { 150 };
+            place(&mut s, 0, 0, edge - offset, 0);
+            s.state.ball.owner = None;
+            s.state.ball.pos = Vec3::from_milli(edge + offset, 0, 1_950);
+            s.state.ball.vel = Vec3::from_milli(-1_500, 0, -100);
+            s.state.ball.last_touch_team = Some(if backpass { TeamSide::Home } else { TeamSide::Away });
+            s.state.ball.deliberate_foot_backpass = backpass.then_some(TeamSide::Home);
+            s.resolve_ball_contacts(&[InputFrame::IDLE; 2]);
+            assert_eq!(s.state.ball.owner.is_some(), inside && !backpass);
+        }
     }
 
     fn combination_lab() -> MatchSimulation {

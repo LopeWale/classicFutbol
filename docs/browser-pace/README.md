@@ -15,15 +15,31 @@ The numbered sections describe earlier builds. In the current build, automatic g
 checks for a software WebGL driver at startup. On those devices the lowest level draws live matches
 in a CPU rasterizer with an internal resolution up to 800 × 450. It projects the same pitch, kit
 textures, animated skeletons and camera as WebGL. Distant athletes use a smaller triangle set.
-Stadium seating, shadows, goal nets and weather use simplified shading. The player showcase and
-close replay cameras still use WebGL. Use `?gfx=high` to force the full pipeline.
+Stadium seating, shadows, goal nets and weather use simplified shading. The software renderer
+prepares a second copy of the lit turf in column order (10 MiB for a 2048 × 1280 pitch).
+Pro and end-on set pieces read adjacent texels from that copy. Camera switches reuse both layouts.
+Lighting changes rebuild them from the original texture. The software path also covers player showcases and close replays. Use `?gfx=high` to force the full pipeline.
 
 On hardware WebGL, quality adapts to the median frame time over a second. Repeated frames over
 25 ms also count when they reach the 90th percentile. The renderer drops quality above 20.8 ms,
-and waits for a cadence under 17.6 ms to try raising it. The `?perf=1` readout uses the mean
+and waits for a cadence under 17.6 ms to try raising it. For live comparisons between settings, windows with at least 20 frames exclude the single slowest frame so an isolated pause cannot restart ineffective graphics changes. The `?perf=1` readout uses the mean
 frame interval so missed refreshes affect the number. Run `realtime_probe.cjs` to measure actual
 browser frames and simulation ticks separately. A frame interval includes browser scheduling
 and rendering and does not measure physical controller-to-screen latency.
+
+### Direction and timing during a camera cut or a late frame
+
+The left stick supplies the kick direction. If a gamepad tap is sampled between two ticks,
+returning to neutral preserves the direction and overlapping kick modifiers for that tap.
+Steering again before the tick overrides the saved direction. Across a camera cut, a continuing
+run briefly retains its heading. A turn or a fresh input uses the new camera immediately.
+
+During catch-up, a pad without a usable timestamp applies its latest state on the last tick.
+A polling-only device cannot reveal a tap that starts and ends between browser polls. For a
+paired WebHID receiver the game also accepts timestamped button transitions, keeping up to
+64 changes per seat before dropping the oldest. Pausing or changing connected seats clears
+the queue. The browser input check uses synthetic controller reports and verifies the input
+words actually consumed by the WASM simulation.
 
 ### Local software rendering check
 

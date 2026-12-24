@@ -120,6 +120,10 @@ async function ladder(browser) {
         if (t < 20000) return i % 8 === 0 ? 33.3 : 16.7;
         return lv < 3 || (lv === 3 && i % 5 === 0) ? 33.3 : 16.7;
       });
+      // A missed refresh every eighth frame is unaffected by graphics.
+      // A separate long task roughly every five seconds must not make
+      // the engine repeatedly rebuild the drawing buffer or shaders.
+      out.periodic = run(120, (lv, t, i) => (i+1) % 250 === 0 ? 300 : (i+1) % 8 === 0 ? 33.3 : 16.7);
       out.cappedMatch = run(120, () => 33.3);
       out.partial = run(120, (lv, t, i) => lv < 4 || i % 5 === 0 ? 33.3 : 16.7);
       out.sparse = run(120, (lv, t, i) => lv === 0 && i % 22 === 0 ? 33.3 : 16.7);
@@ -140,6 +144,8 @@ async function ladder(browser) {
     const tag = `dpr ${dpr}`;
     check(`${tag}: live play escapes a 30 fps plateau and holds`, res.halfRefresh.level === 4 && res.halfRefresh.changes <= 4, JSON.stringify(res.halfRefresh));
     check(`${tag}: a later 30 fps plateau can escape an earlier failed reduction`, res.changedLoad.level === 4, JSON.stringify(res.changedLoad));
+    check(`${tag}: periodic long tasks do not restart ineffective quality changes`,
+      res.periodic.level === 0 && res.periodic.changes <= 7, JSON.stringify(res.periodic));
     check(`${tag}: a fixed 30 Hz match does not continually resize`, res.cappedMatch.level === 0 && res.cappedMatch.changes <= 7, JSON.stringify(res.cappedMatch));
     check(`${tag}: 50 fps is not mistaken for a 30 Hz cap`, res.partial.level === 4, JSON.stringify(res.partial));
     check(`${tag}: repeated missed refreshes below p90 are handled`, res.sparse.changes === 1, JSON.stringify(res.sparse));
