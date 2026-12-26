@@ -56,3 +56,23 @@ test("an accepted result with a different identity cannot confirm this save", as
   assert.equal(await retryResults("season", active), false);
   assert.equal(calls.callCount(), changed.length);
 });
+
+test("incomplete success responses cannot erase the only pending submission", async t => {
+  const partial = [{}, "ok", ...Object.keys(result).map(field => ({ ...result, [field]: null }))];
+  const calls = replies(t, ...partial.map(accepted_result => [200, {accepted_result}]),
+    [200, {accepted_result: result}]);
+  await assert.rejects(submitResult(entry));
+  for (let i = 1; i < partial.length; i++) assert.equal(await retryResults("season", active), false);
+  assert.equal(await retryResults("season", active), true);
+  assert.equal(calls.callCount(), partial.length + 1);
+  assert.equal(await retryResults("season", active), false);
+});
+
+test("an admin ruling ends retries without claiming the match was saved", async t => {
+  const calls = replies(t, [200, {idempotent_duplicate: true, accepted_result: {
+    ...result, source: "admin", session_id: null, final_hash_hex: null,
+  }}]);
+  assert.equal(await submitResult(entry), null);
+  assert.equal(await retryResults("season", active), false);
+  assert.equal(calls.callCount(), 1);
+});

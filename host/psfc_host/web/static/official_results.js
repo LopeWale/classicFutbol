@@ -57,12 +57,18 @@ async function send(entry, save) {
     }
     const result = data.accepted_result;
     const rejected = [404, 409, 422].includes(response.status) && data.detail != null;
-    if (!rejected && (!response.ok || !result)) throw new Error("Save unavailable");
+    // A partial success reply can arrive after the host committed. Retry the
+    // same log for confirmation. An admin ruling has no session or replay.
+    const ruled = data.idempotent_duplicate === true && result?.source === "admin" &&
+      result.world_id === entry.world && result.fixture_id === fixtureId;
+    const complete = [result?.world_id, result?.fixture_id, result?.session_id, result?.final_hash_hex]
+      .every(value => typeof value === "string" && value.trim());
+    if (!rejected && (!response.ok || (!ruled && !complete))) throw new Error("Save unavailable");
     pending.delete(id);
     await storeOperation(store => store.delete(id)).catch(() => {});
     // A duplicate request can return an existing or corrected result for
     // the fixture. Never describe a different match as our successful save.
-    if (rejected || result.world_id !== entry.world || result.fixture_id !== fixtureId || result.session_id !== sessionId ||
+    if (rejected || ruled || result.world_id !== entry.world || result.fixture_id !== fixtureId || result.session_id !== sessionId ||
         result.final_hash_hex !== entry.hash) return null;
     return result;
   }

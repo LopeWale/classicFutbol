@@ -87,9 +87,9 @@ Official browser results are replayed from the frozen match snapshot and inputs.
 When the native verifier is unavailable the host runs its bundled WASM simulation
 with Wasmtime. It never accepts the browser's score as proof of a result.
 
-If the connection drops after an official match or the server times out while checking the result, the browser keeps the pending submission in IndexedDB. It retries when the connection returns on the result screen or when you open the same season or its main menu. Use the same device and browser profile. If browser storage is unavailable, keep the tab open. The host must confirm the fixture, world, session and replay hash before the game reports success. A rejected result is removed from the retry queue.
+The browser keeps a pending official result in IndexedDB if the upload fails, verification is unavailable or the server returns an incomplete confirmation. It retries when the connection returns on the result screen or when you open the same season or its main menu. Use the same device and browser profile. If browser storage is unavailable, keep the tab open. The host must confirm the fixture, world, session and replay hash before the game reports success. A rejected result is removed from the retry queue.
 
-To check repeated kickoff commands, a cancelled kickoff, a failed upload, a verification timeout and a lost confirmation on a disposable in-memory world, run `CHROMIUM_PATH=/usr/bin/chromium .venv/bin/python tests/run_result_recovery.py` from `host/` with Playwright installed.
+To check repeated kickoff commands, a cancelled kickoff, a failed upload, a verification timeout, a lost confirmation and recovery in a new tab on a disposable in-memory world, run `CHROMIUM_PATH=/usr/bin/chromium .venv/bin/python tests/run_result_recovery.py` from `host/` with Playwright installed.
 
 ### Checking 5v5 frame pacing
 

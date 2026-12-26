@@ -637,6 +637,12 @@ def test_verifier_timeout_keeps_official_result_retryable(monkeypatch):
         patch.setattr(validator, "resolve_replay_binary", lambda: Path("psfc-replay"))
         patch.setattr(subprocess, "run", Mock(side_effect=subprocess.TimeoutExpired("verify", 15)))
         assert client.post(endpoint, json=log).status_code == 503
+        for code, stdout in [(-9, ""), (101, ""), (0, "{"), (0, "{}"), (0, '{"hash_verified":true}')]:
+            patch.setattr(subprocess, "run", Mock(return_value=subprocess.CompletedProcess(
+                ["verify"], code, stdout=stdout, stderr=""
+            )))
+            response = client.post(endpoint, json=log)
+            assert response.status_code == 503, (code, stdout, response.text)
 
     damaged = {**log, "claimed_final_hash_hex": "bad"}
     assert client.post(endpoint, json=damaged).status_code == 422

@@ -8,30 +8,31 @@ const origin = "http://127.0.0.1:" + Number(process.argv[2]);
     args: ["--enable-unsafe-swiftshader"]});
   try {
     for (const [fixture, lostReply] of [["fix-mw12-mun-bre", false], ["fix-mw12-ars-mci", true]]) {
-      const page = await browser.newPage();
+      const context = await browser.newContext();
+      let page = await context.newPage();
       const errors = [];
       page.on("pageerror", e => errors.push(e.message));
-      page.on("dialog", d => { errors.push(d.message()); d.dismiss(); });
-      await page.addInitScript(() => {
+      context.on("dialog", d => { errors.push(d.message()); d.dismiss(); });
+      await context.addInitScript(() => {
         Date.now = () => Date.parse("2026-11-21T12:00:00Z");
         window.requestAnimationFrame = () => 0;
       });
-      await page.route("**/sync-season?*", r => r.fulfill({status: 503}));
-      await page.route("**/overview", async r => {
+      await context.route("**/sync-season?*", r => r.fulfill({status: 503}));
+      await context.route("**/overview", async r => {
         const response = await r.fetch();
         const data = await response.json();
         data.fixtures = data.fixtures.filter(f => f.id === fixture);
         await r.fulfill({response, json: data});
       });
       let starts = 0;
-      await page.route("**/fixtures/*/sessions", r => {
+      await context.route("**/fixtures/*/sessions", r => {
         starts++;
         return r.continue({
           postData: JSON.stringify({...r.request().postDataJSON(), half_duration_ticks: 360})
         });
       });
       let attempts = 0, body, accepted;
-      await page.route("**/sessions/*/complete", async r => {
+      await context.route("**/sessions/*/complete", async r => {
         attempts++;
         if (attempts === 1) {
           body = r.request().postData();
@@ -42,6 +43,10 @@ const origin = "http://127.0.0.1:" + Number(process.argv[2]);
           return r.abort("connectionreset");
         }
         assert.equal(r.request().postData(), body);
+        if (lostReply && attempts === 2) {
+          // A proxy returned success without the replay identity.
+          return r.fulfill({status: 200, json: {accepted_result: {fixture_id: fixture}}});
+        }
         if (!lostReply && attempts === 2) {
           return r.fulfill({status: 503, json: {detail: "Match verification timed out. Retry saving."}});
         }
@@ -94,13 +99,14 @@ const origin = "http://127.0.0.1:" + Number(process.argv[2]);
       await page.waitForFunction(() => document.querySelector("#verify-banner").textContent.includes("pending"), null, wait);
       assert.equal(starts, 1, "one kickoff must open one match");
       assert.equal(attempts, 1);
-      if (!lostReply) {
-        await page.evaluate(() => window.dispatchEvent(new Event("online")));
-        await page.waitForFunction(() => !document.querySelector("#btn-submit-session").disabled, null, wait);
-        assert.equal(attempts, 2);
-        assert.match(await page.innerText("#verify-banner"), /pending/);
-      }
-      await page.reload();
+      await page.evaluate(() => window.dispatchEvent(new Event("online")));
+      await page.waitForFunction(() => !document.querySelector("#btn-submit-session").disabled, null, wait);
+      assert.equal(attempts, 2);
+      assert.match(await page.innerText("#verify-banner"), /pending/);
+      // Destroy the entire page, including any in-memory pending entries.
+      await page.close();
+      page = await context.newPage();
+      await page.goto(origin);
       await page.waitForFunction(() => window.__psfcDiagnostics?.engine3d.actors.length, null, wait);
       const done = page.waitForResponse(r => r.url().endsWith("/complete"));
       await page.keyboard.press("Enter");
@@ -117,11 +123,11 @@ const origin = "http://127.0.0.1:" + Number(process.argv[2]);
         db.close();
         return new Promise(resolve => { count.onsuccess = () => resolve(!count.result); });
       }, null, wait);
-      assert.equal(attempts, lostReply ? 2 : 3);
+      assert.equal(attempts, 3);
       assert.deepEqual(errors, []);
       await page.waitForFunction(() => document.querySelector("#hub-next-matchup").textContent === "NO OPEN MATCH", null, wait);
-      await page.unrouteAll({ behavior: "wait" });
-      await page.close();
+      await context.unrouteAll({ behavior: "wait" });
+      await context.close();
       console.log(fixture, "recovered", lostReply ? "lost confirmation" : "lost submission");
     }
   } finally { await browser.close(); }

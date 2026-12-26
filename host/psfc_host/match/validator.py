@@ -19,6 +19,10 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_REPLAY_BIN = REPO_ROOT / "sim" / "target" / "release" / "psfc-replay"
 
 
+class ReplayUnavailable(RuntimeError):
+    """The verifier failed before it could decide whether to accept the log."""
+
+
 class ReplayValidationError(ValueError):
     """Raised when `psfc-replay` rejects a client-submitted input log or hash checkpoint."""
 
@@ -270,6 +274,8 @@ class MatchSessionService:
             from .wasm_verifier import verify
             try:
                 return verify(snapshot, input_log)
+            except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+                raise ReplayUnavailable("Unreadable WASM replay report") from exc
             except ValueError as exc:
                 raise ReplayValidationError(str(exc)) from exc
         with tempfile.TemporaryDirectory(prefix="psfc_verify_") as tmpdir:
@@ -293,16 +299,22 @@ class MatchSessionService:
                 check=False,
             )
 
-        if proc.returncode != 0:
+        # The CLI returns 1 for validation errors. A signal, panic or CLI
+        # startup error gives us no verdict on this match.
+        if proc.returncode not in (0, 1):
+            raise ReplayUnavailable(f"psfc-replay exited with {proc.returncode}")
+        if proc.returncode == 1:
             detail = (proc.stderr or proc.stdout).strip()
             raise ReplayValidationError(f"psfc-replay rejected match log: {detail}")
 
         try:
             report = json.loads(proc.stdout)
         except json.JSONDecodeError as exc:
-            raise ReplayValidationError(f"Invalid JSON from psfc-replay: {exc}") from exc
+            raise ReplayUnavailable("Invalid JSON from psfc-replay") from exc
 
-        if not report.get("hash_verified", False):
+        if not isinstance(report, dict) or type(report.get("hash_verified")) is not bool:
+            raise ReplayUnavailable("Missing replay verdict")
+        if not report["hash_verified"]:
             raise ReplayValidationError(
                 f"State hash mismatch: {report.get('hash_mismatch_reason')}"
             )
@@ -369,7 +381,11 @@ class MatchSessionService:
 
         report = self.run_replay_verifier(frozen["snapshot"], input_log_payload)
 
-        if not report.get("finished", False):
+        if type(report.get("finished")) is not bool or not report.get("final_hash_hex") or any(
+            type(report.get(field)) is not int for field in ("home_goals", "away_goals")
+        ):
+            raise ReplayUnavailable("Incomplete replay report")
+        if not report["finished"]:
             raise ReplayValidationError(
                 f"Match simulation did not reach FullTime ({report.get('ticks_simulated')} ticks simulated)"
             )
