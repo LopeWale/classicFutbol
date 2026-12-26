@@ -6090,30 +6090,27 @@ async function fetchWasmBytes(onProgress) {
 async function bootGame() {
   syncControlSettingsUi();
   updateGamepadBadges();
-  const stamp = document.getElementById("build-stamp");
-  const stampBase = BUILD_ID ? `BUILD ${BUILD_ID}` : "BUILD (unstamped)";
-  if (stamp) stamp.textContent = stampBase;
-  // The stamp also says when the picture has been lightened to keep the pace of play.
-  // and shows the frame rate whenever it is below the display's usual 60 (always with ?perf=1).
   const query = new URLSearchParams(window.location.search);
-  const alwaysPerf = query.get("perf") === "1";
-  let qualityLabel = "";
-  const paintStamp = () => {
-    if (!stamp) return;
-    const fps = engine3d.frameMs > 0 ? Math.round(1000 / engine3d.frameMs) : 0;
-    let text = stampBase;
-    if (qualityLabel) text += ` · GRAPHICS ${qualityLabel}`;
-    if (fps > 0 && (alwaysPerf || fps < 50)) text += ` · ${fps} FPS`;
-    if (alwaysPerf && currentScreen === "match") {
-      text += ` · ${lateFrames} GAPS >25ms · MAX ${Math.round(longestGapMs)}ms`;
-    }
-    if (stamp.textContent !== text) stamp.textContent = text;
-  };
-  engine3d.onQualityChange = (level, label) => {
-    qualityLabel = level > 0 ? label : "";
+  if (query.get("perf") === "1") {
+    const stamp = document.getElementById("build-stamp");
+    const paintStamp = () => {
+      const fps = engine3d.frameMs > 0 ? Math.round(1000 / engine3d.frameMs) : 0;
+      const lines = [BUILD_ID, qualityLabel, fps && `${fps} fps`];
+      if (currentScreen === "match") {
+        lines.push(`${lateFrames} gaps over 25 ms`, `Longest gap ${Math.round(longestGapMs)} ms`);
+      }
+      const text = lines.filter(Boolean).join("\n");
+      if (stamp.textContent !== text) stamp.textContent = text;
+    };
+    let qualityLabel = "";
+    engine3d.onQualityChange = (level, label) => {
+      qualityLabel = level > 0 ? label : "";
+      paintStamp();
+    };
+    stamp.hidden = false;
     paintStamp();
-  };
-  setInterval(paintStamp, 1000);
+    setInterval(paintStamp, 1000);
+  }
   const gfx = query.get("gfx");
   if (gfx === "high" || gfx === "low") engine3d.setQualityMode(gfx);
   else if (engine3d.softwareGL) engine3d.setQualityLevel(QUALITY_LEVELS.length - 1);

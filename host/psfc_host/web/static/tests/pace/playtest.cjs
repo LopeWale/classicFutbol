@@ -40,13 +40,15 @@ const [port = "8787", output, format = "5v5"] = process.argv.slice(2);
         action?.(),
       ]);
       console.log(label, stats);
-      // Catch the 1–3 fps software WebGL regression without treating a
-      // short sample on a shared runner as a 60 fps guarantee.
-      assert.ok(stats.fps > 10 && stats.worst < 500, label + " stalled");
+      // Keep replay and setup separate from the live 5v5 target.
+      const liveFive = format === "5v5" && ["tele", "WIDE", "DYNAMIC", "PRO"].includes(label);
+      assert.ok(stats.fps >= (liveFive ? 55 : 10) && stats.worst < (liveFive ? 100 : 500),
+        label + " stalled " + JSON.stringify(stats));
     };
 
     await page.goto("http://127.0.0.1:" + port);
     await page.getByText(/60HZ ENGINE READY/i).waitFor({ timeout: 60000 });
+    assert.ok(await page.locator("#build-stamp").isHidden());
     await tap("Enter");
     await page.getByText("EXHIBITION MATCH", { exact: true }).first().waitFor();
     await tap("Enter");

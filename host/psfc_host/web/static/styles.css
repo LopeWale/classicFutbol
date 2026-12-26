@@ -2812,6 +2812,7 @@ body.in-prematch-showcase :is(.console-topbar, .pm-team-card, .pm-settings-dock,
 
 /* Build identifier: the same on every screen, so a screenshot always says which release it shows. */
 .build-stamp {
+  white-space: pre-line;
   position: fixed;
   left: 8px;
   bottom: 5px;
