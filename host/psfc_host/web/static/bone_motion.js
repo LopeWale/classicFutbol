@@ -85,3 +85,37 @@ export function dampLimbTarget(point, goal, smoothTime, dt) {
     step(point.z, goal.z, v, 2, omega, decay, dt)
   );
 }
+
+// Height under a scaled, banking player. Turning around world Y cannot
+// change height, so all four limbs share these coefficients for one pose.
+export class TurfPlane {
+  update(root, body) {
+    const {x, y} = body.scale;
+    const sin = Math.sin(body.rotation.z);
+    const cos = Math.cos(body.rotation.z);
+    this.base = root.position.y + body.position.y;
+    this.heightX = x * sin;
+    this.heightY = y * cos;
+    this.floorY = y * Math.max(0.25, cos);
+    // Inverse rotation followed by inverse scale maps vertical movement
+    // back into body space. It does not move a planted boot along the turf.
+    this.liftX = sin / x;
+    this.liftY = cos / y;
+  }
+
+  height(p) {
+    return this.base + p.x * this.heightX + p.y * this.heightY;
+  }
+
+  minimum(x, floor) {
+    return (floor - this.base - x * this.heightX) / this.floorY;
+  }
+
+  lift(p, floor) {
+    const dy = floor - this.height(p);
+    if (dy <= 0) return false;
+    p.x += dy * this.liftX;
+    p.y += dy * this.liftY;
+    return true;
+  }
+}

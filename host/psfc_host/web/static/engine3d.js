@@ -14,7 +14,7 @@
 // 4. Zoomed-out EA FIFA 10–12 Tele Broadcast & Co-Op gantry cameras + live user zoom control.
 
 import * as THREE from "./vendor/three.module.js";
-import { dampBone, dampFacing, dampLimbTarget, dampScalar } from "./bone_motion.js";
+import { TurfPlane, dampBone, dampFacing, dampLimbTarget, dampScalar } from "./bone_motion.js";
 import { SoftwareBroadcast, usesSoftwareGL } from "./software_broadcast.js";
 import {
   BloomEffect,
@@ -1587,41 +1587,13 @@ function bodyToWorldSpace(bx, by, bz, actor, outVec) {
   return outVec;
 }
 
-const _vFloorWorldTmp = new THREE.Vector3();
-
-/**
- * Computes the minimum `bodyScaleGroup` local `Y` at local lateral offset `bx` such that
- * the resulting 3D world-space `Y` is at least `minWorldY` under `bodyScaleGroup.rotation.z`
- * (bank roll), `bodyScaleGroup.scale`, `bodyScaleGroup.position.y` (`smoothJumpY`), and `root.position.y`.
- */
 function minBodyYForWorldFloor(bx, minWorldY, actor) {
-  if (!actor) return minWorldY;
-  const sc = actor.bodyScaleGroup.scale;
-  const sx = Math.max(0.5, sc.x);
-  const sy = Math.max(0.5, sc.y);
-  const roll = actor.bodyScaleGroup.rotation.z;
-  const cr = Math.max(0.25, Math.cos(roll));
-  const sr = Math.sin(roll);
-  return (
-    (minWorldY - actor.root.position.y - actor.bodyScaleGroup.position.y - bx * sx * sr) /
-    (sy * cr)
-  );
+  return actor ? actor.turfPlane.minimum(bx, minWorldY) : minWorldY;
 }
 
-/**
- * Clamps a `bodyScaleGroup` coordinate `posBS` against the 3D world-space floor plane `minWorldY`,
- * lifting only along world `+Y` (preserving exact world `(X, Z)` turf contact under bank roll).
- */
 function clampBodyPointWorldFloor(posBS, minWorldY, actor) {
-  if (!actor) {
-    if (posBS.y < minWorldY) posBS.y = minWorldY;
-    return posBS;
-  }
-  bodyToWorldSpace(posBS.x, posBS.y, posBS.z, actor, _vFloorWorldTmp);
-  if (_vFloorWorldTmp.y < minWorldY) {
-    worldToBodySpace(_vFloorWorldTmp.x, minWorldY, _vFloorWorldTmp.z, actor, posBS);
-  }
-  return posBS;
+  if (actor) actor.turfPlane.lift(posBS, minWorldY);
+  else if (posBS.y < minWorldY) posBS.y = minWorldY;
 }
 
 const _vDampPole = new THREE.Vector3();
@@ -1780,11 +1752,9 @@ function solveAndDampLegIK(
       _vKneePos.set(0, -UPPER_LEG_LEN, 0).applyQuaternion(_qHipWorld).add(_vHipPos);
       _qShinWorldInv.multiplyQuaternions(_qHipWorld, kneeBone.quaternion);
       _vEffTarget.set(0, -LOWER_LEG_LEN, 0).applyQuaternion(_qShinWorldInv).add(_vKneePos);
-      bodyToWorldSpace(_vEffTarget.x, _vEffTarget.y, _vEffTarget.z, actor, _vFloorWorldTmp);
-      if (_vFloorWorldTmp.y < minAnkleWorldY) {
+      if (actor.turfPlane.lift(_vEffTarget, minAnkleWorldY)) {
         _qFootWorld.multiplyQuaternions(_qShinWorldInv, ankleBone.quaternion);
         _vDampPole.set(0, 0, 1).applyQuaternion(_qHipWorld);
-        worldToBodySpace(_vFloorWorldTmp.x, minAnkleWorldY, _vFloorWorldTmp.z, actor, _vEffTarget);
         computeExactLegIKQuats(
           hipsBone,
           _vEffTarget,
@@ -1974,11 +1944,9 @@ function solveAndDampArmIK(
       _vKneePos.set(0, -UPPER_ARM_LEN, 0).applyQuaternion(_qShWorld).add(_vHipPos);
       _qForearmWorld.multiplyQuaternions(_qShWorld, elBone.quaternion);
       _vEffTarget.set(0, -LOWER_ARM_LEN, 0).applyQuaternion(_qForearmWorld).add(_vKneePos);
-      bodyToWorldSpace(_vEffTarget.x, _vEffTarget.y, _vEffTarget.z, actor, _vFloorWorldTmp);
-      if (_vFloorWorldTmp.y < minWristWorldY) {
+      if (actor.turfPlane.lift(_vEffTarget, minWristWorldY)) {
         _qWristWorld.multiplyQuaternions(_qForearmWorld, wristBone.quaternion);
         _vDampPole.set(0, 0, -1).applyQuaternion(_qShWorld);
-        worldToBodySpace(_vFloorWorldTmp.x, minWristWorldY, _vFloorWorldTmp.z, actor, _vEffTarget);
         computeExactArmIKQuats(
           chestWorldQuat,
           _vEffTarget,
@@ -2955,6 +2923,7 @@ function createFootballerActor(spec) {
   return {
     root,
     bodyScaleGroup,
+    turfPlane: new TurfPlane(),
     bones,
     gkFingersL,
     gkFingersR,
@@ -4018,6 +3987,7 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
   actor.smoothJumpY = dampScalar(actor.smoothJumpY, targetJumpLift, actor.motionVelocity, 5, 0.040, dt);
   actor.smoothJumpVel = dampScalar(actor.smoothJumpVel, jumpVel, actor.motionVelocity, 6, 0.065, dt);
   actor.bodyScaleGroup.position.y = actor.smoothJumpY;
+  actor.turfPlane.update(actor.root, actor.bodyScaleGroup);
   const airborneBlend =
     action === SIM_ACTION_DIVING || action === SIM_ACTION_GETTING_UP ? 0 : smoothstep(0.05, 0.30, actor.smoothJumpY);
   const jumpAscent = airborneBlend > 0.02 ? smoothstep(0.25, 1.85, actor.smoothJumpVel) : 0;
@@ -4837,12 +4807,10 @@ function animateLegs(actor, state, dt, motion, ankleWorldFloorY, kneeWorldFloorY
   clampBodyPointWorldFloor(_tmpFootR, ankleWorldFloorY, actor);
 
   // Subtalar ankle counter-roll keeps planted cleat soleplates flush with the grass during banked cuts
-  bodyToWorldSpace(_tmpFootL.x, _tmpFootL.y, _tmpFootL.z, actor, _vFloorWorldTmp);
-  const plantBlendL = 1.0 - smoothstep(0.012, 0.09, _vFloorWorldTmp.y - ankleWorldFloorY);
+  const plantBlendL = 1.0 - smoothstep(0.012, 0.09, actor.turfPlane.height(_tmpFootL) - ankleWorldFloorY);
   rollL = -actor.smoothBankRoll * (0.35 + 0.50 * plantBlendL) * Math.cos(yawL);
 
-  bodyToWorldSpace(_tmpFootR.x, _tmpFootR.y, _tmpFootR.z, actor, _vFloorWorldTmp);
-  const plantBlendR = 1.0 - smoothstep(0.012, 0.09, _vFloorWorldTmp.y - ankleWorldFloorY);
+  const plantBlendR = 1.0 - smoothstep(0.012, 0.09, actor.turfPlane.height(_tmpFootR) - ankleWorldFloorY);
   rollR = -actor.smoothBankRoll * (0.35 + 0.50 * plantBlendR) * Math.cos(yawR);
 
   // On the contact frame, shorten the two filters on the striking leg
@@ -5453,6 +5421,7 @@ function animateShowcaseCaptain(cap, style, towardCentre, nowSec, dt, camX, camY
   _pSpineBS.set(0, 0.14, 0).applyQuaternion(bones[B_HIPS].quaternion).add(bones[B_HIPS].position);
   _pChestBS.copy(bones[B_CHEST].position).applyQuaternion(_qSpineBS).add(_pSpineBS);
 
+  cap.turfPlane.update(cap.root, cap.bodyScaleGroup);
   const capScaleY = Math.max(0.5, cap.bodyScaleGroup.scale.y);
   const capAnkleWorldY = cap.root.position.y + SOLE_HEIGHT * capScaleY;
   const capKneeWorldY = cap.root.position.y + 0.056 * capScaleY;
