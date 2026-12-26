@@ -1,3 +1,4 @@
+import { submitResult, retryResults } from "./official_results.js";
 import {
   ClassicFifa3DEngine,
   QUALITY_LEVELS,
@@ -639,7 +640,10 @@ function navigateTo(screen) {
 
   const topbar = document.getElementById("console-topbar");
   clearTimeout(seasonTimer);
-  if (screen === "season" || screen === "menu") refreshLiveSeason();
+  if (screen === "season" || screen === "menu") {
+    refreshLiveSeason();
+    recoverOfficialResults();
+  }
   refreshFootball();
 
   const showTopbar = screen !== "title" && screen !== "match";
@@ -2963,6 +2967,7 @@ async function launchSelectedMatch() {
     pmSideIdx = sideIdxFromSnapshotRules(payload.snapshot.rules);
     activeOfficialSession = {
       sessionId: payload.session_id,
+      world: payload.world_id,
       fixtureId: payload.fixture_id,
       actorId: rep.actorId,
       submitting: false,
@@ -3054,58 +3059,66 @@ async function submitOfficialSessionResult() {
   const btn = document.getElementById("btn-submit-session");
   const session = activeOfficialSession;
   session.submitting = true;
-  btn.textContent = "VERIFYING REPLAY LOG…";
-
-  wasm.sim_export_input_log_json();
-  const log = JSON.parse(wasmReadText());
+  btn.disabled = true;
+  btn.textContent = "Saving result…";
   const verifyBanner = document.getElementById("verify-banner");
-
+  verifyBanner.hidden = true;
   try {
-    const url = `/api/sessions/${encodeURIComponent(session.sessionId)}/complete`;
-    const request = {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        actor_id: session.actorId || "part-alex",
-        frames_hex: log.frames_hex,
-        claimed_final_hash_hex: log.claimed_final_hash_hex,
-        claimed_score: log.claimed_score,
-        hash_checkpoints: log.hash_checkpoints,
-      }),
-    };
-    let res = await fetch(url, request);
-    let data = await res.json();
-    // A concurrent feed refresh can win the database write. Completion
-    // is idempotent. Retry the same log once, never a rejected replay.
-    if (res.status === 409 && data.code === "world_revision_conflict") {
-      res = await fetch(url, request);
-      data = await res.json();
+    if (!session.entry) {
+      wasm.sim_export_input_log_json();
+      const { frames_hex, claimed_final_hash_hex, claimed_score, hash_checkpoints } = JSON.parse(wasmReadText());
+      session.entry = {
+        id: session.sessionId + ":" + claimed_final_hash_hex,
+        sessionId: session.sessionId, fixtureId: session.fixtureId, world: session.world,
+        hash: claimed_final_hash_hex,
+        body: JSON.stringify({
+          actor_id: session.actorId || "part-alex",
+          frames_hex, claimed_final_hash_hex, claimed_score, hash_checkpoints,
+        }),
+      };
     }
-    if (!res.ok) throw new Error(data.detail || "Host could not verify this match");
-    session.completed = true;
+    const accepted = await submitResult(session.entry);
+    session.completed = !!accepted;
+    session.entry = null;
     if (session !== activeOfficialSession) {
-      if (currentScreen === "season" || currentScreen === "menu") await refreshWorldOverview();
+      if (activeWorldId === session.world && ["season", "menu"].includes(currentScreen)) {
+        await refreshWorldOverview().catch(() => {});
+      }
       return;
     }
     btn.hidden = true;
-    const ar = data.accepted_result;
-    const penTag =
-      ar.shootout_home !== null && ar.shootout_home !== undefined
-        ? ` (${ar.shootout_home}-${ar.shootout_away} PENS)`
-        : ar.went_to_extra_time
-          ? " (AET)"
-          : "";
     verifyBanner.hidden = false;
-    verifyBanner.textContent = `OFFICIAL RESULT VERIFIED · ${currentSnapshot.home.short_name} ${ar.home_goals} - ${ar.away_goals} ${currentSnapshot.away.short_name}${penTag}`;
-  } catch (err) {
+    verifyBanner.textContent = accepted ? "Result saved" : "Result not saved. Check the fixture in your season.";
+  } catch {
     if (session !== activeOfficialSession) return;
     verifyBanner.hidden = false;
-    verifyBanner.textContent = `Verification failed · ${err.message}`;
+    verifyBanner.textContent = "Save pending. Keep this tab open until the result is confirmed.";
   } finally {
     session.submitting = false;
-    if (session === activeOfficialSession) btn.textContent = "VERIFY & RECORD OFFICIAL RESULT";
+    if (session === activeOfficialSession) {
+      btn.disabled = false;
+      btn.textContent = "Retry save";
+    }
   }
 }
+
+async function recoverOfficialResults() {
+  const world = activeWorldId;
+  const active = () => world === activeWorldId && ["season", "menu"].includes(currentScreen);
+  if (!active()) return;
+  const changed = await retryResults(world, active);
+  if (changed && active()) {
+    await refreshWorldOverview().catch(() => {});
+  }
+}
+
+window.addEventListener("online", () => {
+  if (currentScreen === "match" && fulltimeShown && activeOfficialSession?.entry) {
+    submitOfficialSessionResult();
+  } else {
+    recoverOfficialResults();
+  }
+});
 
 // --- Pre-Match Screen Renderer ---
 
@@ -3716,7 +3729,7 @@ function openFullTimeSummaryModal() {
 
   const submitBtn = document.getElementById("btn-submit-session");
   document.getElementById("btn-ft-rematch").hidden = !!activeOfficialSession;
-  submitBtn.textContent = "VERIFY & RECORD OFFICIAL RESULT";
+  submitBtn.textContent = "Save result";
   submitBtn.hidden = !(activeOfficialSession && !activeOfficialSession.completed);
   document.getElementById("fulltime-modal").hidden = false;
 
@@ -5597,6 +5610,7 @@ document.querySelectorAll(".comp-pill").forEach((pill) => {
 
 document.getElementById("world-select").addEventListener("change", (ev) => {
   activeWorldId = ev.currentTarget.value;
+  recoverOfficialResults();
   Object.keys(draftLineups).forEach((k) => delete draftLineups[k]);
   refreshLiveSeason();
 });

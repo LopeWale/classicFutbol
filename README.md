@@ -84,6 +84,10 @@ Official browser results are replayed from the frozen match snapshot and inputs.
 When the native verifier is unavailable the host runs its bundled WASM simulation
 with Wasmtime. It never accepts the browser's score as proof of a result.
 
+If an official match finishes and the connection drops, the browser keeps the pending submission in IndexedDB. It retries when the connection returns on the result screen or when you open the same season or its main menu. Use the same device and browser profile. If browser storage is unavailable, keep the tab open. The host must confirm the fixture, world, session and replay hash before the game reports success. A rejected result is removed from the retry queue.
+
+To check both a failed upload and a lost confirmation on a disposable in-memory world, run `CHROMIUM_PATH=/usr/bin/chromium .venv/bin/python tests/run_result_recovery.py` from `host/` with Playwright installed.
+
 ### Checking 5v5 frame pacing
 
 Open the game with `?perf=1` to show the running count of display gaps over 25 ms and the largest such gap during play. For a local 60-second run with Playwright and Chromium installed, use `node host/psfc_host/web/static/tests/pace/realtime_probe.cjs 8800 5v5 /tmp/5v5.json 1 1 60 tele active` with your host port in place of 8800. The report includes the worst refresh interval in each five-second window and the times of late refreshes.

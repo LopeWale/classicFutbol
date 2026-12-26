@@ -1,0 +1,86 @@
+// Run via host/tests/run_result_recovery.py on a disposable in-memory world.
+const assert = require("node:assert/strict");
+const { chromium } = require("playwright");
+const origin = "http://127.0.0.1:" + Number(process.argv[2]);
+
+(async () => {
+  const browser = await chromium.launch({executablePath: process.env.CHROMIUM_PATH,
+    args: ["--enable-unsafe-swiftshader"]});
+  try {
+    for (const [fixture, lostReply] of [["fix-mw12-mun-bre", false], ["fix-mw12-ars-mci", true]]) {
+      const page = await browser.newPage();
+      const errors = [];
+      page.on("pageerror", e => errors.push(e.message));
+      page.on("dialog", d => { errors.push(d.message()); d.dismiss(); });
+      await page.addInitScript(() => {
+        Date.now = () => Date.parse("2026-11-21T12:00:00Z");
+        window.requestAnimationFrame = () => 0;
+      });
+      await page.route("**/sync-season?*", r => r.fulfill({status: 503}));
+      await page.route("**/overview", async r => {
+        const response = await r.fetch();
+        const data = await response.json();
+        data.fixtures = data.fixtures.filter(f => f.id === fixture);
+        await r.fulfill({response, json: data});
+      });
+      await page.route("**/fixtures/*/sessions", r => r.continue({
+        postData: JSON.stringify({...r.request().postDataJSON(), half_duration_ticks: 360})
+      }));
+      let attempts = 0, body, accepted;
+      await page.route("**/sessions/*/complete", async r => {
+        attempts++;
+        if (attempts === 1) {
+          body = r.request().postData();
+          if (lostReply) {
+            const response = await r.fetch();
+            assert.equal(response.status(), 200);
+          }
+          return r.abort("connectionreset");
+        }
+        assert.equal(r.request().postData(), body);
+        const response = await r.fetch();
+        accepted = await response.json();
+        return r.fulfill({ response });
+      });
+      const wait = {polling: 100, timeout: 30000};
+      await page.goto(origin);
+      await page.waitForFunction(() => window.__psfcDiagnostics?.engine3d.actors.length &&
+        document.querySelector("#hub-next-matchup").textContent.includes(" vs "), null, wait);
+      await page.keyboard.press("Enter");
+      await page.evaluate(() => {
+        document.querySelector("#btn-hub-play-official").click();
+        document.querySelector("#btn-pm-kickoff").click();
+      });
+      await page.waitForFunction(() => !document.querySelector("#screen-match").hidden, null, wait);
+      await page.evaluate(() => {
+        document.querySelector("#btn-hud-pause").click();
+        document.querySelector("#btn-pause-sim").click();
+      });
+      await page.waitForFunction(() => document.querySelector("#verify-banner").textContent.includes("pending"), null, wait);
+      assert.equal(attempts, 1);
+      await page.reload();
+      await page.waitForFunction(() => window.__psfcDiagnostics?.engine3d.actors.length, null, wait);
+      const done = page.waitForResponse(r => r.url().endsWith("/complete"));
+      await page.keyboard.press("Enter");
+      assert.equal((await done).status(), 200);
+      assert.equal(accepted.idempotent_duplicate, lostReply);
+      assert.equal(accepted.accepted_result.fixture_id, fixture);
+      assert.equal(accepted.accepted_result.final_hash_hex, JSON.parse(body).claimed_final_hash_hex);
+      await page.waitForFunction(async () => {
+        const db = await new Promise(resolve => {
+          const request = indexedDB.open("psfc-official-results");
+          request.onsuccess = () => resolve(request.result);
+        });
+        const count = db.transaction("pending").objectStore("pending").count();
+        db.close();
+        return new Promise(resolve => { count.onsuccess = () => resolve(!count.result); });
+      }, null, wait);
+      assert.equal(attempts, 2);
+      assert.deepEqual(errors, []);
+      await page.waitForFunction(() => document.querySelector("#hub-next-matchup").textContent === "NO OPEN MATCH", null, wait);
+      await page.unrouteAll({ behavior: "wait" });
+      await page.close();
+      console.log(fixture, "recovered", lostReply ? "lost confirmation" : "lost submission");
+    }
+  } finally { await browser.close(); }
+})().catch(e => { console.error(e); process.exitCode = 1; });
