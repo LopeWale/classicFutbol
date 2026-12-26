@@ -954,6 +954,32 @@ const { chromium } = require("playwright");
       };
       const lowHeight = followHeight(650), highHeight = followHeight(6000);
       if (lowHeight + .06 >= highHeight) throw Error("identical low and lifted swings " + [lowHeight, highHeight]);
+      // Run into a grounded shot at different speeds. The opposite boot must
+      // carry the player's weight as the hips travel past it.
+      for (const stride of [50, 80, 100]) for (const sign of [-1, 1]) {
+        runner[9] = sign * 170;
+        runner[12] = runner[14] = runner[elevation] = 0;
+        runner[runnerBase+7] = stride * 60;
+        let plant;
+        for (let ticks = 23; ticks >= -2; ticks--) {
+          runner[runnerBase+5] = -stride * ticks;
+          runner[10] = 300 - stride * ticks;
+          runner[13] = ticks > 0 ? stride * 60 : 16000;
+          runner[runnerBase+9] = ticks > 0 && ticks <= 5 ? 1 | (750 << 15) : 0;
+          runner[cues] = runner[runnerBase+9] ? 4 | ((128 + ticks) << 4) : 0;
+          runner[elevation] = ticks === 0 ? 4 << 29 : 0;
+          pose();
+          if (ticks > 1) continue;
+          body.root.updateMatrixWorld(true);
+          const sole = body.bones[sign > 0 ? 15 : 12].matrixWorld.elements;
+          plant ??= [sole[12], sole[14]];
+          const slide = Math.hypot(sole[12] - plant[0], sole[14] - plant[1]);
+          if (slide > .04 || sole[13] > .11)
+            throw Error("support boot slipped or lifted " + [stride, sign, ticks, slide, sole[13]]);
+        }
+      }
+      runner[runnerBase+5] = runner[runnerBase+7] = 0;
+      runner[10] = 300;
       // A first-time header turns with the outgoing ball and must never
       // start a leg swing. A subsequent deflection cannot reverse the nod.
       for (const sign of [-1, 1]) {

@@ -1210,6 +1210,8 @@ const GETUP_RECOVER_S = 0.5; // dive / tumble get-up blend window
 // Fraction of leg-IK quaternion smoothing removed while a foot is pinned. Measured 0.5 / 0.8: less
 // pinned slip but knee angular-accel p95 +45..70%, so it stays 0 (only the foot-goal damp is bypassed).
 const FOOT_PIN_IK_BYPASS = 0.0;
+// A strike holds one anchor through contact, outside the alternating gait.
+const KICK_PLANT_IK_BYPASS = 0.55;
 const TOE_OFF_START_U = 0.6; // stance fraction where the heel starts to rise (was 0.72)
 const HERMITE_CONSISTENCY_MS = 0.6; // |dx/h - v1| above this -> displacement not velocity-driven
 const HERMITE_MAX_DV_MS = 6.0; // per-tick velocity change above this -> impact, use lerp
@@ -3014,6 +3016,7 @@ function createFootballerActor(spec) {
     torsoRollSpring: { x: 0, v: 0 },
     armImpulseL: { x: 0, v: 0 },
     armImpulseR: { x: 0, v: 0 },
+    kickPlant: { side: 0, wx: 0, wz: 0 },
     footPinL: { active: false, wx: 0, wz: 0 },
     footPinR: { active: false, wx: 0, wz: 0 },
     footGoalL: new THREE.Vector3(isGk ? 0.16 : 0.102, SOLE_HEIGHT, 0.04),
@@ -4397,6 +4400,9 @@ function animateLegs(actor, state, dt, motion, ankleWorldFloorY, kneeWorldFloorY
   // smoothing, otherwise the damping lag drags the planted cleat along with the body (foot skate).
   let pinWL = 0;
   let pinWR = 0;
+  const plant = actor.kickPlant;
+  const priorSide = discontinuousMove ? 0 : plant.side;
+  plant.side = 0;
 
   if (action === 3) {
     // Turf-Clamped Slide Tackle: sweeping extended right cleat + tucked underneath left knee!
@@ -4696,8 +4702,8 @@ function animateLegs(actor, state, dt, motion, ankleWorldFloorY, kneeWorldFloorY
       const moving = side > 0 ? _tmpFootL : _tmpFootR;
       const support = side > 0 ? _tmpFootR : _tmpFootL;
       moving.lerp(_auxVecA.set(x, minBodyYForWorldFloor(x, ankleWorldFloorY, actor) + lift, z), blend);
-      const plant = -side * 0.19;
-      support.lerp(_auxVecA.set(plant, minBodyYForWorldFloor(plant, ankleWorldFloorY, actor), 0.03), blend);
+      const supportX = -side * 0.19;
+      support.lerp(_auxVecA.set(supportX, minBodyYForWorldFloor(supportX, ankleWorldFloorY, actor), 0.03), blend);
       if (side > 0) yawL = -0.28 * blend;
       else yawR = 0.28 * blend;
     } else if (chargeCockBlend > 0.01) {
@@ -4815,6 +4821,37 @@ function animateLegs(actor, state, dt, motion, ankleWorldFloorY, kneeWorldFloorY
         pitchR = pitchR * (1 - touchProx * 0.5) - 0.08 * touchProx;
       }
     }
+
+    // Step onto the opposite boot just before a ground strike. Keep its
+    // anchor independent of the running gait until the hips pass over it.
+    const loading = approach > 0 && ballZ < 0.35;
+    const supportWeight = groundedContactBlend * (loading
+      ? smoothstep(0.12, 0.85, approach)
+      : actor.lastKickBallY < 0.43 ? smoothstep(0.11, 0.16, actor.kickSwingTimer) : 0);
+    if (supportWeight > 0 && !skillStep && !isThrowInTaker && action !== 2 && !gkSpreadSave) {
+      const side = -actor.activeKickFoot;
+      const foot = side > 0 ? _tmpFootL : _tmpFootR;
+      if (priorSide !== side) {
+        const lead = loading ? 0.035 : 0;
+        const x = side * 0.145;
+        const z = 0.07 + Math.max(-0.14, Math.min(0.21, vFwd * lead));
+        bodyToWorldSpace(x, minBodyYForWorldFloor(x, ankleWorldFloorY, actor), z, actor, _pinWorldTmp);
+        plant.wx = _pinWorldTmp.x;
+        plant.wz = _pinWorldTmp.z;
+      }
+      worldToBodySpace(plant.wx, ankleWorldFloorY, plant.wz, actor, _pinLocalTmp);
+      const reach = Math.hypot(_pinLocalTmp.x - side * 0.1, _pinLocalTmp.z);
+      const weight = supportWeight * (1 - smoothstep(0.32, 0.5, reach));
+      plant.side = side;
+      foot.lerp(_pinLocalTmp, weight);
+      if (side > 0) {
+        pinWL = weight;
+        pitchL *= 1 - weight;
+      } else {
+        pinWR = weight;
+        pitchR *= 1 - weight;
+      }
+    }
   }
 
   clampBodyPointWorldFloor(_tmpFootL, ankleWorldFloorY, actor);
@@ -4852,7 +4889,7 @@ function animateLegs(actor, state, dt, motion, ankleWorldFloorY, kneeWorldFloorY
     actor.footGoalL,
     _dynPoleL,
     pitchL,
-    discontinuousMove ? 0 : strikeL ? contactTime : legSmoothTime * (1 - FOOT_PIN_IK_BYPASS * pinWL),
+    discontinuousMove ? 0 : strikeL ? contactTime : legSmoothTime * (1 - (plant.side > 0 ? KICK_PLANT_IK_BYPASS : FOOT_PIN_IK_BYPASS) * pinWL),
     dt,
     yawL,
     rollL,
@@ -4869,7 +4906,7 @@ function animateLegs(actor, state, dt, motion, ankleWorldFloorY, kneeWorldFloorY
     actor.footGoalR,
     _dynPoleR,
     pitchR,
-    discontinuousMove ? 0 : strikeR ? contactTime : legSmoothTime * (1 - FOOT_PIN_IK_BYPASS * pinWR),
+    discontinuousMove ? 0 : strikeR ? contactTime : legSmoothTime * (1 - (plant.side < 0 ? KICK_PLANT_IK_BYPASS : FOOT_PIN_IK_BYPASS) * pinWR),
     dt,
     yawR,
     rollR,
