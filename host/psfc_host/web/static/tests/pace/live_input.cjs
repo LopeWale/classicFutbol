@@ -573,6 +573,62 @@ const { chromium } = require("playwright");
       let basis = rail;
       e.getInputBasis = () => basis;
       frame(step);
+      // Start a command with held aim and modifiers. Release those
+      // before the next tick, while the kick itself remains held.
+      const layout = document.getElementById("pad-profile-select");
+      const originalLayout = layout.value;
+      for (const device of ["pad", "keyboard", "snes_std"]) {
+        layout.value = device === "snes_std" ? device : originalLayout;
+        const button = (i, down) => device === "keyboard"
+          ? key(down ? "keydown" : "keyup", ["KeyJ","KeyL","KeyU","KeyK","KeyQ","KeyE"][i])
+          : press(i, down);
+        const aim = direction => {
+          if (device !== "keyboard") pad.axes[0] = direction;
+          else {
+            key(direction < 0 ? "keydown" : "keyup", "KeyA");
+            key(direction > 0 ? "keydown" : "keyup", "KeyD");
+          }
+        };
+        // A retro shoulder also sends pace control to distinguish a chip from power.
+        const kicks = device === "snes_std" ? [[1, [4], 0x8a08]]
+          : [[1, [4,5], 0xa08], [1, [5], 0x808], [1, [4], 0x208], [1, [], 8],
+             [0, [4], 0x201], [2, [], 4], [3, [4], 0x202]];
+        for (const [face, shoulders, expected] of kicks) {
+          inputContext(true);
+          aim(-1);
+          for (const i of shoulders) button(i, true);
+          frame(step);
+          inputContext(true);
+          button(face, true);
+          frame(step / 2);
+          for (const i of shoulders) button(i, false);
+          const redirect = face === 2;
+          aim(redirect ? 1 : 0);
+          frame(step / 2);
+          const [x,y] = lastMove(), bits = lastButtons() & 0x8a0f;
+          if (x !== (redirect ? 127 : -127) || y || bits !== expected)
+            throw new Error(device + " changed kick " + [face, x, y, bits, expected]);
+          button(face, false);
+          aim(0);
+          frame(step);
+          if (lastButtons() & 0x8a0f || lastMove().some(Boolean)) throw new Error(device + " stuck kick");
+        }
+      }
+      layout.value = originalLayout;
+      // Accelerating just after tapping Through must not erase the pass.
+      inputContext(true);
+      pad.axes[0] = 1;
+      press(3, true);
+      frame(step / 2);
+      press(3, false);
+      pad.axes[0] = 0;
+      press(7, true);
+      frame(step / 2);
+      if ((lastButtons() & 0x1f) !== 0x12 || lastMove()[0] !== 127)
+        throw new Error("sprint erased through ball " + [lastButtons() & 0x1f, ...lastMove()]);
+      press(7, false);
+      frame(step);
+      if (lastButtons() & 0x1f) throw new Error("through ball stuck after sprint");
       const directed = [];
       for (const button of [0, 1, 2, 3]) {
         pad.axes[0] = -1;

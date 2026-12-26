@@ -1604,6 +1604,9 @@ function latchPadSample(state, phys) {
       // Preserve only overlapping edges. A released LB followed by Shoot
       // must not become a chip, and held buttons must release immediately.
       for (const old of state.pending) {
+        // Starting a sprint is movement, not a replacement for a tap.
+        // Keep the kick in this tick and sample trigger depth live.
+        if (key === attack.sprint && old === kick?.key) continue;
         if (!phys.buttons[old]) state.pending.delete(old);
       }
       // A release and a re-press can both be sampled between ticks at
@@ -1889,6 +1892,15 @@ function mapPhysicalToSimInput(phys, prof = controlProfile, isAttacking = true) 
   return mapPhysicalToSimInputPure(phys, prof, isAttacking);
 }
 
+function restoreKickModifiers(buttons, sample) {
+  const { chipRun, finesse } = controlProfile.attack;
+  if (chipRun && sample.buttons[chipRun]) buttons[chipRun] = true;
+  if (finesse && sample.buttons[finesse]) buttons[finesse] = true;
+  // A retro L shoulder supplies both LB and LT. Dropping LT here would
+  // turn its chip into a power shot when the profile synthesizes finesse.
+  if (sample.isSnesMode && sample.buttons.lb && sample.buttons.lt) buttons.lt = true;
+}
+
 function sampleRawGamepad(logicalSlot, isAttacking = true, gameplay = false) {
   const edge = gameplay && padEdges[logicalSlot];
   const phys = gameplay ? edge?.sample : samplePhysicalGamepad(logicalSlot);
@@ -1911,11 +1923,7 @@ function sampleRawGamepad(logicalSlot, isAttacking = true, gameplay = false) {
     }
     if (kick && buttons[kick.key] && kick.key !== edge.repress) {
       if (!lx && !ly) ({ lx, ly } = kick.sample);
-      if (!phys.buttons[kick.key]) {
-        const { chipRun, finesse } = controlProfile.attack;
-        if (chipRun && kick.sample.buttons[chipRun]) buttons[chipRun] = true;
-        if (finesse && kick.sample.buttons[finesse]) buttons[finesse] = true;
-      }
+      if (isAttacking || !phys.buttons[kick.key]) restoreKickModifiers(buttons, kick.sample);
     }
     return mapPhysicalToSimInput({ ...phys, ...edge.flick, lx, ly, buttons }, controlProfile, isAttacking);
   }
@@ -1976,6 +1984,18 @@ function samplePhysicalKeyboardP1(allowArrows) {
   };
 }
 
+// Capture only the first tick of a kick. Later stick input can still
+// redirect it and normal releases must never extend the charge.
+const keyboardKicks = [null, null, null];
+function mapKeyboardInput(phys, seat, isAttacking) {
+  const kick = keyboardKicks[seat];
+  if (isAttacking && kick && phys.buttons[kick.key]) {
+    if (!phys.lx && !phys.ly) ({ lx: phys.lx, ly: phys.ly } = kick.sample);
+    restoreKickModifiers(phys.buttons, kick.sample);
+  }
+  return mapPhysicalToSimInput(phys, controlProfile, isAttacking);
+}
+
 function samplePrimaryHumanInput(allowArrows, isAttacking = true) {
   // In 1P modes (`allowArrows === true`), respond to WHICHEVER connected controller is being used!
   if (allowArrows) {
@@ -2000,7 +2020,7 @@ function samplePrimaryHumanInput(allowArrows, isAttacking = true) {
   // Route P1 keyboard through Layer 2 ControlProfile so Classic / Alternate / Two-Button / Custom
   // presets immediately govern keyboard controls too!
   // (C is a second physical alias of West — no key is hardwired to a gameplay bit.)
-  const mapped = mapPhysicalToSimInput(samplePhysicalKeyboardP1(allowArrows), controlProfile, isAttacking);
+  const mapped = mapKeyboardInput(samplePhysicalKeyboardP1(allowArrows), 1, isAttacking);
   if (isPadInputActive(mapped)) lastPrimaryInputKind = "keyboard";
   return mapped;
 }
@@ -2008,6 +2028,10 @@ function samplePrimaryHumanInput(allowArrows, isAttacking = true) {
 function sampleSecondaryHumanInput(isAttacking = true) {
   const gp2 = sampleRawGamepad(1, isAttacking, true);
   if (isPadInputActive(gp2)) return gp2;
+  return mapKeyboardInput(samplePhysicalKeyboardP2(), 2, isAttacking);
+}
+
+function samplePhysicalKeyboardP2() {
 
   let lx = 0;
   let ly = 0;
@@ -2021,7 +2045,7 @@ function sampleSecondaryHumanInput(isAttacking = true) {
   }
   const rt = keysDown.has("ControlRight") || keysDown.has("RightControl");
   const lt = keysDown.has("Numpad7");
-  const phys2 = {
+  return {
     lx,
     ly,
     rx: 0,
@@ -2046,7 +2070,6 @@ function sampleSecondaryHumanInput(isAttacking = true) {
     id: "keyboard-p2",
     rawPad: null,
   };
-  return mapPhysicalToSimInput(phys2, controlProfile, isAttacking);
 }
 
 function rebindControlProfileAction(context, actionKey, newPhys) {
@@ -2399,9 +2422,11 @@ function sampleKeysThrough(deadline, primaryAttack = false, secondaryAttack = fa
     if (at > deadline || deferred?.has(code)) {
       keyChanges[kept++] = change;
     } else if (down) {
-      const { pass, shoot, cross } = controlProfile.attack;
+      const { pass, shoot, cross, throughBall } = controlProfile.attack;
       const seat = keyboardActionSeat(code);
-      if (pass && keyboardFaces[code] === pass && (seat === 1 ? primaryAttack : secondaryAttack)) {
+      const key = keyboardFaces[code];
+      const attacking = seat === 1 ? primaryAttack : secondaryAttack;
+      if (pass && key === pass && attacking) {
         for (const prior of keysUnsampled) {
           const face = keyboardFaces[prior];
           if (face && face !== pass && (face === shoot || face === cross) && keyboardActionSeat(prior) === seat) {
@@ -2412,7 +2437,16 @@ function sampleKeysThrough(deadline, primaryAttack = false, secondaryAttack = fa
         }
       }
       if (deferred?.has(code)) keyChanges[kept++] = change;
-      else applyKeyDown(code);
+      else {
+        const pressed = !keysDown.has(code);
+        applyKeyDown(code);
+        if (pressed && attacking && key &&
+            (key === pass || key === shoot || key === cross || key === throughBall)) {
+          const sample = seat === 1 ? samplePhysicalKeyboardP1(SIDE_MODES[pmSideIdx].id !== "local_2p")
+            : samplePhysicalKeyboardP2();
+          keyboardKicks[seat] = { key, sample };
+        }
+      }
     } else if (keysUnsampled.has(code)) {
       keysReleasePending.add(code);
     } else if (keysDown.delete(code) && keyboardFaces[code]) {
@@ -2430,6 +2464,7 @@ function resetMatchKeys() {
 function releaseSampledKeys() {
   for (const code of keysReleasePending) keysDown.delete(code);
   keysReleasePending.clear();
+  keyboardKicks[1] = keyboardKicks[2] = null;
   keysUnsampled.clear();
 }
 window.addEventListener("keyup", (ev) => {
@@ -2441,6 +2476,7 @@ window.addEventListener("blur", () => {
   padEdges.length = 0;
   keyChanges.length = 0;
   keysDown.clear();
+  keyboardKicks[1] = keyboardKicks[2] = null;
   keysUnsampled.clear();
   keysReleasePending.clear();
 });
