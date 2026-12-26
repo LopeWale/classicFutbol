@@ -248,6 +248,7 @@ pub struct MatchSimulation {
     virtual_user_frame: [bool; 2],
     // Frozen fixtures replay with the corner positioning they started with.
     short_corner_support: bool,
+    preserve_pass_direction: bool,
 }
 
 impl MatchSimulation {
@@ -432,6 +433,8 @@ impl MatchSimulation {
                 recorded_events: Vec::new(),
             },
             virtual_user_frame: [false; 2],
+            preserve_pass_direction: snapshot.format.players_per_side == 5
+                && !matches!(snapshot.gameplay_version.as_str(), "0.1.0-5v5" | "0.1.1-5v5" | "0.1.2-5v5"),
             short_corner_support: snapshot.format.players_per_side == 5
                 && snapshot.gameplay_version != "0.1.0-5v5",
         };
@@ -5712,6 +5715,7 @@ impl MatchSimulation {
             }
         }
         let locked_teammate = best_receiver.is_some();
+        let preserve_direction = directed && self.preserve_pass_direction;
         let (receiver_idx, mut target_pos) = match (assist_level, best_receiver) {
             (AssistLevel::Assisted, Some((r_idx, snapped_pos))) => (r_idx, snapped_pos),
             (AssistLevel::Semi, Some((r_idx, snapped_pos))) => {
@@ -5722,12 +5726,15 @@ impl MatchSimulation {
             }
             _ => {
                 let manual_target = kicker_pos + aim_norm.scale(pref_dist);
-                let mut fastest_idx = (1..self.state.players[s_idx].len())
-                    .find(|&i| i != kicker_idx && !self.state.players[s_idx][i].sent_off)
-                    .unwrap_or(kicker_idx);
+                // An empty lane has no receiver. Do not transfer control
+                // to a teammate behind a manual kick.
+                let mut fastest_idx = kicker_idx;
                 let mut best_d = Fp::from_int(999_999);
                 for (i, mate) in self.state.players[s_idx].iter().enumerate().skip(1) {
                     if i != kicker_idx && !mate.sent_off {
+                        if preserve_direction && (mate.pos - kicker_pos).dot(aim_norm) <= Fp::ZERO {
+                            continue;
+                        }
                         let d = mate.pos.dist(manual_target);
                         if d < best_d {
                             best_d = d;
@@ -5812,12 +5819,16 @@ impl MatchSimulation {
             }
         }
 
+        // The receiver waits inside the lines. Clipping the kick itself to that
+        // inset can turn a parallel pass inward or reverse an outward kick.
+        let launch_delta = target_pos - kicker_pos;
         let max_x = half_len - Fp::from_milli(1_150);
         let max_y = half_wid - Fp::from_milli(950);
         target_pos.x = target_pos.x.clamp(-max_x, max_x);
         target_pos.y = target_pos.y.clamp(-max_y, max_y);
 
-        let has_receiver = !directed || locked_teammate || assist_level == AssistLevel::Manual;
+        let has_receiver = !directed || locked_teammate
+            || (assist_level == AssistLevel::Manual && (!preserve_direction || receiver_idx != kicker_idx));
         if has_receiver && (is_through || in_attacking_wing) && receiver_idx != 0 && receiver_idx != kicker_idx {
             self.state.players[s_idx][receiver_idx].run_boost_ticks =
                 self.state.players[s_idx][receiver_idx].run_boost_ticks.max(45);
@@ -5826,7 +5837,11 @@ impl MatchSimulation {
         let receiver_was_offside =
             self.is_player_offside_at_pass(side, kicker_idx, receiver_idx);
 
-        let delta = target_pos - kicker_pos;
+        let delta = if preserve_direction && (!locked_teammate || assist_level != AssistLevel::Assisted) {
+            launch_delta
+        } else {
+            target_pos - kicker_pos
+        };
         let dist = delta.len().max(Fp::ONE);
         let raw_pass_dir = delta.normalize_or_zero();
         self.state.players[s_idx][kicker_idx].facing_bam = raw_pass_dir.to_bam();
@@ -14407,6 +14422,48 @@ mod tests {
                     assert!(ball.vel.xy().len() < Fp::from_int(16));
                 }
             }
+        }
+    }
+
+    #[test]
+    fn five_unlocked_passes_do_not_reverse_at_touchlines() {
+        for sign in [-1, 1] {
+            for assist in [AssistLevel::Manual, AssistLevel::Semi, AssistLevel::Assisted] {
+                for button in [BTN_PASS, BTN_THROUGH, BTN_LOB] {
+                    let mut s = combination_lab();
+                    let y = sign * (s.state.format.half_width().to_milli() - 400);
+                    place(&mut s, 0, 1, 0, y);
+                    s.state.ball.pos = Vec3::from_milli(0, y, 110);
+                    let cfg = &mut s.state.control_settings[0];
+                    cfg.pass_assist = assist;
+                    cfg.through_assist = assist;
+                    cfg.cross_assist = assist;
+                    let aim = Vec2::from_milli(0, sign * 1_000);
+                    s.execute_kick(TeamSide::Home, 1, button, 12, false, false, aim);
+                    assert!(s.state.ball.vel.xy().dot(aim) > Fp::ONE,
+                        "{assist:?} kick {button} reversed on side {sign}");
+                    assert!(s.state.ball.pass_in_flight.is_none());
+                    assert_eq!(s.state.controlled_idx[0], 1);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn five_manual_pass_along_line_keeps_angle_and_forward_receiver() {
+        for sign in [-1, 1] {
+            let mut s = combination_lab();
+            let y = sign * (s.state.format.half_width().to_milli() - 350);
+            place(&mut s, 0, 1, 0, y);
+            place(&mut s, 0, 2, 9_000, y);
+            s.state.players[0][2].vel = Vec2::from_milli(3_500, 0);
+            s.state.control_settings[0].pass_assist = AssistLevel::Manual;
+            s.state.ball.pos = Vec3::from_milli(350, y, 110);
+            s.execute_kick(TeamSide::Home, 1, BTN_PASS, 8, false, false, Vec2::new(Fp::ONE, Fp::ZERO));
+            let velocity = s.state.ball.vel.xy();
+            assert!(velocity.x > Fp::ONE);
+            assert!(velocity.y.abs() < velocity.x.mul(Fp::from_milli(20)));
+            assert_eq!(s.state.controlled_idx[0], 2);
         }
     }
 

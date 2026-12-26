@@ -38,13 +38,14 @@ Use the left stick or WASD to aim relative to the camera. Choose pass, through b
 | RT | R2 | Shift | Sprint | Sprint |
 
 - For a low shot, aim with the stick and tap Shoot. On a charged shot, tap Shoot again before contact for a low drive.
+- Near either touchline, manual passes keep the stick direction even if the ball will go out. Passing into empty space with nobody ahead leaves control with the passer at release.
 - For a cross from the wing, aim at a runner and release Cross. Queue Pass or Shoot as the ball arrives. A jumping player who wins it at head height can direct the header. Opponents can intercept a pass down a blocked lane.
 - When a defender blocks a short passing lane, a free supporting player can step up to 1.85 m sideways while keeping the same depth. Players already committed to runs or holding cover keep those assignments.
 - Markers read sideways cuts as well as forward runs. Keeper positioning accounts for a dribbler moving across goal, with a shorter adjustment threshold near the box. Reading the dribbler stops when the ball leaves their control.
 - Wide attacks use up to two automatic box runs. The runners adjust to the ball side and offside line. A defender covering a cutback checks whether a teammate has already picked up that runner.
 - The default small-sided rules use attacking-third offside, indirect free kicks and temporary blue-card suspensions. The keeper can use hand reach inside the area, including the line, subject to the back-pass restriction. The game uses the ball centre for this boundary.
 
-These controls describe new `0.1.2-5v5` matches. Frozen fixtures keep their original simulation rules. Design references include [EA's passing guide](https://help.ea.com/en/articles/ea-sports-fc/how-to-pass), [Rush](https://www.ea.com/en/games/ea-sports-fc/fc-25/news/pitch-notes-fc-25-rush-deep-dive), [FC IQ](https://www.ea.com/games/ea-sports-fc/fc-25/news/pitch-notes-fc-25-fc-iq-deep-dive) and [IFAB Law 12](https://www.theifab.com/laws/latest/fouls-and-misconduct/).
+These controls describe new `0.1.3-5v5` matches. Frozen fixtures keep their original simulation rules. Design references include [EA's passing guide](https://help.ea.com/en/articles/ea-sports-fc/how-to-pass), [Rush](https://www.ea.com/en/games/ea-sports-fc/fc-25/news/pitch-notes-fc-25-rush-deep-dive), [FC IQ](https://www.ea.com/games/ea-sports-fc/fc-25/news/pitch-notes-fc-25-fc-iq-deep-dive) and [IFAB Law 12](https://www.theifab.com/laws/latest/fouls-and-misconduct/).
 
 ### 5v5 corners
 

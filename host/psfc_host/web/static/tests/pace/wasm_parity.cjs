@@ -1,5 +1,6 @@
-// For performance-only changes. Pass a known-good WASM build with the same
+// Pass a known-good WASM build with the same
 // input and render contract, e.g. node wasm_parity.cjs /path/to/previous.wasm
+// Append --frozen to replay the reference fixture on a newer gameplay version.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -38,8 +39,15 @@ function log(sim) {
 }
 
 for (const [format, name] of ["5v5", "11v11"].entries()) {
-  for (const sim of [reference, candidate]) {
-    assert.equal(sim.sim_init_preset(format, 22, 0, 5400, 0, 3), 1);
+  assert.equal(reference.sim_init_preset(format, 22, 0, 5400, 0, 3), 1);
+  if (process.argv.includes("--frozen")) {
+    const snapshot = new Uint8Array(reference.memory.buffer,
+      reference.wasm_output_ptr(), reference.wasm_output_len());
+    const ptr = candidate.wasm_prepare_input_buf(snapshot.length);
+    new Uint8Array(candidate.memory.buffer, ptr, snapshot.length).set(snapshot);
+    assert.equal(candidate.sim_init_from_snapshot_json(), 1);
+  } else {
+    assert.equal(candidate.sim_init_preset(format, 22, 0, 5400, 0, 3), 1);
   }
   let played = false;
   for (let t = 0; t < 2400; t++) {
