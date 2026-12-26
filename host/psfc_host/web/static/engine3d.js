@@ -3019,6 +3019,8 @@ function createFootballerActor(spec) {
     headerTurnYaw: 0,
     smoothHeaderIntent: 0,
     prevBallSpeed: 0,
+    prevBallX: 0, prevBallY: 0, prevBallZ: 0,
+    impactX: 0, impactZ: 0,
     prevWx: 0,
     prevWy: 0,
     hasPrevPos: false,
@@ -3641,11 +3643,21 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
       // be on the other side of the body. Keep the foot and contact height
       // chosen during the wind-up, including a pass across the body.
       const woundUp = actor.prevAction === 1 && actor.prevCharge > 0.02;
+      // Project the last reachable ball into the current stance. A skipped
+      // approach or replay seek can leave the previous sample out of reach.
+      const dx = actor.prevBallX - wx, dz = actor.prevBallY - wy;
+      const nearby = !discontinuousMove && dx * dx + dz * dz < 0.85 ** 2 && actor.prevBallZ < 0.85;
+      const contactX = nearby ? dx * leftX + dz * leftZ : ballLocalX;
+      const contactZ = nearby ? dx * fwdX + dz * fwdZ : ballLocalZ;
       if (!woundUp) {
-        actor.activeKickFoot = ballLocalX >= 0.03 ? 1 : -1;
+        actor.activeKickFoot = contactX >= 0.03 ? 1 : -1;
         actor.lastKickFinesse = 0;
-        actor.lastKickBallY = Math.max(SOLE_HEIGHT + 0.02, Math.min(0.74, ballZ + 0.075));
+        const height = nearby ? actor.prevBallZ : ballZ;
+        actor.lastKickBallY = Math.max(SOLE_HEIGHT + 0.02, Math.min(0.74, height + 0.075));
       }
+      const side = actor.activeKickFoot;
+      actor.impactX = side * Math.max(0.055, Math.min(0.37, side * contactX + 0.035));
+      actor.impactZ = Math.max(0.06, Math.min(0.48, contactZ - 0.11));
       // Keep the direction of the actual shot even after a late aim change.
       if (authoritativeStrike || !woundUp) {
         const bVelLocX = ballVx * leftX + ballVy * leftZ;
@@ -3683,6 +3695,9 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
   actor.prevAction = action;
   actor.prevCharge = charge;
   actor.prevBallSpeed = ballSpeedHoriz;
+  actor.prevBallX = ballX;
+  actor.prevBallY = ballY;
+  actor.prevBallZ = ballZ;
   if (!strikeContact && actor.kickSwingTimer > 0) {
     actor.kickSwingTimer = Math.max(0, actor.kickSwingTimer - dt);
   }
@@ -4629,7 +4644,11 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
       const followSpan = isInsidePass ? 0.44 : 0.62;
       const crossBodyX = isInsidePass ? -kSign * 0.04 : -kSign * 0.13;
 
-      const strikeX = kSign * 0.09 * (1 - whipArc) + (sDirX * followSpan * 0.55 + crossBodyX) * whipArc;
+      // The instep meets the ball before following the exit direction.
+      const through = 1 - smoothstep(0.14, 0.20, actor.kickSwingTimer);
+      const followX = kSign * 0.09 * (1 - whipArc) + (sDirX * followSpan * 0.55 + crossBodyX) * whipArc;
+      const followZ = -0.10 * (1 - whipArc) + sDirZ * followSpan * whipArc;
+      const strikeX = actor.impactX + (followX - actor.impactX) * through;
       // The follow-through rises after the instep reaches the ball, not
       // before it. Keep high volleys at their own contact height.
       const rise = smoothstep(0.28, 0.56, swingProgress);
@@ -4638,7 +4657,7 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
         strikeX,
         minBodyYForWorldFloor(strikeX, ankleWorldFloorY, actor) +
           (impactLift * (1 - rise) + followLift * rise) * whipArc,
-        -0.10 * (1 - whipArc) + sDirZ * followSpan * whipArc
+        actor.impactZ + (followZ - actor.impactZ) * through
       );
       const blendW = Math.min(1, whipArc * 1.35);
       if (kSign > 0) {
@@ -4693,15 +4712,14 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
   // together. Preserve the support foot's ground constraint and damping.
   const strikeL = strikeContact && actor.activeKickFoot > 0;
   const strikeR = strikeContact && actor.activeKickFoot < 0;
-  const contactGoalTime = Math.min(0.006, dt * 0.36);
-  const contactLegTime = Math.min(0.008, dt * 0.48);
+  const contactTime = Math.min(0.003, dt * 0.18);
   if (discontinuousMove) {
     actor.footGoalL.copy(_tmpFootL);
     actor.footGoalR.copy(_tmpFootR);
   } else {
     const goalSmoothTime = 0.020 - 0.010 * locoWeight;
-    dampLimbTarget(actor.footGoalL, _tmpFootL, strikeL ? contactGoalTime : Math.max(0.002, goalSmoothTime * (1 - pinWL)), dt);
-    dampLimbTarget(actor.footGoalR, _tmpFootR, strikeR ? contactGoalTime : Math.max(0.002, goalSmoothTime * (1 - pinWR)), dt);
+    dampLimbTarget(actor.footGoalL, _tmpFootL, strikeL ? contactTime : Math.max(0.002, goalSmoothTime * (1 - pinWL)), dt);
+    dampLimbTarget(actor.footGoalR, _tmpFootR, strikeR ? contactTime : Math.max(0.002, goalSmoothTime * (1 - pinWR)), dt);
   }
   clampBodyPointWorldFloor(actor.footGoalL, ankleWorldFloorY, actor);
   clampBodyPointWorldFloor(actor.footGoalR, ankleWorldFloorY, actor);
@@ -4715,7 +4733,7 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
     actor.footGoalL,
     _dynPoleL,
     pitchL,
-    discontinuousMove ? 0 : strikeL ? contactLegTime : legSmoothTime * (1 - FOOT_PIN_IK_BYPASS * pinWL),
+    discontinuousMove ? 0 : strikeL ? contactTime : legSmoothTime * (1 - FOOT_PIN_IK_BYPASS * pinWL),
     dt,
     yawL,
     rollL,
@@ -4732,7 +4750,7 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
     actor.footGoalR,
     _dynPoleR,
     pitchR,
-    discontinuousMove ? 0 : strikeR ? contactLegTime : legSmoothTime * (1 - FOOT_PIN_IK_BYPASS * pinWR),
+    discontinuousMove ? 0 : strikeR ? contactTime : legSmoothTime * (1 - FOOT_PIN_IK_BYPASS * pinWR),
     dt,
     yawR,
     rollR,

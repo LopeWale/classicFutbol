@@ -676,6 +676,27 @@ const { chromium } = require("playwright");
       const releaseFoot = body.activeKickFoot;
       body.root.updateMatrixWorld(true);
       const contactReach = body.bones[12].matrixWorld.elements[14]; // left ankle, facing +Z
+      // Measure the instep in world coordinates against the ball before
+      // departure. Forward reach alone misses swings across the wrong leg.
+      const contactError = sign => {
+        body.root.updateMatrixWorld(true);
+        const m = body.bones[sign > 0 ? 12 : 15].matrixWorld.elements;
+        return Math.hypot(m[12] + m[8] * .10 - sign * .17,
+          m[13] + m[9] * .10 - .11, m[14] + m[10] * .10 - .30);
+      };
+      const strikes = [[releaseFoot, 1, contactError(1)]];
+      for (const sign of [-1, 1]) {
+        runner[elevation] = 0;
+        runner[9] = sign * 170;
+        runner[12] = runner[13] = 0;
+        for (let i = 0; i < 18; i++) pose();
+        runner[9] = -sign * 140;
+        runner[12] = -sign * 16000;
+        runner[13] = 5000;
+        runner[elevation] = 1 << 29;
+        pose();
+        strikes.push([body.activeKickFoot, sign, contactError(sign)]);
+      }
       // A first-time header turns with the outgoing ball and must never
       // start a leg swing. A subsequent deflection cannot reverse the nod.
       for (const sign of [-1, 1]) {
@@ -729,7 +750,7 @@ const { chromium } = require("playwright");
       if (!(left[1] * right[1] < 0 && guarding[0] + 0.025 < Math.min(right[0], released[0]))) {
         throw new Error("off-ball stance did not follow play " + JSON.stringify({ left, right, guarding, released }));
       }
-      return { commands, lostPlay, shotEdges, meshFormats, fiveSteps, lateStep, heldStep, keeperClock, runError, ballError, windup, releaseFoot, contactReach, padShot, padRelease, fakeShot, lateShot, doubleTap, jitter, lastTick, playbackTick, resumeTick, stride, halfStride, orbit, cuts, culled, prepared, recovered, rounded, highHz, fast, suspend, weatherRestored, logLength, sizes, release, sequentialKeys, simultaneousKeys, separated, disconnected, resumed, power, wire, setting, occlusion, visible, restartGuide, coverage, projectionError, restored, start, middle, phase, catchupPolls, catchupTicks, motion, ball, restart, distant, close };
+      return { commands, lostPlay, shotEdges, meshFormats, fiveSteps, lateStep, heldStep, keeperClock, runError, ballError, windup, releaseFoot, contactReach, strikes, padShot, padRelease, fakeShot, lateShot, doubleTap, jitter, lastTick, playbackTick, resumeTick, stride, halfStride, orbit, cuts, culled, prepared, recovered, rounded, highHz, fast, suspend, weatherRestored, logLength, sizes, release, sequentialKeys, simultaneousKeys, separated, disconnected, resumed, power, wire, setting, occlusion, visible, restartGuide, coverage, projectionError, restored, start, middle, phase, catchupPolls, catchupTicks, motion, ball, restart, distant, close };
     });
     const { rounded, highHz, fast, ...details } = result;
     console.log(details);
@@ -737,6 +758,10 @@ const { chromium } = require("playwright");
     assert.deepEqual(result.keeperClock, [0, 1, 1, 0], "stationary ticks and repeated refreshes were confused");
     assert.equal(result.windup, 1);
     assert.equal(result.releaseFoot, result.windup, "strike switched feet after the backswing");
+    for (const [foot, side, gap] of result.strikes) {
+      assert.equal(foot, side, "first-time pass chased the departing ball");
+      assert.ok(gap < .11, "instep missed the ball at release by " + gap + " m");
+    }
     assert.ok(result.contactReach > 0.1, "kicking foot was still behind the hips at release");
     assert.deepEqual(result.commands, {
       afterPause: 0,
