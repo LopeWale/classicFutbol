@@ -428,3 +428,64 @@ def test_score_dispute_preserves_agreed_fixture_without_awarding_points(tmp_path
     assert len(matches) == 1
     assert (matches[0]["real_home_goals"], matches[0]["real_away_goals"]) == (1, 2)
     assert matches[0]["accepted_home_goals"] is None
+
+
+def test_official_stat_correction_replaces_credit_without_replaying_results(tmp_path):
+    from psfc_host.ledger.projections import project_player_stats, project_real_player_stats
+    from psfc_host.seed import ensure_demo_world
+
+    path = tmp_path / "corrections.db"
+    store = pl.WorldLedgerStore(path)
+    cat = pl.ClubCatalogue()
+    ensure_demo_world(store, cat)
+    clubs = cat.active_footballers()
+
+    def schedule(player):
+        return {
+            ("arsenal", "coventry"): (1, 1, "2026-08-21T19:00:00Z", "final", [3, 0],
+                                      (("Goal", player),) * 3),
+            ("man-city", "arsenal"): (2, 31, "2027-04-01T14:00:00Z", "final", [0, 1],
+                                       (("Goal", player),)),
+        }
+
+    def inherited(events):
+        return {p["footballer_id"]: p["inherited"]["goals"]
+                for p in project_player_stats(events, clubs)}
+
+    old = schedule("ars-fwd-1")
+    revised = schedule("ars-mid-1")
+    pl.apply_schedule(store, cat, "FPL", old)
+    before = store.list_events(DEFAULT_WORLD_ID)
+    fixtures = store.list_fixtures(DEFAULT_WORLD_ID, pl.DEFAULT_LEAGUE_ID)
+    pl.apply_schedule(store, cat, "FPL", revised)
+    after = store.list_events(DEFAULT_WORLD_ID)
+    corrections = after[len(before):]
+    assert len(corrections) == 2
+    assert {e["supersedes_seq"] for e in corrections} == {
+        e["seq"] for e in before if e["type"] in ("league_stats_verified", "league_reference_stats")
+    }
+    assert store.list_fixtures(DEFAULT_WORLD_ID, pl.DEFAULT_LEAGUE_ID) == fixtures
+    real = project_real_player_stats(after, clubs)
+    assert real["fixtures"] == 2
+    assert [(p["footballer_id"], p["goals"]) for p in real["players"]] == [("ars-mid-1", 4)]
+    assert inherited(after)["ars-mid-1"] == inherited(before)["ars-mid-1"] + 3
+    assert inherited(after)["ars-fwd-1"] == inherited(before)["ars-fwd-1"] - 3
+
+    # A cold worker must ignore stale mirrors, missing breakdowns and duplicates.
+    store.close()
+    store = pl.WorldLedgerStore(path)
+    pl.apply_schedule(store, cat, "FPL mirrors", old)
+    pl.apply_schedule(store, cat, "FPL", {k: (*v[:5], None) for k, v in old.items()})
+    pl.apply_schedule(store, cat, "FPL", revised)
+    assert store.list_events(DEFAULT_WORLD_ID) == after
+
+    # A subsequent ruling owns the parallel score and career stats even
+    # when FPL changes the real scorer again.
+    store.correct_result_admin(fixture_id="fix-mw1-ars-cov", new_home_goals=0, new_away_goals=1)
+    ruled = store.list_events(DEFAULT_WORLD_ID)
+    pl.apply_schedule(store, cat, "FPL", old)
+    final = store.list_events(DEFAULT_WORLD_ID)
+    assert inherited(final) == inherited(ruled)
+    assert store.get_fixture("fix-mw1-ars-cov")["accepted_away_goals"] == 1
+    assert project_real_player_stats(final, clubs)["players"][0]["footballer_id"] == "ars-fwd-1"
+    store.close()
