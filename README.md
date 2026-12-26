@@ -24,7 +24,7 @@ needed when you change the Rust code), `--port 9000` / `-Port 9000`, `--no-open`
 
 ### Playing 5v5 with Classic controls
 
-Use the left stick or WASD to aim relative to the camera. Choose pass, through ball, cross and shot assistance separately in controller settings.
+Use the left stick or WASD to aim relative to the camera. After a camera change, a held run briefly keeps its direction. A new pass, cross or shot follows the new view immediately. Choose pass, through ball, cross and shot assistance separately in controller settings.
 
 | Xbox | PlayStation | Keyboard | With the ball | Defending |
 |---|---|---|---|---|
@@ -37,14 +37,18 @@ Use the left stick or WASD to aim relative to the camera. Choose pass, through b
 | LT | L2 | F | Pace control | Jockey |
 | RT | R2 | Shift | Sprint | Sprint |
 
-- For a low shot, aim with the stick and tap Shoot. On a charged shot, tap Shoot again before contact for a low drive.
+- While dribbling without sprinting, flick the right stick relative to the player’s facing direction. Flick forward for a step-over, sideways for a ball roll or backward for a roulette.
+- For a low shot, aim with the stick and tap Shoot. When shooting first time from a rolling pass, you can adjust your aim until contact. On a charged shot, tap Shoot again before contact for a low drive.
+- Aim along a sprinting teammate’s run and press Through ball. With assisted passing, the ball gets extra pace to catch the runner. Release the stick to continue the run or steer to take over.
+- Near either touchline, manual passes keep the stick direction even if the ball will go out. Control switches to the first teammate ahead who can reach the ball in play. If nobody can, you keep control of the passer at release.
 - For a cross from the wing, aim at a runner and release Cross. Queue Pass or Shoot as the ball arrives. A jumping player who wins it at head height can direct the header. Opponents can intercept a pass down a blocked lane.
 - When a defender blocks a short passing lane, a free supporting player can step up to 1.85 m sideways while keeping the same depth. Players already committed to runs or holding cover keep those assignments.
-- Markers read sideways cuts as well as forward runs. Keeper positioning accounts for a dribbler moving across goal, with a shorter adjustment threshold near the box. Reading the dribbler stops when the ball leaves their control.
+- Hold Y or Triangle while defending to bring the keeper out. A defender who can reach a loose ball first can still step in. If the keeper can get there at the same time, the defender gives him room.
+- Markers read sideways cuts as well as forward runs. Near goal they close down central runners and exchange assignments after a crossing run when both have a shorter route. Keeper positioning accounts for a dribbler moving across goal, with a shorter adjustment threshold near the box. Reading the dribbler stops when the ball leaves their control.
 - Wide attacks use up to two automatic box runs. The runners adjust to the ball side and offside line. A defender covering a cutback checks whether a teammate has already picked up that runner.
 - The default small-sided rules use attacking-third offside, indirect free kicks and temporary blue-card suspensions. The keeper can use hand reach inside the area, including the line, subject to the back-pass restriction. The game uses the ball centre for this boundary.
 
-These controls describe new `0.1.2-5v5` matches. Frozen fixtures keep their original simulation rules. Design references include [EA's passing guide](https://help.ea.com/en/articles/ea-sports-fc/how-to-pass), [Rush](https://www.ea.com/en/games/ea-sports-fc/fc-25/news/pitch-notes-fc-25-rush-deep-dive), [FC IQ](https://www.ea.com/games/ea-sports-fc/fc-25/news/pitch-notes-fc-25-fc-iq-deep-dive) and [IFAB Law 12](https://www.theifab.com/laws/latest/fouls-and-misconduct/).
+These controls describe new `0.1.9-5v5` matches. Frozen fixtures keep their original simulation rules. Design references include [EA's passing guide](https://help.ea.com/en/articles/ea-sports-fc/how-to-pass), [Rush](https://www.ea.com/en/games/ea-sports-fc/fc-25/news/pitch-notes-fc-25-rush-deep-dive), [FC IQ](https://www.ea.com/games/ea-sports-fc/fc-25/news/pitch-notes-fc-25-fc-iq-deep-dive) and [IFAB Law 12](https://www.theifab.com/laws/latest/fouls-and-misconduct/).
 
 ### 5v5 corners
 
@@ -54,9 +58,9 @@ New 5v5 fixtures keep a short option with two runners in the box when both sides
 
 ### Live Premier League season
 
-Open **Parallel Season → Real Results** to see scores and the time the host last checked the feed. The 2026/27 world checks Fantasy Premier League on menu entry and about once a minute while the season hub is open. If the official feed is unreachable, the host uses matching fixtures from the [steinim](https://github.com/steinim/fpl-data) and [ShmayLabs](https://github.com/ShmayLabs/fpl-data) FPL mirrors. The hub identifies the source. Mirrors can lag the match. If sources fail, the saved season remains playable.
+Open **Parallel Season → Real Results** to see scores and the time the host last checked the feed. The 2026/27 world checks Fantasy Premier League on menu entry and about once a minute while the season hub is open. If the official feed is unreachable, the host uses matching fixtures from the [steinim](https://github.com/steinim/fpl-data) and [ShmayLabs](https://github.com/ShmayLabs/fpl-data) FPL mirrors. The hub identifies the source. Mirrors can lag the match. When both mirrors agree on a fixture but disagree on its score or status, Real Results shows “Awaiting score” and awards no points. If sources fail, the saved season remains playable.
 
-The table compares parallel points with confirmed real points. Live and provisional scores stay out of both totals. Final scores for clubs controlled by participants are for comparison only. The automatic feed covers Premier League fixtures, kickoff changes and scores. If the feed withdraws a playing date or round, open fixtures show **Postponed** and no longer expire or start on the old date. A new confirmed slot reopens play. For matching imported finals with a complete breakdown, the career table uses FPL goals, fantasy assists, saves and cards for the 220 linked catalogue players. Unknown players receive no credit. Until a verified breakdown arrives, seed statistics can include demo attributions. Transfers and cup results have separate workflows.
+The table compares parallel points with confirmed real points. Live and provisional scores stay out of both totals. Final scores for clubs controlled by participants are for comparison only. The automatic feed covers Premier League fixtures, kickoff changes and scores. If the feed withdraws a playing date or round, open fixtures show **Postponed** and no longer expire or start on the old date. A new confirmed slot reopens play. For matching imported finals with a complete breakdown, the career table uses FPL goals, fantasy assists, saves and cards for the 220 linked catalogue players. If FPL corrects player statistics without changing the final score, the next refresh replaces the earlier credit. Backup feeds cannot reverse a correction. Played scores and commissioner rulings remain unchanged. Unknown players receive no credit. Until a verified breakdown arrives, seed statistics can include demo attributions. Transfers and cup results have separate workflows.
 
 **Player Stats → Real Premier League** shows linked players with goals, FPL assists, saves or cards in confirmed league breakdowns. It includes the real matches of user-controlled teams even when you have not played your parallel fixture. It excludes demo attributions and your gameplay events. The count above the table shows how many matches have verified breakdowns. Unlinked players and missing breakdowns can leave gaps in the rankings.
 
@@ -82,6 +86,10 @@ An explicit `PSFC_DB_PATH` selects local SQLite even if a URL is configured.
 Official browser results are replayed from the frozen match snapshot and inputs.
 When the native verifier is unavailable the host runs its bundled WASM simulation
 with Wasmtime. It never accepts the browser's score as proof of a result.
+
+The browser keeps a pending official result in IndexedDB if the upload fails, verification is unavailable or the server returns an incomplete confirmation. It retries when the connection returns on the result screen or when you open the same season or its main menu. Use the same device and browser profile. If browser storage is unavailable, keep the tab open. The host must confirm the fixture, world, session and replay hash before the game reports success. A rejected result is removed from the retry queue.
+
+To check repeated kickoff commands, a cancelled kickoff, a failed upload, a verification timeout, a lost confirmation and recovery in a new tab on a disposable in-memory world, run `CHROMIUM_PATH=/usr/bin/chromium .venv/bin/python tests/run_result_recovery.py` from `host/` with Playwright installed.
 
 ### Checking 5v5 frame pacing
 

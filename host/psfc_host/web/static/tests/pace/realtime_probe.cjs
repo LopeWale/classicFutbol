@@ -23,7 +23,7 @@ async function open(browser) {
       callback(timestamp);
     });
   });
-  await page.goto(BASE, { waitUntil: "load" });
+  await page.goto(BASE + "?perf=1", { waitUntil: "load" });
   await page.waitForFunction(() => !!window.__psfcDiagnostics && !!window.__psfcDiagnostics.getWasm(), null, { timeout: 60000 });
   const cycle = async (val, next, want) => {
     for (let i = 0; i < 8; i++) {

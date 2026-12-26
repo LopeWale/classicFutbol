@@ -1231,6 +1231,16 @@ pub struct MatchState {
     /// Derived from the frozen fixture, including on rollback.
     #[serde(skip)]
     pub(crate) directed_five: bool,
+    #[serde(skip)]
+    pub(crate) box_handoffs: bool,
+    #[serde(skip)]
+    pub(crate) continuous_strike: bool,
+    #[serde(skip)]
+    pub(crate) stride_passes: bool,
+    #[serde(skip)]
+    pub(crate) defensive_handoffs: bool,
+    #[serde(skip)]
+    pub(crate) five_defensive_reads: bool,
     pub fixture_id: String,
     pub format: MatchFormat,
     pub rules: RuleSet,

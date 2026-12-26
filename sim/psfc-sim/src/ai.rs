@@ -1,5 +1,8 @@
 //! Deterministic Goalkeeper AI, 3-Tier Outfield Tactical AI, and Physics-Based CPU Controller.
 
+use std::borrow::Cow;
+use std::sync::LazyLock;
+
 use crate::config::{CpuDifficulty, TeamSide};
 use crate::input::{
     charge_units_to_ticks, InputFrame, BTN_CONTAIN, BTN_FINESSE, BTN_JOCKEY, BTN_LOB, BTN_PASS,
@@ -1331,6 +1334,14 @@ pub const GK_SPREAD_REACH_MM: i64 = 950;
 /// still blocks with the ordinary standing reach above it once he has reacted).
 pub const GK_SPREAD_MAX_Z_MM: i64 = 1_500;
 
+fn strike_wind_up(state: &MatchState, shooter: &PlayerState) -> bool {
+    match shooter.action {
+        PlayerActionState::Charging { button, .. } => button & BTN_SHOOT != 0,
+        PlayerActionState::Striking { .. } => state.continuous_strike,
+        _ => false,
+    }
+}
+
 /// This tick's strike cue for `side`'s keeper: the tick an opponent carrier within
 /// [`gk_spread_range_mm`] of him, with the keeper goal-side and on his feet, started winding up a
 /// shot (his power-bar charge), held while the shot that follows is live; 0 otherwise. The keeper
@@ -1356,10 +1367,7 @@ pub fn gk_strike_cue_tick(state: &MatchState, side: TeamSide, prev_cue: u32) -> 
         return 0;
     }
     let shooter = &state.players[o_side.index()][o_idx];
-    let winding_up = matches!(
-        shooter.action,
-        PlayerActionState::Charging { button, .. } if (button & BTN_SHOOT) != 0
-    );
+    let winding_up = strike_wind_up(state, shooter);
     let on_feet = matches!(keeper.action, PlayerActionState::Normal);
     let geo = GkGeo::new(state, side);
     let goal = geo.goal_center();
@@ -1392,10 +1400,7 @@ pub fn gk_shot_wind_up(state: &MatchState, side: TeamSide) -> bool {
     }
     let shooter = &state.players[o_side.index()][o_idx];
     let geo = GkGeo::new(state, side);
-    matches!(
-        shooter.action,
-        PlayerActionState::Charging { button, .. } if (button & BTN_SHOOT) != 0
-    ) && geo.depth(state.ball.pos.xy()) < Fp::from_milli(GK_SHOT_REACT_DIST_MM)
+    strike_wind_up(state, shooter) && geo.depth(state.ball.pos.xy()) < Fp::from_milli(GK_SHOT_REACT_DIST_MM)
 }
 
 /// `side`'s keeper is in a set spread: a strike cue was read and his reaction to it
@@ -2463,9 +2468,19 @@ pub fn receive_point(state: &MatchState, side: TeamSide, idx: usize) -> (Vec2, R
         // The meeting point: the first point of the ball's path, ahead of him, that the ball
         // reaches no later than he would running on at his current pace.
         let speed = p.vel.len();
+        let sprinting = state.stride_passes && speed > Fp::from_milli(5_450 + i64::from(p.attributes.pace) * 26);
         let meet = waypoints.iter().enumerate().find_map(|(i, pt3)| {
             let pt = pt3.xy();
             let t = (i as u32 + 1) * 4;
+            // At sprint speed a four-tick sample can skip the narrow
+            // interval between the ball reaching the runner and passing him.
+            // Use the same foot reach as estimate_ticks_to_point.
+            if sprinting && pt3.z <= low {
+                let stride = p.pos + p.vel.scale(Fp::from_ratio(i64::from(t), 60));
+                if pt.dist(stride) <= Fp::from_milli(520) {
+                    return Some((i, pt));
+                }
+            }
             let ahead = (pt - p.pos).dot(run_dir);
             (pt3.z <= low && ahead >= speed.mul(Fp::from_ratio(i64::from(t), 60)) && estimate_ticks_to_point(p, pt) <= t)
                 .then_some((i, pt))
@@ -2736,7 +2751,8 @@ pub fn compute_outfield_ai_intent(
                     trigger_dive: None,
                 };
             }
-            let (intercept_pt, _) = best_ball_intercept_for_player(state, side, idx);
+            // Contested already returned the earliest intercept from this forecast.
+            let intercept_pt = recv_pt;
             let delta_meet = intercept_pt - p.pos;
             let mut contested_close = false;
             for opp in &state.players[side.opponent().index()] {
@@ -4807,6 +4823,20 @@ fn smooth_noise_pm(tick: u32, period: u32, key_a: u32, key_b: u32) -> i64 {
     n0 + ((n1 - n0) * frac) / period as i64
 }
 
+// The role layout is immutable. Keep only the three selectable 5v5 shapes
+// here. Custom and historical formations still use the general parser.
+fn planning_slots(formation: &str, count: usize) -> Cow<'static, [ShapeSlot]> {
+    static DIAMOND: LazyLock<Vec<ShapeSlot>> = LazyLock::new(|| formation_shape("1-2-1", 5));
+    static BOX: LazyLock<Vec<ShapeSlot>> = LazyLock::new(|| formation_shape("2-2", 5));
+    static TWO_UP: LazyLock<Vec<ShapeSlot>> = LazyLock::new(|| formation_shape("1-1-2", 5));
+    match (count, formation) {
+        (5, "1-2-1") => Cow::Borrowed(&DIAMOND),
+        (5, "2-2") => Cow::Borrowed(&BOX),
+        (5, "1-1-2") => Cow::Borrowed(&TWO_UP),
+        _ => Cow::Owned(formation_shape(formation, count)),
+    }
+}
+
 /// Geometry helper in the team's attacking frame: `prog` = millimetres from own goal line
 /// towards the opponent goal; `yf` = lateral millimetres (negative = left when attacking).
 struct ShapeCtx<'a> {
@@ -4820,7 +4850,7 @@ struct ShapeCtx<'a> {
     /// Rule book's offside zone, mm past halfway (`RulesProfile::offside_zone_mm`).
     offside_zone: i64,
     style: TeamStyle,
-    slots: Vec<ShapeSlot>,
+    slots: Cow<'static, [ShapeSlot]>,
 }
 
 impl<'a> ShapeCtx<'a> {
@@ -4835,7 +4865,7 @@ impl<'a> ShapeCtx<'a> {
             fmt: &state.format,
             offside_zone: crate::referee::RulesProfile::of(state).offside_zone_mm(&state.format),
             style: team_style(state, side),
-            slots: formation_shape(
+            slots: planning_slots(
                 &state.teams[side.index()].formation,
                 state.format.players_per_side,
             ),
@@ -5154,16 +5184,6 @@ fn assign_slots(ctx: &ShapeCtx, state: &MatchState, mem: &mut TeamAiMemory, anch
         kept.remove(drop_pos);
     }
     let m = kept.len().min(n);
-    let cost = |pi: usize, kk: usize| -> i64 {
-        let p = &players[active[pi]];
-        let k = kept[kk];
-        let band = (role_band(p.role) - ctx.slots[k].role.band()).abs();
-        let mut c = dist_dm_sq(p.pos, anchors[k]) + band * band * 60_000;
-        if mem.slot_of[active[pi]] != k as u8 {
-            c += 900;
-        }
-        c
-    };
     // Previous assignment as positions into `kept`.
     let mut prev: Vec<usize> = Vec::with_capacity(n);
     let mut prev_valid = true;
@@ -5176,27 +5196,41 @@ fn assign_slots(ctx: &ShapeCtx, state: &MatchState, mem: &mut TeamAiMemory, anch
             }
         }
     }
+    mem.slot_of[0] = AI_NONE;
+    if prev_valid && mem.slot_ticks < 30 {
+        mem.slot_ticks += 1;
+        return;
+    }
+    let cost = |pi: usize, kk: usize| -> i64 {
+        let p = &players[active[pi]];
+        let k = kept[kk];
+        let band = (role_band(p.role) - ctx.slots[k].role.band()).abs();
+        let mut c = dist_dm_sq(p.pos, anchors[k]) + band * band * 60_000;
+        if mem.slot_of[active[pi]] != k as u8 {
+            c += 900;
+        }
+        c
+    };
     let total = |assign: &[usize]| -> i64 { (0..m).map(|pi| cost(pi, assign[pi])).sum() };
 
-    let mut best: Vec<usize>;
-    if n == 4 && m == 4 {
+    let (best, adopt): (Cow<'_, [usize]>, bool) = if n == 4 && m == 4 {
         const PERMS: [[usize; 4]; 24] = [
             [0, 1, 2, 3], [0, 1, 3, 2], [0, 2, 1, 3], [0, 2, 3, 1], [0, 3, 1, 2], [0, 3, 2, 1],
             [1, 0, 2, 3], [1, 0, 3, 2], [1, 2, 0, 3], [1, 2, 3, 0], [1, 3, 0, 2], [1, 3, 2, 0],
             [2, 0, 1, 3], [2, 0, 3, 1], [2, 1, 0, 3], [2, 1, 3, 0], [2, 3, 0, 1], [2, 3, 1, 0],
             [3, 0, 1, 2], [3, 0, 2, 1], [3, 1, 0, 2], [3, 1, 2, 0], [3, 2, 0, 1], [3, 2, 1, 0],
         ];
-        let mut best_c = i64::MAX;
-        best = PERMS[0].to_vec();
-        for perm in &PERMS {
-            let c = total(perm);
-            if c < best_c {
-                best_c = c;
-                best = perm.to_vec();
-            }
-        }
+        // Each player/slot pair occurs six times. Evaluate it once per
+        // plan and retain the first minimum in the original replay order.
+        let costs: [[i64; 4]; 4] = std::array::from_fn(|i| std::array::from_fn(|k| cost(i, k)));
+        let score = |perm: &[usize]| {
+            costs[0][perm[0]] + costs[1][perm[1]] + costs[2][perm[2]] + costs[3][perm[3]]
+        };
+        let winner = PERMS.iter().min_by_key(|p| score(*p)).unwrap();
+        let adopt = !prev_valid || score(winner) < score(&prev);
+        (Cow::Borrowed(winner), adopt)
     } else {
-        best = if prev_valid {
+        let mut best = if prev_valid {
             prev.clone()
         } else {
             // Greedy role-aware seed: each player (defenders first) takes his cheapest free slot.
@@ -5237,9 +5271,10 @@ fn assign_slots(ctx: &ShapeCtx, state: &MatchState, mem: &mut TeamAiMemory, anch
                 break;
             }
         }
-    }
-    let adopt = !prev_valid || (mem.slot_ticks >= 30 && total(&best) < total(&prev));
-    if adopt && (!prev_valid || best != prev) {
+        let adopt = !prev_valid || total(&best) < total(&prev);
+        (Cow::Owned(best), adopt)
+    };
+    if adopt {
         for (pi, &kk) in best.iter().enumerate().take(m) {
             mem.slot_of[active[pi]] = kept[kk] as u8;
         }
@@ -5247,7 +5282,6 @@ fn assign_slots(ctx: &ShapeCtx, state: &MatchState, mem: &mut TeamAiMemory, anch
     } else {
         mem.slot_ticks = mem.slot_ticks.saturating_add(1);
     }
-    mem.slot_of[0] = AI_NONE;
 }
 
 /// Forward speed (mm/s) at which a team-mate counts as making a run for a through ball: above a
@@ -5256,6 +5290,10 @@ const THROUGH_RUNNER_MM_S: i64 = 3_500;
 /// A through ball's lead point may fall this far (mm) short of the opponents' last line and still
 /// count as played in behind (the runner arrives there as the ball does).
 const THROUGH_BEHIND_SLACK_MM: i64 = 2_000;
+
+fn box_lane(ctx: &ShapeCtx, pos: Vec2) -> bool {
+    ctx.prog(pos.x) <= 15_000 && pos.y.abs() <= ctx.fmt.penalty_box_half_width()
+}
 
 /// Updates the side's team plan once per tick: reaction-delayed ball reference, phase
 /// (attack / defend / counter-press / retreat / counter-attack), slots, presser + cover, marks.
@@ -5490,17 +5528,12 @@ fn update_team_plan(state: &MatchState, side: TeamSide) {
     //     (docs/human-cpu-parity.md).
     // Same role cost as the presser ranking: centre-backs hold the line instead of chasing a ball
     // far in front of it.
-    let chase_role_cost: Vec<u32> = {
-        let line = defend_block(&ctx, state, ref_ball, false).line;
-        let ball_p = ctx.prog(ball_xy.x);
-        (0..n)
-            .map(|i| {
-                let back = ctx.slot(mem.slot_of[i]).is_some_and(|s| s.role.is_back_line());
-                if back && ball_p > line + 8_000 { 14 } else { 0 }
-            })
-            .collect()
-    };
-    elect_chaser(state, side, mem, controlled, &chase_role_cost);
+    // Only price slots for defenders actually in a loose-ball race.
+    let far_ahead = state.ball.owner.is_none()
+        && ctx.prog(ball_xy.x) > defend_block(&ctx, state, ref_ball, false).line + 8_000;
+    elect_chaser(state, side, mem, controlled, |slot| {
+        if far_ahead && ctx.slot(slot).is_some_and(|s| s.role.is_back_line()) { 14 } else { 0 }
+    });
     let chaser = mem.chaser;
     // On a loose ball the elected chaser (or the committed keeper) is the only player going to the
     // ball, so there is no presser on it: the presser role is for a carrier.
@@ -5809,13 +5842,20 @@ fn update_team_plan(state: &MatchState, side: TeamSide) {
     let mut taken = vec![false; opps.len()];
     let mut new_mark = vec![AI_NONE; n];
     let mut new_ticks = vec![0_u16; n];
+    // A wide ball can pull the formation slots farther apart than two marking
+    // zones. Inside the danger area a nearby defender can still pick up a run.
+    let in_box_lane = |o: usize| state.box_handoffs && box_lane(&ctx, opps[o].pos);
+    let mark_distance = |i: usize, o: usize| {
+        let anchor = def_anchor[i].dist(opps[o].pos);
+        if in_box_lane(o) { anchor.min(players[i].pos.dist(opps[o].pos)) } else { anchor }
+    };
     // (a) Incumbents.
     for i in 1..n {
         if !eligible[i] {
             continue;
         }
         let Some(o) = plan_idx(mem.mark_of[i]).filter(|&o| opp_ok(o) && !taken[o]) else { continue };
-        let d_anchor = def_anchor[i].dist(opps[o].pos);
+        let d_anchor = mark_distance(i, o);
         let back = ctx.slot(mem.slot_of[i]).is_some_and(|s| s.role.is_back_line());
         let runner = back && line_p != 0 && ctx.prog(opps[o].pos.x) < line_p;
         let keep = if runner {
@@ -5848,7 +5888,7 @@ fn update_team_plan(state: &MatchState, side: TeamSide) {
             if !eligible[i] || new_mark[i] != AI_NONE {
                 continue;
             }
-            let d = def_anchor[i].dist(opps[o].pos);
+            let d = mark_distance(i, o);
             if d <= zone && best.is_none_or(|(bd, _)| d < bd) {
                 best = Some((d, i));
             }
@@ -5865,11 +5905,11 @@ fn update_team_plan(state: &MatchState, side: TeamSide) {
         if new_ticks[i] < MARK_DWELL_TICKS || new_ticks[i] == 0 {
             continue;
         }
-        let cd = def_anchor[i].dist(opps[cur].pos);
+        let cd = mark_distance(i, cur);
         let mut best: Option<(Fp, usize)> = None;
         for o in 1..opps.len() {
             if opp_ok(o) && !taken[o] {
-                let d = def_anchor[i].dist(opps[o].pos);
+                let d = mark_distance(i, o);
                 if d <= zone && d + Fp::from_milli(MARK_INCUMBENT_MM) < cd && best.is_none_or(|(bd, _)| d < bd) {
                     best = Some((d, o));
                 }
@@ -5880,6 +5920,29 @@ fn update_team_plan(state: &MatchState, side: TeamSide) {
             taken[o] = true;
             new_mark[i] = o as u8;
             new_ticks[i] = 0;
+        }
+    }
+    // Exchange both assignments together once each defender has a clearly
+    // shorter route. A momentary overlap or a feint cannot trigger a swap.
+    if state.box_handoffs {
+        for i in 1..n {
+            let Some(a) = plan_idx(new_mark[i]).filter(|&o| in_box_lane(o)) else { continue };
+            if new_ticks[i] < MARK_DWELL_TICKS { continue; }
+            for j in i + 1..n {
+                let Some(b) = plan_idx(new_mark[j]).filter(|&o| in_box_lane(o)) else { continue };
+                if new_ticks[j] < MARK_DWELL_TICKS { continue; }
+                let improves = |d: usize, old: usize, next: usize| {
+                    let distance = players[d].pos.dist(opps[next].pos);
+                    distance <= zone && distance + Fp::from_milli(MARK_INCUMBENT_MM / 2)
+                        < players[d].pos.dist(opps[old].pos)
+                };
+                if improves(i, a, b) && improves(j, b, a) {
+                    new_mark.swap(i, j);
+                    new_ticks[i] = 0;
+                    new_ticks[j] = 0;
+                    break;
+                }
+            }
         }
     }
     mem.mark_of = new_mark;
@@ -6011,11 +6074,20 @@ const JOG_FAR_MM: i64 = 16_000;
 
 /// The keeper is committed to a loose ball (Collect / CrossClaim / Sweep, or a human-held rush).
 pub fn keeper_committed(state: &MatchState, side: TeamSide) -> bool {
-    state.ball.owner.is_none()
-        && matches!(
-            state.gk_brain[side.index()].scenario,
-            GkScenario::Collect | GkScenario::CrossClaim | GkScenario::Sweep | GkScenario::HumanRush
-        )
+    if state.ball.owner.is_some() {
+        return false;
+    }
+    match state.gk_brain[side.index()].scenario {
+        GkScenario::HumanRush if state.defensive_handoffs => {
+            // Use the same decision for movement priority and the keeper corridor.
+            state.ai_memory.try_borrow().map_or(true, |mems| {
+                let m = &mems[side.index()];
+                !plan_is_fresh(state, m) || m.keeper_claim
+            })
+        }
+        GkScenario::Collect | GkScenario::CrossClaim | GkScenario::Sweep | GkScenario::HumanRush => true,
+        _ => false,
+    }
 }
 
 /// `true` when `best` beats `incumbent` by the GRF ratio rule `(best + K) / (incumbent + K) < 0.8`.
@@ -6046,7 +6118,7 @@ fn elect_chaser(
     side: TeamSide,
     mem: &mut TeamAiMemory,
     controlled: usize,
-    role_cost: &[u32],
+    role_cost: impl Fn(u8) -> u32,
 ) {
     let players = &state.players[side.index()];
     let n = players.len();
@@ -6064,7 +6136,16 @@ fn elect_chaser(
                 .filter(|&r| !players[r].sent_off)
         });
         let waypoints = sample_ball_3d_waypoints(state);
-        if keeper_committed(state, side) {
+        // Rush still moves the keeper. Give him an exclusive path only if
+        // a teammate cannot play the ball at least one sample earlier.
+        let claim = if state.defensive_handoffs && state.gk_brain[side.index()].scenario == GkScenario::HumanRush {
+            let geo = GkGeo::new(state, side);
+            read_loose_ball(state, side, &geo, &waypoints, 0, Fp::from_milli(2_250), |_| true)
+                .is_some_and(|race| race.gk_t <= race.mate_t)
+        } else {
+            keeper_committed(state, side)
+        };
+        if claim {
             mem.keeper_claim = true;
         } else if let Some(r) = receiver {
             chosen = r as u8;
@@ -6076,33 +6157,53 @@ fn elect_chaser(
             // computer actually starts to move players to intercept ... whereas leaves them walking
             // about for Semi"); any other loose ball keeps the fixed contest window.
             let opp_pass = state.ball.pass_in_flight.as_ref().is_some_and(|pf| pf.team != side);
-            let contest = if opp_pass {
-                level_profile(side_ai_level(state, side)).intercept_contest_ticks
-            } else {
-                CHASE_CONTEST_TICKS
-            };
+            let profile = level_profile(side_ai_level(state, side));
+            let contest = if opp_pass { profile.intercept_contest_ticks } else { CHASE_CONTEST_TICKS };
+            let pass_age = state.ball.pass_in_flight.as_ref()
+                .filter(|pf| state.five_defensive_reads && pf.team != side)
+                .map_or(u32::MAX, |pf| tick.saturating_sub(pf.launched_tick));
+            let manual = user && cpu_side_profile(state, side).is_none();
             // Candidates: every outfielder, the controlled player (either side) with the user's
             // `USER_CHASE_PREF_TICKS` preference (the old human rule "about as fast as the best AI
             // teammate"), under the same contest gate and GRF hysteresis as everyone, so the role
             // does not follow the auto-switch back and forth.
             let mut best: Option<(u32, usize)> = None;
             let mut best_ai: Option<u32> = None;
+            let mut incumbent_time = 0;
+            let mut best_time = 0;
             let mut inc_cost: Option<u32> = None;
             for (i, p) in players.iter().enumerate().skip(1) {
                 if p.sent_off {
                     continue;
                 }
+                // A new run after a pass behind the defender needs a shoulder
+                // check. Keep existing pursuits, manual input and blocks in reach.
+                if pass_age < 14 && i as u8 != prev && !(manual && i == controlled) {
+                    let to_ball = ball_xy - p.pos;
+                    let distance = to_ball.len();
+                    if distance > Fp::from_milli(1_500)
+                        && Vec2::from_bam(p.facing_bam, Fp::ONE).dot(to_ball) < Fp(-distance.0 / 2)
+                    {
+                        let rating = (70 - i32::from(p.attributes.reactions())).clamp(-30, 30);
+                        let delay = 3 + i32::from(profile.cp_react_ticks) / 2 + rating / 14;
+                        if pass_age < delay.clamp(3, 14) as u32 {
+                            continue;
+                        }
+                    }
+                }
                 let t = best_intercept_from_waypoints(p, &waypoints, false).1;
-                let mut c = t + role_cost.get(i).copied().unwrap_or(0);
+                let mut c = t + role_cost(mem.slot_of.get(i).copied().unwrap_or(AI_NONE));
                 if user && i == controlled {
                     c = c.saturating_sub(USER_CHASE_PREF_TICKS);
                 } else if best_ai.is_none_or(|bc| c < bc) {
                     best_ai = Some(c);
                 }
                 if best.is_none_or(|(bc, _)| c < bc) {
+                    best_time = t;
                     best = Some((c, i));
                 }
                 if i as u8 == prev {
+                    incumbent_time = t;
                     inc_cost = Some(c);
                 }
             }
@@ -6125,13 +6226,27 @@ fn elect_chaser(
                 chosen = controlled as u8;
                 chosen_pt = smooth_ball_intercept(&players[controlled], &waypoints);
             } else if let Some((best_c, best_i)) = best {
-                chosen = match inc_cost {
-                    Some(ic) if ic > CHASE_CONTEST_TICKS && ic >= opp_best + CHASE_RELEASE_TICKS => 0,
+                // On a lost race, evaluate the replacement immediately under
+                // the same difficulty gate as a fresh interception.
+                let released = inc_cost.is_some_and(|ic| ic > CHASE_CONTEST_TICKS && ic >= opp_best + CHASE_RELEASE_TICKS);
+                // Switching control and role costs can reorder two players
+                // even if the second cannot beat the first to the ball.
+                // A second late defender should hold his lane rather than
+                // abandon it to lose the same race. Use the first touch
+                // window only when electing the initial challenger.
+                let faster = !state.five_defensive_reads
+                    || (best_time <= opp_best && clearly_better(best_time, incumbent_time));
+                chosen = match inc_cost.filter(|_| !released) {
+                    None if released && !state.defensive_handoffs => 0,
+                    // Give the new chaser time to turn. A fresh pass can
+                    // still demand an immediate interception.
+                    None if released && state.five_defensive_reads && pass_age > 1 && !faster => 0,
+                    None if released && state.five_defensive_reads && pass_age > 1 && !due => prev,
                     Some(ic) => {
                         if due {
                             eval_now = true;
                         }
-                        if due && best_i as u8 != prev && clearly_better(best_c, ic) {
+                        if due && faster && best_i as u8 != prev && clearly_better(best_c, ic) {
                             best_i as u8
                         } else {
                             prev
@@ -6176,7 +6291,7 @@ fn assign_move_classes(state: &MatchState, side: TeamSide, mem: &mut TeamAiMemor
         let c = if state.ball.owner == Some((side, i)) || (i != 0 && i as u8 == mem.chaser) {
             0
         } else if i == 0 {
-            if keeper_committed(state, side) { 0 } else { 2 }
+            if mem.keeper_claim { 0 } else { 2 }
         } else if i as u8 == mem.presser
             || i as u8 == mem.second_presser
             || i as u8 == mem.third_presser
@@ -8008,6 +8123,11 @@ fn outfield_shape_intent(state: &MatchState, side: TeamSide, idx: usize) -> AiMo
                         && opp.pos.y.abs() <= state.format.penalty_box_half_width()
                     {
                         if state.directed_five && plan_idx(mark) != Some(o_idx) {
+                            if state.box_handoffs && plan_idx(mark)
+                                .is_some_and(|o| box_lane(&ctx, state.players[opp_side][o].pos))
+                            {
+                                continue;
+                            }
                             // Respect the team's one-to-one marking plan. A
                             // second defender covers a different passing lane.
                             let mem = state.ai_memory.borrow();
@@ -8079,6 +8199,11 @@ fn outfield_shape_intent(state: &MatchState, side: TeamSide, idx: usize) -> AiMo
                     } + lp.mark_pull_pm)
                         .clamp(300, 900)
                 };
+                // Close the central cutback lane instead of staying near a
+                // wide formation slot. Preserve the level's cushion and lead.
+                let w = if state.box_handoffs && box_lane(&ctx, opp.pos) {
+                    w.max((820 + lp.mark_pull_pm).min(950))
+                } else { w };
                 let mut t = raw.lerp(mark_pt, Fp::from_milli(w));
                 if back_or_screen && !runner {
                     // The back line holds its shared height: marking may not drag it more than
@@ -8427,6 +8552,22 @@ fn outfield_shape_intent(state: &MatchState, side: TeamSide, idx: usize) -> AiMo
             let out = if out.len() > Fp::from_milli(5) { out.normalize_or_zero() } else { Vec2::new(Fp::ZERO, Fp::ONE) };
             target = cl + out.scale(floor);
             um.tgt_vel = Vec2::ZERO;
+        }
+    }
+
+    // When the user calls a second defender, a displaced presser must
+    // clear the challenge before tracking his next mark across the ball.
+    if state.five_defensive_reads && !press_role {
+        if let (Some(ci), Some(mate)) = (opp_carrier, state.teammate_contain_idx[side.index()]) {
+            let carrier = state.players[side.opponent().index()][ci].pos;
+            let away = p.pos - carrier;
+            if idx != mate && idx != state.controlled_idx[side.index()]
+                && away.len() < Fp::from_milli(ENGAGER_RADIUS_MM)
+            {
+                target = carrier + away.normalize_or_zero().scale(Fp::from_milli(NON_ENGAGER_GAP_MM));
+                um.tgt_vel = Vec2::ZERO;
+                force_sprint = true;
+            }
         }
     }
 
@@ -9133,10 +9274,214 @@ mod difficulty_tests {
     use crate::snapshot::FixtureSnapshot;
     use crate::MatchSimulation;
 
+    #[test]
+    fn five_plans_keep_formations_separate() {
+        for (formation, count) in [
+            ("1-2-1", 5), ("2-2", 5), ("1-1-2", 5), ("2-1-1", 5),
+            ("1-2-1", 11), ("unknown", 5), ("1-2-1", 5),
+        ] {
+            assert_eq!(planning_slots(formation, count).as_ref(), formation_shape(formation, count));
+        }
+    }
+
+    #[test]
+    fn five_valid_slots_hold_for_thirty_ticks_then_reassign() {
+        let snap = FixtureSnapshot::sample_five_a_side(7);
+        let mut state = MatchSimulation::new(&snap).unwrap().state().clone();
+        state.teams[0].formation = "1-2-1".into();
+        let anchors = [-15000, -5000, 5000, 15000].map(|x| Vec2::from_milli(x, 0));
+        for (p, pos) in state.players[0][1..].iter_mut().zip(anchors) {
+            p.role = PlayerRole::Midfielder;
+            p.pos = pos;
+        }
+        let ctx = ShapeCtx::new(&state, TeamSide::Home);
+        let mut mem = TeamAiMemory::default();
+        mem.ensure_len(5);
+        mem.slot_of[1..].copy_from_slice(&[0, 2, 1, 3]);
+        for tick in 1..=30 {
+            assign_slots(&ctx, &state, &mut mem, &anchors);
+            assert_eq!(mem.slot_ticks, tick);
+            assert_eq!(&mem.slot_of[1..], &[0, 2, 1, 3]);
+        }
+        assign_slots(&ctx, &state, &mut mem, &anchors);
+        assert_eq!(&mem.slot_of[1..], &[0, 1, 2, 3]);
+        assert_eq!(mem.slot_ticks, 0);
+    }
+
+    #[test]
+    fn five_slot_hold_never_preserves_a_duplicate_or_vacant_back_line() {
+        let snap = FixtureSnapshot::sample_five_a_side(7);
+        let mut state = MatchSimulation::new(&snap).unwrap().state().clone();
+        state.teams[0].formation = "1-2-1".into();
+        let mut mem = TeamAiMemory::default();
+        mem.ensure_len(5);
+        let anchors = [Vec2::ZERO; 4];
+        // Equal costs leave the first permutation in place, even on a tie.
+        for player in &mut state.players[0][1..] {
+            player.pos = Vec2::ZERO;
+            player.role = PlayerRole::Midfielder;
+        }
+        let ctx = ShapeCtx::new(&state, TeamSide::Home);
+        assign_slots(&ctx, &state, &mut mem, &anchors);
+        assert_eq!(&mem.slot_of[1..], &[0, 1, 2, 3]);
+        mem.slot_of[2] = 0;
+        assign_slots(&ctx, &state, &mut mem, &anchors);
+        assert_eq!(mem.slot_ticks, 0);
+        let mut assigned = mem.slot_of[1..].to_vec();
+        assigned.sort_unstable();
+        assert_eq!(assigned, [0, 1, 2, 3]);
+        let back = mem.slot_of.iter().position(|&slot| slot == 0).unwrap();
+        state.players[0][back].sent_off = true;
+        let ctx = ShapeCtx::new(&state, TeamSide::Home);
+        assign_slots(&ctx, &state, &mut mem, &anchors);
+        let mut remaining: Vec<_> = (1..5).filter(|&i| i != back).map(|i| mem.slot_of[i]).collect();
+        remaining.sort_unstable();
+        assert_eq!(remaining, [0, 1, 2]);
+        assert_eq!(mem.slot_ticks, 0);
+    }
+
     fn monotone(name: &str, v: [i64; 5], rising: bool) {
         for w in v.windows(2) {
             assert!(if rising { w[1] >= w[0] } else { w[1] <= w[0] }, "{name} not monotone: {v:?}");
         }
+    }
+
+    fn wide_pass() -> MatchState {
+        let snap = FixtureSnapshot::sample_five_a_side(17);
+        let mut state = MatchSimulation::new(&snap).unwrap().state().clone();
+        state.phase = MatchPhase::OpenPlay;
+        state.tick = 40;
+        state.controlled_idx = [4, 4];
+        state.ball.owner = None;
+        state.ball.pos = Vec3::from_milli(-22_000, 9_000, 0);
+        state.ball.vel = Vec3::from_milli(-9_000, 0, 0);
+        state.ball.pass_in_flight = Some(crate::state::PassInFlight {
+            team: TeamSide::Away, passer_idx: 4, passer_id: String::new(),
+            passer_name: String::new(), intended_receiver_idx: 2,
+            target_pos: Vec2::from_milli(-26_000, 9_000), launched_tick: 39,
+            receiver_was_offside: false,
+        });
+        for team in &mut state.players {
+            for player in team {
+                player.pos = Vec2::from_milli(5_000, -10_000);
+                player.vel = Vec2::ZERO;
+            }
+        }
+        state.players[0][0].pos = Vec2::from_milli(-31_000, 0);
+        state.players[0][2].pos = Vec2::from_milli(-23_000, 9_000);
+        state.players[1][2].pos = Vec2::from_milli(-25_000, 9_000);
+        state
+    }
+
+    #[test]
+    fn blind_side_pass_requires_a_read_before_leaving_shape() {
+        let mut state = wide_pass();
+        let home = TeamSide::Home;
+        let chase = |state: &MatchState, controlled| {
+            let mut mem = TeamAiMemory::default();
+            elect_chaser(state, home, &mut mem, controlled, |_| 0);
+            mem.chaser
+        };
+        // The pass comes from behind. The defender is two metres away
+        // and has no prior pursuit to continue.
+        state.players[0][2].pos = Vec2::from_milli(-24_000, 9_000);
+        state.players[0][2].facing_bam = 32768;
+        state.players[0][2].attributes.reactions = 40;
+        state.rules.home_controller = SideController::Cpu(CpuDifficulty::Amateur);
+        assert_eq!(chase(&state, 4), 0);
+        state.five_defensive_reads = false;
+        assert_eq!(chase(&state, 4), 2);
+        state.five_defensive_reads = true;
+        state.players[0][2].pos = Vec2::from_milli(-23_000, 9_000);
+        assert_eq!(chase(&state, 4), 2);
+        state.players[0][2].pos = Vec2::from_milli(-24_000, 9_000);
+        state.players[0][2].facing_bam = 0;
+        assert_eq!(chase(&state, 4), 2);
+        state.players[0][2].facing_bam = 32768;
+        state.rules.home_controller = SideController::Human;
+        assert_eq!(chase(&state, 2), 2);
+        state.tick = 45;
+        state.rules.home_controller = SideController::Cpu(CpuDifficulty::Legendary);
+        assert_eq!(chase(&state, 4), 2);
+        state.rules.home_controller = SideController::Cpu(CpuDifficulty::Amateur);
+        assert_eq!(chase(&state, 4), 0);
+        state.tick = 49;
+        state.players[0][2].attributes.reactions = 99;
+        assert_eq!(chase(&state, 4), 2);
+        state.players[0][2].attributes.reactions = 40;
+        assert_eq!(chase(&state, 4), 0);
+        state.tick = 54;
+        assert_eq!(chase(&state, 4), 2);
+    }
+
+    #[test]
+    fn five_interception_reassigns_a_lost_race_immediately() {
+        let mut state = wide_pass();
+        let mut mem = TeamAiMemory { chaser: 1, chaser_eval_tick: state.tick, ..Default::default() };
+        elect_chaser(&state, TeamSide::Home, &mut mem, 4, |_| 0);
+        assert_eq!(mem.chaser, 2);
+        state.players[0][2].sent_off = true;
+        elect_chaser(&state, TeamSide::Home, &mut mem, 4, |_| 0);
+        assert_eq!(mem.chaser, 0);
+    }
+
+    #[test]
+    fn five_interception_does_not_reverse_a_handoff_on_the_next_tick() {
+        let mut state = wide_pass();
+        let mut mem = TeamAiMemory { chaser: 1, ..Default::default() };
+        elect_chaser(&state, TeamSide::Home, &mut mem, 4, |_| 0);
+        assert_eq!(mem.chaser, 2);
+        state.tick += 1;
+        state.players[0][1].pos = state.players[0][2].pos;
+        state.players[0][2].pos = Vec2::from_milli(5_000, -10_000);
+        elect_chaser(&state, TeamSide::Home, &mut mem, 4, |_| 0);
+        assert_eq!(mem.chaser, 2);
+        state.tick += 15;
+        elect_chaser(&state, TeamSide::Home, &mut mem, 4, |_| 0);
+        assert_eq!(mem.chaser, 1);
+    }
+
+    #[test]
+    fn five_interception_replacement_respects_the_difficulty_window() {
+        let mut state = wide_pass();
+        // The attacker can take it at tick four. A recovering defender
+        // can challenge the first touch, but cannot reach the ball first.
+        state.ball.vel = Vec3::from_milli(-2_000, 0, 0);
+        state.players[1][2].pos = state.ball.pos.xy();
+        state.players[0][2].pos = Vec2::from_milli(-22_500, 11_500);
+        for level in CpuDifficulty::ALL {
+            state.rules.home_controller = SideController::Cpu(level);
+            let mut fresh = TeamAiMemory::default();
+            let mut lost = TeamAiMemory { chaser: 1, ..Default::default() };
+            elect_chaser(&state, TeamSide::Home, &mut fresh, 4, |_| 0);
+            elect_chaser(&state, TeamSide::Home, &mut lost, 4, |_| 0);
+            assert_eq!(lost.chaser, fresh.chaser, "{level:?}");
+            match level {
+                CpuDifficulty::Amateur | CpuDifficulty::SemiPro => assert_eq!(lost.chaser, 0),
+                CpuDifficulty::WorldClass | CpuDifficulty::Legendary => assert_eq!(lost.chaser, 2),
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn five_interception_rush_does_not_wave_a_closer_defender_away() {
+        let mut state = wide_pass();
+        let (intent, brain) = decide_goalkeeper(&state, TeamSide::Home, true);
+        assert_eq!(brain.scenario, GkScenario::HumanRush);
+        assert!(intent.sprint);
+        state.gk_brain[0] = brain;
+        update_team_plan(&state, TeamSide::Home);
+        assert_eq!(elected_chaser(&state, TeamSide::Home), Some(2));
+        assert_eq!(move_priority(&state, TeamSide::Home, 2), 0);
+        let step = compute_outfield_ai_intent(&state, TeamSide::Home, 2);
+        let to_ball = state.ball.pos.xy() - state.players[0][2].pos;
+        assert!(step.move_dir.dot(to_ball) > Fp::ZERO);
+        state.tick += 1;
+        state.players[0][0].pos = Vec2::from_milli(-23_000, 9_000);
+        update_team_plan(&state, TeamSide::Home);
+        assert_eq!(elected_chaser(&state, TeamSide::Home), None);
+        assert_eq!(move_priority(&state, TeamSide::Home, 0), 0);
     }
 
     #[test]
@@ -9154,6 +9499,41 @@ mod difficulty_tests {
         assert_eq!(outlet(&state), Vec2::from_milli(8_000, -1_850));
         state.players[0][4].pos = Vec2::from_milli(8_000, -1_850);
         assert_eq!(outlet(&state), target);
+    }
+
+    #[test]
+    fn five_crossing_runners_do_not_pull_markers_across_each_other() {
+        let snap = FixtureSnapshot::sample_five_a_side(7);
+        let mut state = MatchSimulation::new(&snap).unwrap().state().clone();
+        state.ball.owner = Some((TeamSide::Away, 4));
+        state.controlled_idx[0] = 4;
+        for (i, y) in [(1, 10_000), (2, 2_000), (3, 7_000), (4, 12_000)] {
+            state.players[0][i].pos = Vec2::from_milli(-22_000, y);
+            state.players[1][i].pos = Vec2::from_milli(-21_000, y);
+        }
+        state.players[1][1].pos.x = Fp::from_milli(14_000);
+        state.ball.pos = Vec3::from_milli(-21_000, 12_000, 110);
+        for tick in 1..=100 {
+            state.tick = tick;
+            let offset = i64::from(tick.saturating_sub(10)) * 100;
+            state.players[1][2].pos.y = Fp::from_milli(offset);
+            state.players[1][3].pos.y = Fp::from_milli(9_000 - offset);
+            update_team_plan(&state, TeamSide::Home);
+            for idx in [2, 3] { outfield_shape_intent(&state, TeamSide::Home, idx); }
+            let m = &state.ai_memory.borrow()[0];
+            let pair = &m.mark_of[2..4];
+            // The movement targets must follow the handoff too. Remaining
+            // at the wide slot leaves the centre open despite a valid mark.
+            if tick == 55 {
+                for idx in [2, 3] {
+                    assert!((m.target[idx].y - Fp::from_milli(4_500)).abs() < Fp::from_int(3));
+                }
+            }
+            assert!(m.target[2].y < m.target[3].y);
+            assert!(pair == [2, 3] || pair == [3, 2], "lost a runner at {tick}: {pair:?}");
+            if tick <= 55 { assert_eq!(pair, &[2, 3]); }
+            if tick == 80 { assert_eq!(pair, &[3, 2]); }
+        }
     }
 
     #[test]

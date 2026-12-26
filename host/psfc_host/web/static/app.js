@@ -1,3 +1,5 @@
+import { addClubCrest, refreshClubCrests, renderClubCrest, updateCrestStyles } from "./club_crests.js";
+import { submitResult, retryResults } from "./official_results.js";
 import {
   ClassicFifa3DEngine,
   QUALITY_LEVELS,
@@ -7,7 +9,7 @@ import {
 } from "./engine3d.js";
 
 import {
-  BTN_PASS,
+  BTN_PASS, BTN_SHOOT, BTN_LOB, BTN_THROUGH,
   PHYSICAL_BINDABLE_INPUTS,
   CONTROL_PRESETS,
   ATTACK_ACTION_META,
@@ -394,6 +396,7 @@ let activeCompFilter = "all";
 let latestOverview = null;
 let feedStatus = null;
 let feedRequest = null;
+let seasonReads = new AbortController();
 let seasonTimer;
 let overviewRevision = 0;
 let currentSnapshot = null;
@@ -475,9 +478,14 @@ const contextPassLatches = [createContextPassLatch(), createContextPassLatch()];
 let lastPrimaryInputKind = "keyboard";
 let lastPrimaryPadIndex = 0;
 
+// Keep the small set of attack, defence and corner rows for this profile.
+// Possession can flip several times while challenging for a loose ball.
+const hudPromptRows = new Map();
+
 let controlRevision = 0;
 function saveControlProfile() {
   controlRevision++;
+  hudPromptRows.clear();
   try {
     // Persist the canonical snake_case schema form (sanitizeControlProfile reads both spellings)
     localStorage.setItem(CONTROL_PROFILE_STORAGE_KEY, JSON.stringify(profileToCanonical(controlProfile)));
@@ -553,6 +561,7 @@ function replayFrame(index) {
 }
 let replayActive = false;
 let replayCursor = 0.0;
+let replaySeek = false;
 let replayCamIdx = 0;
 const REPLAY_RATE = 0.5;
 const REPLAY_CAM_MODES = ["orbit", "closeup", "broadcast"];
@@ -615,6 +624,11 @@ const SCREEN_TITLES = {
 };
 
 function navigateTo(screen) {
+  if (screen !== currentScreen && kickoffRequest) {
+    kickoffRequest.abort();
+    kickoffRequest = null;
+    document.getElementById("btn-pm-kickoff").disabled = false;
+  }
   if (screen !== "controllers" && calibState) {
     calibState = null;
     const banner = document.getElementById("pad-calib-banner");
@@ -624,6 +638,14 @@ function navigateTo(screen) {
     previousScreen = currentScreen;
   }
   if (currentScreen === "match" && screen !== "match") resetMatchKeys();
+  if (screen === "match") {
+    // Stop pending menu downloads and invalidate any completed response
+    // still waiting to render. Official match submissions use separate requests.
+    overviewRevision++;
+    seasonReads.abort();
+    seasonReads = new AbortController();
+    feedRequest = null;
+  }
   currentScreen = screen;
 
   document.querySelectorAll(".game-screen").forEach((el) => {
@@ -634,7 +656,10 @@ function navigateTo(screen) {
 
   const topbar = document.getElementById("console-topbar");
   clearTimeout(seasonTimer);
-  if (screen === "season" || screen === "menu") refreshLiveSeason();
+  if (screen === "season" || screen === "menu") {
+    refreshLiveSeason();
+    recoverOfficialResults();
+  }
   refreshFootball();
 
   const showTopbar = screen !== "title" && screen !== "match";
@@ -647,6 +672,19 @@ function navigateTo(screen) {
   document.body.classList.toggle("in-prematch-showcase", screen === "prematch");
   GameAudio.setMatchAmbience(screen === "match");
 
+  if (["menu", "season", "prematch"].includes(screen)) {
+    updateCrestStyles(document.documentElement.style);
+    const { signal } = seasonReads;
+    refreshClubCrests(fetchMenuJson, signal).then(updated => {
+      if (!updated || signal.aborted) return;
+      updateCrestStyles(document.documentElement.style);
+      if (currentScreen === "prematch") {
+        for (const [prefix, id] of [["home", pmHomeClub], ["away", pmAwayClub]]) {
+          renderClubCrest(document.getElementById(`pm-${prefix}-crest`), id, getClubRosterWithFallback(id)?.short_name || "");
+        }
+      }
+    });
+  }
   if (screen === "title" || screen === "menu" || screen === "season" || screen === "controllers") {
     engine3d.setViewMode("attract");
     if (!isAttractMatch) {
@@ -1105,6 +1143,7 @@ async function pairWebHidUsbReceiver() {
       };
       dev.addEventListener("inputreport", (ev) => {
         const view = new Uint8Array(ev.data.buffer, ev.data.byteOffset, ev.data.byteLength);
+        const oldX = vPad.axes[0], oldY = vPad.axes[1];
         decodeWebHidReport(vPad, view);
         vPad.timestamp = ev.timeStamp;
         // Keep short USB taps even if both reports arrive between draws.
@@ -1113,15 +1152,23 @@ async function pairWebHidUsbReceiver() {
         for (let i = 0; i < vPad.buttons.length; i++) {
           if (vPad.buttons[i].pressed) bits |= 1 << i;
         }
-        if (bits === vPad.lastButtons) return;
+        // Aim can change and return to neutral between draws while a
+        // button stays down. Keep those reports in the same ordered queue.
+        const aimOnly = bits === vPad.lastButtons;
+        if (aimOnly && (!bits || (oldX === vPad.axes[0] && oldY === vPad.axes[1]))) return;
         vPad.lastButtons = bits;
         if (currentScreen !== "match" || paused || replayActive) return;
         const slot = connectedSlots.findIndex(p => p.index === vPad.index && p.id === vPad.id);
         if (slot < 0) return;
         const state = padEdges[slot] ??= { pending: new Set() };
         const reports = state.reports ??= [];
-        if (reports.length >= 64) reports.shift();
-        reports.push({ at: ev.timeStamp, sample: readPhysicalGamepad(vPad) });
+        if (reports.length >= 64) {
+          // Under pressure discard an old stick update before a button edge.
+          const oldestAim = reports.findIndex(report => report.aimOnly);
+          if (oldestAim < 0 && aimOnly) return;
+          reports.splice(Math.max(0, oldestAim), 1);
+        }
+        reports.push({ at: ev.timeStamp, aimOnly, sample: readPhysicalGamepad(vPad) });
       });
       webHidPads.push(vPad);
     }
@@ -1542,6 +1589,14 @@ function latchPadPresses(deadline) {
 function latchPadSample(state, phys) {
   if (state.sample === phys) return;
   const previous = state.sample?.buttons;
+  const attack = controlProfile.attack;
+  const kick = state.kick;
+  // Preserve the last directed sample while charging, even if the stick
+  // and the button both return to neutral before the next simulation tick.
+  if ((phys.lx || phys.ly) && previous && (previous[attack.shoot] || previous[attack.cross] ||
+      previous[attack.pass] || previous[attack.throughBall])) {
+    state.heldAim = phys;
+  }
   const active = Math.hypot(Math.round(phys.rx * 127), Math.round(phys.ry * 127)) > 0.58 * 127;
   if (active && !state.active) state.flick = { rx: phys.rx, ry: phys.ry };
   state.active = active;
@@ -1550,13 +1605,21 @@ function latchPadSample(state, phys) {
       // Preserve only overlapping edges. A released LB followed by Shoot
       // must not become a chip, and held buttons must release immediately.
       for (const old of state.pending) {
+        // Starting a sprint is movement, not a replacement for a tap.
+        // Keep the kick in this tick and sample trigger depth live.
+        if (key === attack.sprint && old === kick?.key) continue;
         if (!phys.buttons[old]) state.pending.delete(old);
       }
       // A release and a re-press can both be sampled between ticks at
       // 120 Hz. Send the release first so a low shot cannot become a hold.
       if (key === controlProfile.attack.shoot && state.shotDown) state.repress = key;
       state.pending.add(key);
-      const attack = controlProfile.attack;
+      if (key === attack.pass && kick && (kick.key === attack.shoot || kick.key === attack.cross)
+          && key !== kick.key && kick.key !== state.repress) {
+        // Retain the order only for distinct samples. Simultaneous button
+        // combinations and defensive inputs still use the normal mapping.
+        state.fakeStart = kick;
+      }
       if (key === attack.pass || key === attack.shoot || key === attack.cross || key === attack.throughBall) {
         state.kick = { key, sample: phys };
       }
@@ -1830,25 +1893,38 @@ function mapPhysicalToSimInput(phys, prof = controlProfile, isAttacking = true) 
   return mapPhysicalToSimInputPure(phys, prof, isAttacking);
 }
 
+function restoreKickModifiers(buttons, sample) {
+  const { chipRun, finesse } = controlProfile.attack;
+  if (chipRun && sample.buttons[chipRun]) buttons[chipRun] = true;
+  if (finesse && sample.buttons[finesse]) buttons[finesse] = true;
+  // A retro L shoulder supplies both LB and LT. Dropping LT here would
+  // turn its chip into a power shot when the profile synthesizes finesse.
+  if (sample.isSnesMode && sample.buttons.lb && sample.buttons.lt) buttons.lt = true;
+}
+
 function sampleRawGamepad(logicalSlot, isAttacking = true, gameplay = false) {
   const edge = gameplay && padEdges[logicalSlot];
   const phys = gameplay ? edge?.sample : samplePhysicalGamepad(logicalSlot);
   if (!phys) return null;
-  if (edge?.pending?.size || edge?.flick) {
+  const releaseAim = isAttacking && !phys.lx && !phys.ly && edge?.heldAim;
+  if (edge?.pending?.size || edge?.flick || releaseAim) {
     const buttons = { ...phys.buttons };
     for (const key of edge.pending) buttons[key] = true;
     if (edge.repress) buttons[edge.repress] = false;
     // Keep the stick and shoulders that actually overlapped a short kick.
     // A later non-neutral stick can still redirect it before the tick.
-    let { lx, ly } = phys;
-    const kick = edge.kick;
-    if (kick && edge.pending.has(kick.key) && kick.key !== edge.repress) {
+    let { lx, ly } = releaseAim || phys;
+    let kick = edge.kick;
+    if (isAttacking && edge.fakeStart && kick?.key === controlProfile.attack.pass && edge.pending.has(kick.key)) {
+      // The simulation cancels an existing charge on the next Pass edge.
+      edge.nextPass = kick;
+      buttons[kick.key] = false;
+      kick = edge.fakeStart;
+      buttons[kick.key] = true;
+    }
+    if (kick && buttons[kick.key] && kick.key !== edge.repress) {
       if (!lx && !ly) ({ lx, ly } = kick.sample);
-      if (!phys.buttons[kick.key]) {
-        const { chipRun, finesse } = controlProfile.attack;
-        if (chipRun && kick.sample.buttons[chipRun]) buttons[chipRun] = true;
-        if (finesse && kick.sample.buttons[finesse]) buttons[finesse] = true;
-      }
+      if (isAttacking || !phys.buttons[kick.key]) restoreKickModifiers(buttons, kick.sample);
     }
     return mapPhysicalToSimInput({ ...phys, ...edge.flick, lx, ly, buttons }, controlProfile, isAttacking);
   }
@@ -1909,6 +1985,18 @@ function samplePhysicalKeyboardP1(allowArrows) {
   };
 }
 
+// Capture only the first tick of a kick. Later stick input can still
+// redirect it and normal releases must never extend the charge.
+const keyboardKicks = [null, null, null];
+function mapKeyboardInput(phys, seat, isAttacking) {
+  const kick = keyboardKicks[seat];
+  if (isAttacking && kick && phys.buttons[kick.key]) {
+    if (!phys.lx && !phys.ly) ({ lx: phys.lx, ly: phys.ly } = kick.sample);
+    restoreKickModifiers(phys.buttons, kick.sample);
+  }
+  return mapPhysicalToSimInput(phys, controlProfile, isAttacking);
+}
+
 function samplePrimaryHumanInput(allowArrows, isAttacking = true) {
   // In 1P modes (`allowArrows === true`), respond to WHICHEVER connected controller is being used!
   if (allowArrows) {
@@ -1933,7 +2021,7 @@ function samplePrimaryHumanInput(allowArrows, isAttacking = true) {
   // Route P1 keyboard through Layer 2 ControlProfile so Classic / Alternate / Two-Button / Custom
   // presets immediately govern keyboard controls too!
   // (C is a second physical alias of West — no key is hardwired to a gameplay bit.)
-  const mapped = mapPhysicalToSimInput(samplePhysicalKeyboardP1(allowArrows), controlProfile, isAttacking);
+  const mapped = mapKeyboardInput(samplePhysicalKeyboardP1(allowArrows), 1, isAttacking);
   if (isPadInputActive(mapped)) lastPrimaryInputKind = "keyboard";
   return mapped;
 }
@@ -1941,6 +2029,10 @@ function samplePrimaryHumanInput(allowArrows, isAttacking = true) {
 function sampleSecondaryHumanInput(isAttacking = true) {
   const gp2 = sampleRawGamepad(1, isAttacking, true);
   if (isPadInputActive(gp2)) return gp2;
+  return mapKeyboardInput(samplePhysicalKeyboardP2(), 2, isAttacking);
+}
+
+function samplePhysicalKeyboardP2() {
 
   let lx = 0;
   let ly = 0;
@@ -1954,7 +2046,7 @@ function sampleSecondaryHumanInput(isAttacking = true) {
   }
   const rt = keysDown.has("ControlRight") || keysDown.has("RightControl");
   const lt = keysDown.has("Numpad7");
-  const phys2 = {
+  return {
     lx,
     ly,
     rx: 0,
@@ -1979,7 +2071,6 @@ function sampleSecondaryHumanInput(isAttacking = true) {
     id: "keyboard-p2",
     rawPad: null,
   };
-  return mapPhysicalToSimInput(phys2, controlProfile, isAttacking);
 }
 
 function rebindControlProfileAction(context, actionKey, newPhys) {
@@ -2315,23 +2406,52 @@ function applyKeyDown(code) {
   keysReleasePending.delete(code);
 }
 
-function sampleKeysThrough(deadline) {
+const keyboardFaces = {
+  Space: "south", KeyJ: "south", KeyL: "east", Enter: "east", KeyU: "west", KeyC: "west", KeyK: "north",
+  Numpad1: "south", Period: "south", Numpad2: "east", Slash: "east", Numpad4: "west", Numpad3: "north",
+};
+
+function sampleKeysThrough(deadline, primaryAttack = false, secondaryAttack = false) {
   if (!keyChanges.length) return;
-  let released;
+  let deferred;
   let kept = 0;
   for (const change of keyChanges) {
     const { code, down, at } = change;
     // Preserve a real up edge after a sampled face button. Keep the next
     // press (and its release) for the following tick without delaying
     // movement, modifiers or the other player.
-    if (at > deadline || released?.has(code)) {
+    if (at > deadline || deferred?.has(code)) {
       keyChanges[kept++] = change;
     } else if (down) {
-      applyKeyDown(code);
+      const { pass, shoot, cross, throughBall } = controlProfile.attack;
+      const seat = keyboardActionSeat(code);
+      const key = keyboardFaces[code];
+      const attacking = seat === 1 ? primaryAttack : secondaryAttack;
+      if (pass && key === pass && attacking) {
+        for (const prior of keysUnsampled) {
+          const face = keyboardFaces[prior];
+          if (face && face !== pass && (face === shoot || face === cross) && keyboardActionSeat(prior) === seat) {
+            // Keep the pass and its keyup together for the cancellation tick.
+            (deferred ??= new Set()).add(code);
+            break;
+          }
+        }
+      }
+      if (deferred?.has(code)) keyChanges[kept++] = change;
+      else {
+        const pressed = !keysDown.has(code);
+        applyKeyDown(code);
+        if (pressed && attacking && key &&
+            (key === pass || key === shoot || key === cross || key === throughBall)) {
+          const sample = seat === 1 ? samplePhysicalKeyboardP1(SIDE_MODES[pmSideIdx].id !== "local_2p")
+            : samplePhysicalKeyboardP2();
+          keyboardKicks[seat] = { key, sample };
+        }
+      }
     } else if (keysUnsampled.has(code)) {
       keysReleasePending.add(code);
-    } else if (keysDown.delete(code) && /^(Space|Enter|Key[JLKUC]|Numpad[1234]|Period|Slash)$/.test(code)) {
-      (released ??= new Set()).add(code);
+    } else if (keysDown.delete(code) && keyboardFaces[code]) {
+      (deferred ??= new Set()).add(code);
     }
   }
   keyChanges.length = kept;
@@ -2345,6 +2465,7 @@ function resetMatchKeys() {
 function releaseSampledKeys() {
   for (const code of keysReleasePending) keysDown.delete(code);
   keysReleasePending.clear();
+  keyboardKicks[1] = keyboardKicks[2] = null;
   keysUnsampled.clear();
 }
 window.addEventListener("keyup", (ev) => {
@@ -2356,6 +2477,7 @@ window.addEventListener("blur", () => {
   padEdges.length = 0;
   keyChanges.length = 0;
   keysDown.clear();
+  keyboardKicks[1] = keyboardKicks[2] = null;
   keysUnsampled.clear();
   keysReleasePending.clear();
 });
@@ -2633,7 +2755,7 @@ function buildOffline2026Snapshot(formatName, seed, halfTicks, homeCtrl, awayCtr
 
   return {
     fixture_id: "offline-2026-27",
-    gameplay_version: "0.1.2-5v5",
+    gameplay_version: "0.1.9-5v5",
     seed,
     format: is11
       ? {
@@ -2683,7 +2805,7 @@ async function startAttractBackgroundMatch() {
   const seedLo = 20261121;
   try {
     try {
-      const res = await fetchWithDeadline("/api/exhibition/snapshot", {
+      const data = await fetchMenuJson("/api/exhibition/snapshot", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -2698,9 +2820,7 @@ async function startAttractBackgroundMatch() {
         }),
       });
       if (seq !== matchSessionSeq || !isAttractMatch || currentScreen === "match") return;
-      if (res.ok) {
-        const data = await res.json();
-        if (seq !== matchSessionSeq || !isAttractMatch || currentScreen === "match") return;
+      if (data) {
         wasmWriteInputText(JSON.stringify(data.snapshot));
         if (wasm.sim_init_from_snapshot_json()) {
           currentSnapshot = data.snapshot;
@@ -2918,8 +3038,32 @@ function setupLiveMatchHud(snapshot, contextLabel) {
   GameAudio.playWhistle(false);
 }
 
+// Keyboard and controller shortcuts bypass the button's disabled state.
+// A delayed response must never replace a later match or reopen one after Back.
+let kickoffRequest = null;
 async function launchSelectedMatch() {
-  if (!wasm) return;
+  if (!wasm || kickoffRequest) return;
+  const request = new AbortController();
+  kickoffRequest = request;
+  const button = document.getElementById("btn-pm-kickoff");
+  button.disabled = true;
+  const timer = setTimeout(() => request.abort(), pendingOfficialFixture ? 15000 : 4000);
+  try {
+    await startSelectedMatch(request);
+  } catch (error) {
+    if (kickoffRequest === request) {
+      alert("Could not start the match. Try again.");
+    }
+  } finally {
+    clearTimeout(timer);
+    if (kickoffRequest === request) {
+      kickoffRequest = null;
+      button.disabled = false;
+    }
+  }
+}
+
+async function startSelectedMatch(request) {
   ++matchSessionSeq;
   GameAudio.uiConfirm();
 
@@ -2934,7 +3078,7 @@ async function launchSelectedMatch() {
     const rep = getOfficialFixtureRepresentation(fx);
 
     const res = await fetch(`/api/fixtures/${encodeURIComponent(fx.id)}/sessions`, {
-      method: "POST",
+      method: "POST", signal: request.signal,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         actor_id: rep.actorId,
@@ -2946,10 +3090,11 @@ async function launchSelectedMatch() {
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
-      alert(`Could not open official match session: ${err.detail || res.statusText}`);
+      if (kickoffRequest === request) alert(err.detail || "Could not start the match. Try again.");
       return;
     }
     const payload = await res.json();
+    if (kickoffRequest !== request) return;
     wasmWriteInputText(JSON.stringify(payload.snapshot));
     if (!wasm.sim_init_from_snapshot_json()) {
       alert(`Engine snapshot error: ${wasmReadText()}`);
@@ -2958,6 +3103,7 @@ async function launchSelectedMatch() {
     pmSideIdx = sideIdxFromSnapshotRules(payload.snapshot.rules);
     activeOfficialSession = {
       sessionId: payload.session_id,
+      world: payload.world_id,
       fixtureId: payload.fixture_id,
       actorId: rep.actorId,
       submitting: false,
@@ -2973,22 +3119,9 @@ async function launchSelectedMatch() {
   // Exhibition Kick Off Match
   activeOfficialSession = null;
   const seedLo = (Date.now() & 0x7fffffff) >>> 0;
-  const kickBtn = document.getElementById("btn-pm-kickoff");
-  const kickLabel = kickBtn ? kickBtn.textContent : "";
-  if (kickBtn) {
-    // The press is acknowledged at once; the squads arrive from the API or, past the deadline,
-    // from the built-in snapshot.
-    kickBtn.textContent = "KICKING OFF…";
-    kickBtn.disabled = true;
-  }
-  const restoreKickBtn = () => {
-    if (!kickBtn) return;
-    kickBtn.textContent = kickLabel;
-    kickBtn.disabled = false;
-  };
   try {
-    const res = await fetchWithDeadline("/api/exhibition/snapshot", {
-      method: "POST",
+    const res = await fetch("/api/exhibition/snapshot", {
+      method: "POST", signal: request.signal,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         world_id: activeWorldId,
@@ -3003,20 +3136,20 @@ async function launchSelectedMatch() {
     });
     if (res.ok) {
       const data = await res.json();
+      if (kickoffRequest !== request) return;
       wasmWriteInputText(JSON.stringify(data.snapshot));
       if (wasm.sim_init_from_snapshot_json()) {
         setupLiveMatchHud(
           data.snapshot,
           `EXHIBITION · ${data.snapshot.format.name} · ${data.snapshot.home.formation} vs ${data.snapshot.away.formation}`
         );
-        restoreKickBtn();
         return;
       }
     }
   } catch (_e) {
     // Offline 2026–27 snapshot fallback
   }
-  restoreKickBtn();
+  if (kickoffRequest !== request) return;
 
   const offlineSnap = buildOffline2026Snapshot(
     fmtName,
@@ -3049,58 +3182,66 @@ async function submitOfficialSessionResult() {
   const btn = document.getElementById("btn-submit-session");
   const session = activeOfficialSession;
   session.submitting = true;
-  btn.textContent = "VERIFYING REPLAY LOG…";
-
-  wasm.sim_export_input_log_json();
-  const log = JSON.parse(wasmReadText());
+  btn.disabled = true;
+  btn.textContent = "Saving result…";
   const verifyBanner = document.getElementById("verify-banner");
-
+  verifyBanner.hidden = true;
   try {
-    const url = `/api/sessions/${encodeURIComponent(session.sessionId)}/complete`;
-    const request = {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        actor_id: session.actorId || "part-alex",
-        frames_hex: log.frames_hex,
-        claimed_final_hash_hex: log.claimed_final_hash_hex,
-        claimed_score: log.claimed_score,
-        hash_checkpoints: log.hash_checkpoints,
-      }),
-    };
-    let res = await fetch(url, request);
-    let data = await res.json();
-    // A concurrent feed refresh can win the database write. Completion
-    // is idempotent. Retry the same log once, never a rejected replay.
-    if (res.status === 409 && data.code === "world_revision_conflict") {
-      res = await fetch(url, request);
-      data = await res.json();
+    if (!session.entry) {
+      wasm.sim_export_input_log_json();
+      const { frames_hex, claimed_final_hash_hex, claimed_score, hash_checkpoints } = JSON.parse(wasmReadText());
+      session.entry = {
+        id: session.sessionId + ":" + claimed_final_hash_hex,
+        sessionId: session.sessionId, fixtureId: session.fixtureId, world: session.world,
+        hash: claimed_final_hash_hex,
+        body: JSON.stringify({
+          actor_id: session.actorId || "part-alex",
+          frames_hex, claimed_final_hash_hex, claimed_score, hash_checkpoints,
+        }),
+      };
     }
-    if (!res.ok) throw new Error(data.detail || "Host could not verify this match");
-    session.completed = true;
+    const accepted = await submitResult(session.entry);
+    session.completed = !!accepted;
+    session.entry = null;
     if (session !== activeOfficialSession) {
-      if (currentScreen === "season" || currentScreen === "menu") await refreshWorldOverview();
+      if (activeWorldId === session.world && ["season", "menu"].includes(currentScreen)) {
+        await refreshWorldOverview().catch(() => {});
+      }
       return;
     }
     btn.hidden = true;
-    const ar = data.accepted_result;
-    const penTag =
-      ar.shootout_home !== null && ar.shootout_home !== undefined
-        ? ` (${ar.shootout_home}-${ar.shootout_away} PENS)`
-        : ar.went_to_extra_time
-          ? " (AET)"
-          : "";
     verifyBanner.hidden = false;
-    verifyBanner.textContent = `OFFICIAL RESULT VERIFIED · ${currentSnapshot.home.short_name} ${ar.home_goals} - ${ar.away_goals} ${currentSnapshot.away.short_name}${penTag}`;
-  } catch (err) {
+    verifyBanner.textContent = accepted ? "Result saved" : "Result not saved. Check the fixture in your season.";
+  } catch {
     if (session !== activeOfficialSession) return;
     verifyBanner.hidden = false;
-    verifyBanner.textContent = `Verification failed · ${err.message}`;
+    verifyBanner.textContent = "Save pending. Keep this tab open until the result is confirmed.";
   } finally {
     session.submitting = false;
-    if (session === activeOfficialSession) btn.textContent = "VERIFY & RECORD OFFICIAL RESULT";
+    if (session === activeOfficialSession) {
+      btn.disabled = false;
+      btn.textContent = "Retry save";
+    }
   }
 }
+
+async function recoverOfficialResults() {
+  const world = activeWorldId;
+  const active = () => world === activeWorldId && ["season", "menu"].includes(currentScreen);
+  if (!active()) return;
+  const changed = await retryResults(world, active);
+  if (changed && active()) {
+    await refreshWorldOverview().catch(() => {});
+  }
+}
+
+window.addEventListener("online", () => {
+  if (currentScreen === "match" && fulltimeShown && activeOfficialSession?.entry) {
+    submitOfficialSessionResult();
+  } else {
+    recoverOfficialResults();
+  }
+});
 
 // --- Pre-Match Screen Renderer ---
 
@@ -3120,8 +3261,8 @@ function renderPreMatchTeamCard(prefix, clubId, kitColorHex, kitTextColorHex) {
   if (!r) return;
 
   const crest = document.getElementById(`pm-${prefix}-crest`);
-  crest.textContent = r.short_name;
-  crest.style.background = kitColorHex || r.primary_color;
+  renderClubCrest(crest, clubId, r.short_name);
+  crest.style.setProperty("--kit-color", kitColorHex || r.primary_color);
   crest.style.color = kitTextColorHex || "#ffffff";
 
   document.getElementById(`pm-${prefix}-name`).textContent = r.name;
@@ -3427,6 +3568,7 @@ function togglePauseModal() {
   resetMatchKeys();
   padEdges.length = 0;
   paused = !paused;
+  if (!paused) resumeClock();
   const modal = document.getElementById("pause-modal");
   modal.hidden = !paused;
   if (paused && currentSnapshot) {
@@ -3499,8 +3641,9 @@ function renderPauseSubsPanel() {
   awayBtn.classList.toggle("active", subsSide === 1);
 
   const used = subsUsedCount[subsSide] || 0;
-  const rem = Math.max(0, 3 - used);
-  document.getElementById("subs-remaining-pill").textContent = `SUBS LEFT: ${rem} / 3`;
+  // Match the team limit enforced by Sim::apply_substitution.
+  const rem = Math.max(0, 5 - used);
+  document.getElementById("subs-remaining-pill").textContent = `${rem} ${rem === 1 ? "substitution" : "substitutions"} left`;
 
   const team = subsSide === 0 ? currentSnapshot.home : currentSnapshot.away;
   const starters = team.starters || [];
@@ -3512,7 +3655,7 @@ function renderPauseSubsPanel() {
   if (!bench.length) {
     hintEl.textContent = "All 11 official squad members are already on the pitch in 11v11 mode.";
   } else if (rem <= 0) {
-    hintEl.textContent = `${team.short_name} has used all 3 substitutions in this match.`;
+    hintEl.textContent = `${team.short_name} has no substitutions left.`;
   } else if (subsArmedSlot !== null && starters[subsArmedSlot]) {
     const outM = starters[subsArmedSlot];
     const reqRole = subsArmedSlot === 0 ? "Goalkeeper" : "Outfielder";
@@ -3628,6 +3771,7 @@ function renderPauseSubsPanel() {
             }
           }
         }
+        engine3d.prepareSubstitute(subsSide, targetSlot, m, team);
         queuedReservedQueue[subsSide].push(
           0x8000 | ((targetSlot & 0x1f) << 5) | (benchIdx & 0x1f)
         );
@@ -3652,6 +3796,7 @@ function toggleInstantReplay() {
   document.getElementById("pause-modal").hidden = true;
   replayActive = true;
   document.getElementById("hud-prompt-strip").hidden = true;
+  replaySeek = false;
   replayCursor = Math.max(0, replayCount - 180);
   const bar = document.getElementById("replay-bar");
   const scrub = document.getElementById("replay-scrub");
@@ -3662,7 +3807,13 @@ function toggleInstantReplay() {
   GameAudio.uiConfirm();
 }
 
+function resumeClock() {
+  // The first live frame must never catch up time spent in pause UI.
+  lastLoopMs = engine3d.lastTime = performance.now();
+}
+
 function exitInstantReplay() {
+  resumeClock();
   replayActive = false;
   paused = false;
   document.getElementById("replay-bar").hidden = true;
@@ -3702,7 +3853,7 @@ function openFullTimeSummaryModal() {
 
   const submitBtn = document.getElementById("btn-submit-session");
   document.getElementById("btn-ft-rematch").hidden = !!activeOfficialSession;
-  submitBtn.textContent = "VERIFY & RECORD OFFICIAL RESULT";
+  submitBtn.textContent = "Save result";
   submitBtn.hidden = !(activeOfficialSession && !activeOfficialSession.completed);
   document.getElementById("fulltime-modal").hidden = false;
 
@@ -4008,16 +4159,29 @@ function formatHalfBadge(half, phase) {
 const BUILD_ID = (document.querySelector('meta[name="psfc-build"]') || {}).content || "";
 const WASM_URL = BUILD_ID ? `/wasm/b/${BUILD_ID}/psfc_wasm.wasm` : "/wasm/psfc_wasm.wasm";
 
-// A request to the season API that gives up after `ms`, so the caller can fall back.
-function fetchWithDeadline(url, opts = {}, ms = 4000) {
-  if (typeof AbortController === "undefined") return fetch(url, opts);
+// Keep both the menu lifetime and the timeout connected until the body
+// finishes. A fetch promise alone settles as soon as headers arrive.
+async function fetchMenuJson(url, opts = {}, ms = 4000) {
+  const { signal } = seasonReads;
   const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), ms);
-  return fetch(url, { ...opts, signal: ctl.signal }).finally(() => clearTimeout(timer));
+  const cancel = () => ctl.abort();
+  signal.addEventListener("abort", cancel, { once: true });
+  const timer = setTimeout(cancel, ms);
+  try {
+    const response = await fetch(url, { ...opts, signal: ctl.signal });
+    if (!response.ok || ctl.signal.aborted) return null;
+    const data = await response.json();
+    return ctl.signal.aborted ? null : data;
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", cancel);
+  }
 }
 
 let lastLoopMs = performance.now();
 let simAccumMs = 0;
+let deferredTicks = 0;
+let previousFaceButtons = 0;
 let prevSimPacked = null;
 let currSimPacked = null;
 const SIM_STEP_MS = 1000 / 60;
@@ -4029,9 +4193,10 @@ function simInterpPairBroken(prev, curr) {
   return !prev || prev.length !== curr.length || prev[2] !== curr[2];
 }
 
+const KICK_BUTTONS = BTN_PASS | BTN_SHOOT | BTN_LOB | BTN_THROUGH;
 const camBasisLatch = [
-  { prevKey: "rail", prevBasis: null, latchedBasis: null, ticksLeft: 0, refX: 0, refY: 0, lastX: 0, lastY: 0 },
-  { prevKey: "rail", prevBasis: null, latchedBasis: null, ticksLeft: 0, refX: 0, refY: 0, lastX: 0, lastY: 0 },
+  { prevKey: "rail", prevBasis: null, latchedBasis: null, ticksLeft: 0, lastKickButtons: 0, refX: 0, refY: 0, lastX: 0, lastY: 0 },
+  { prevKey: "rail", prevBasis: null, latchedBasis: null, ticksLeft: 0, lastKickButtons: 0, refX: 0, refY: 0, lastX: 0, lastY: 0 },
 ];
 
 function projectStickAxes(sx, sy, basis) {
@@ -4043,7 +4208,7 @@ function projectStickAxes(sx, sy, basis) {
   return [wx, wy];
 }
 
-function projectInputToCameraBasis(inObj, slotIdx) {
+function projectInputToCameraBasis(inObj, slotIdx, attacking) {
   if (!inObj || !engine3d || typeof engine3d.getInputBasis !== "function") return inObj;
   const liveBasis = engine3d.getInputBasis() || {
     rightX: 1,
@@ -4071,6 +4236,16 @@ function projectInputToCameraBasis(inObj, slotIdx) {
     }
     st.prevKey = liveBasis.basisKey;
   }
+
+  // A fresh kick aims in the visible camera, even with the same stick
+  // direction as the run. Shared defensive buttons and a charge already
+  // underway must not turn that run. Two-button passes resolve later.
+  const kicks = (inObj.btns | inObj.ctxPassMask) & KICK_BUTTONS;
+  if (attacking && (kicks & ~st.lastKickButtons)) {
+    st.latchedBasis = null;
+    st.ticksLeft = 0;
+  }
+  st.lastKickButtons = kicks;
 
   let moveBasis = liveBasis;
   if (st.ticksLeft > 0 && st.latchedBasis) {
@@ -4158,13 +4333,15 @@ function updateHudPromptStrip(packed) {
   hudPromptCacheKey = key;
   const resolved = [{ slot: 0, ctx, family }];
   if (local) resolved.push({ slot: 1, ctx: otherCtx, family: otherFamily });
-  strip.innerHTML = "";
-  for (const r of resolved) {
+  const rows = resolved.map(r => {
+    const takingCorner = corner && r.ctx === "attack";
+    const rowKey = `${local ? r.slot : "solo"}|${r.family}|${r.ctx}|${takingCorner}`;
+    const cached = hudPromptRows.get(rowKey);
+    if (cached) return cached;
     const row = document.createElement("div");
     row.className = `hud-prompt-row hud-prompt-${r.ctx}`;
     const tag = document.createElement("span");
     tag.className = "hud-prompt-tag";
-    const takingCorner = corner && r.ctx === "attack";
     tag.textContent = `${local ? `P${r.slot + 1} ` : ""}${takingCorner ? "CORNER" : r.ctx === "attack" ? "ATTACK" : "DEFEND"}`;
     row.appendChild(tag);
     const bindings = controlProfile.attack;
@@ -4187,8 +4364,10 @@ function updateHudPromptStrip(packed) {
       item.appendChild(l);
       row.appendChild(item);
     }
-    strip.appendChild(row);
-  }
+    hudPromptRows.set(rowKey, row);
+    return row;
+  });
+  strip.replaceChildren(...rows);
   strip.hidden = false;
 }
 
@@ -4231,7 +4410,10 @@ function resetSimInterpState() {
   // Do not replay that wall time as a burst of catch-up ticks at kickoff.
   lastLoopMs = performance.now();
   simAccumMs = 0;
+  deferredTicks = 0;
+  previousFaceButtons = 0;
   for (const st of camBasisLatch) {
+    st.lastKickButtons = 0;
     st.prevKey = "rail";
     st.prevBasis = null;
     st.lastX = st.lastY = 0;
@@ -4253,7 +4435,8 @@ function resetSimInterpState() {
 // sim steps as it took (up to MAX_SIM_STEPS_PER_FRAME, within SIM_CATCHUP_BUDGET_MS of work). A gap of
 // more than a second is the tab having been suspended, not a slow frame, and is not played back.
 const MAX_SIM_STEPS_PER_FRAME = 60;
-const SIM_CATCHUP_BUDGET_MS = 150;
+// Reserve time for drawing and the newest input in a 16.7 ms display frame.
+const SIM_CATCHUP_BUDGET_MS = 6;
 // A nominal 60 Hz Chrome clock advances by 16,666 us. Allow its drift
 // plus a small scheduling wobble, keeping the full signed time debt.
 // Sub-tick refreshes only need rounding tolerance (e.g. 8.3 + 8.3 ms).
@@ -4278,6 +4461,7 @@ function mainLoop(nowMs) {
 }
 
 function runFrame(nowMs) {
+  const wasPaused = paused;
   const rawDelta = Math.max(0, nowMs - lastLoopMs);
   if (currentScreen === "match" && !paused && rawDelta > 25 && rawDelta <= FRAME_GAP_IS_SUSPEND_MS) {
     longestGapMs = Math.max(longestGapMs, rawDelta);
@@ -4310,11 +4494,13 @@ function runFrame(nowMs) {
           active: true,
           camMode,
           playbackRate: REPLAY_RATE,
+          seek: replaySeek,
           orbitAngle: replayCursor * 0.025 + 0.65,
         },
         replayFrame(idx0),
         rAlpha, false, nowMs
       );
+      replaySeek = false;
       replayCursor += (frameDelta / SIM_STEP_MS) * REPLAY_RATE;
       if (replayCursor >= replayCount) {
         replayCursor = 0;
@@ -4326,7 +4512,18 @@ function runFrame(nowMs) {
     let steps = 0;
     const stepStartMs = performance.now();
     if (!paused) {
-      simAccumMs += frameDelta;
+      // Gamepad resume is detected inside this frame, after measuring
+      // frameDelta. The elapsed interval still belongs to the pause.
+      simAccumMs += wasPaused ? 0 : frameDelta;
+      // Feed missed time through interpolation. A whole extra tick every
+      // refresh doubles movement at 60 Hz and never catches up at 30 Hz.
+      // Freeze recovery through release so held kicks keep their power.
+      if (stalled) deferredTicks = 0;
+      if (deferredTicks && !wasPaused && !previousFaceButtons && !isAttractMatch && currentScreen === "match") {
+        const recovered = Math.min(deferredTicks, frameDelta / (8 * SIM_STEP_MS), 0.25);
+        simAccumMs += recovered * SIM_STEP_MS;
+        deferredTicks -= recovered;
+      }
       // Rounded frame timestamps (16.6, 16.7, 16.7 ms) can otherwise
       // produce 0, 1, 2 ticks. Borrow only near the expected boundary
       // and keep the signed remainder so real clock drift is paid back.
@@ -4349,7 +4546,7 @@ function runFrame(nowMs) {
     // Advance simulation ticks at deterministic 60.0 Hz wall-clock pace
     if (isAttractMatch) {
       for (let s = 0; s < steps; s++) {
-        if (s >= 6 && performance.now() - stepStartMs > SIM_CATCHUP_BUDGET_MS) break;
+        if (s > 0 && performance.now() - stepStartMs > SIM_CATCHUP_BUDGET_MS) break;
         if (currSimPacked) prevSimPacked = currSimPacked;
         wasm.sim_tick(0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
         const sub = readPackedState();
@@ -4378,7 +4575,8 @@ function runFrame(nowMs) {
         for (let s = 0; s < steps; s++) {
           // If catch-up exhausts the budget, reserve the final step for
           // current input. Otherwise a tap can disappear before the next poll.
-          if (s >= 5 && s + 1 < steps && performance.now() - stepStartMs > SIM_CATCHUP_BUDGET_MS) {
+          if (s > 0 && s + 1 < steps && performance.now() - stepStartMs > SIM_CATCHUP_BUDGET_MS) {
+            deferredTicks = Math.min(MAX_SIM_STEPS_PER_FRAME, deferredTicks + steps - s - 1);
             steps = s + 1;
           }
           if (currSimPacked) prevSimPacked = currSimPacked;
@@ -4387,8 +4585,6 @@ function runFrame(nowMs) {
           // when its event was delivered after the rAF timestamp.
           const remaining = steps - s - 1;
           const deadline = remaining ? nowMs - simAccumMs - remaining * SIM_STEP_MS : Infinity;
-          sampleKeysThrough(deadline);
-          latchPadPresses(deadline);
           const ownerNow = currSimPacked ? currSimPacked[15] : -1;
           const effOwner = ownerNow === 0 || ownerNow === 1 ? ownerNow : lastKnownOwnerSide;
           const ppsNow = currSimPacked ? currSimPacked[6] : 0;
@@ -4399,16 +4595,19 @@ function runFrame(nowMs) {
           const homeAttacking = hasAuthoritativeCtx ? (holdWord & (1 << 24)) !== 0 : effOwner === 0;
           const awayAttacking = hasAuthoritativeCtx ? (holdWord & (1 << 25)) !== 0 : effOwner === 1;
 
+          sampleKeysThrough(deadline, sideMode === "away_vs_cpu" ? awayAttacking : homeAttacking,
+            sideMode === "local_2p" && awayAttacking);
+          latchPadPresses(deadline);
           engine3d.proSide = sideMode === "away_vs_cpu" ? 1 : 0;
           let hIn = { mx: 0, my: 0, ax: 0, ay: 0, btns: 0 };
           let aIn = { mx: 0, my: 0, ax: 0, ay: 0, btns: 0 };
           if (sideMode === "local_2p") {
-            hIn = projectInputToCameraBasis(samplePrimaryHumanInput(false, homeAttacking), 0);
-            aIn = projectInputToCameraBasis(sampleSecondaryHumanInput(awayAttacking), 1);
+            hIn = projectInputToCameraBasis(samplePrimaryHumanInput(false, homeAttacking), 0, homeAttacking);
+            aIn = projectInputToCameraBasis(sampleSecondaryHumanInput(awayAttacking), 1, awayAttacking);
           } else if (sideMode === "away_vs_cpu") {
-            aIn = projectInputToCameraBasis(samplePrimaryHumanInput(true, awayAttacking), 1);
+            aIn = projectInputToCameraBasis(samplePrimaryHumanInput(true, awayAttacking), 1, awayAttacking);
           } else if (sideMode === "home_vs_cpu") {
-            hIn = projectInputToCameraBasis(samplePrimaryHumanInput(true, homeAttacking), 0);
+            hIn = projectInputToCameraBasis(samplePrimaryHumanInput(true, homeAttacking), 0, homeAttacking);
           }
 
           // Two-Button: collapse shared pass-family presses into ONE latched bit from match context
@@ -4434,6 +4633,7 @@ function runFrame(nowMs) {
           const hBtns = ((hIn.btns & 0xffff) | (hReserved << 16)) >>> 0;
           const aBtns = ((aIn.btns & 0xffff) | (aReserved << 16)) >>> 0;
 
+          previousFaceButtons = (hBtns | aBtns) & 15;
           wasm.sim_tick(hIn.mx, hIn.my, hIn.ax, hIn.ay, hBtns, aIn.mx, aIn.my, aIn.ax, aIn.ay, aBtns);
           const subPacked = readPackedState();
           if (subPacked) {
@@ -4454,6 +4654,8 @@ function runFrame(nowMs) {
           if (subPacked && subPacked[17] > 0) {
             drainLiveMatchEvents(subPacked);
           }
+          // A rejected substitution emits no event. Release the unused model.
+          if ((hQueued | aQueued) & 0x8000) engine3d.discardSubstitute();
           releaseSampledKeys();
           for (const state of padEdges) {
             if (!state?.sample) continue;
@@ -4461,8 +4663,17 @@ function runFrame(nowMs) {
             state.shotDown = !state.repress && (state.sample.buttons[shoot] || state.pending.has(shoot));
             const deferred = state.repress && state.pending.has(state.repress);
             state.pending.clear();
-            if (deferred) state.pending.add(state.repress);
-            else state.kick = null;
+            if (state.nextPass) {
+              state.kick = state.nextPass;
+              state.pending.add(state.kick.key);
+              state.nextPass = null;
+            } else if (deferred) {
+              state.pending.add(state.repress);
+            } else {
+              state.kick = null;
+            }
+            state.heldAim = null;
+            state.fakeStart = null;
             state.repress = null;
             state.flick = null;
           }
@@ -4751,18 +4962,29 @@ async function saveActiveClubLineup() {
 // --- Parallel Season World Hub Sync ---
 
 // Never poll the season API or rebuild hundreds of fixture cards during play.
-async function fetchLiveSeason(world) {
+async function fetchLiveSeason(world, signal) {
   const url = `/api/worlds/${world}/sync-season?include_overview=true`;
-  const active = () => world === activeWorldId && ["season", "menu"].includes(currentScreen);
-  let response = await fetchWithDeadline(url, { method: "POST" }, 12000);
-  // A competing worker may already have committed this refresh. Read the
-  // winner once, without retrying any user action or polling during play.
-  if (response.status === 409 && active()) {
-    const error = await response.json();
-    if (error.code !== "world_revision_conflict" || !active()) return null;
-    response = await fetchWithDeadline(url, { method: "POST" }, 12000);
+  const active = () => !signal.aborted && world === activeWorldId && ["season", "menu"].includes(currentScreen);
+  // Keep cancellation connected through the response body, including
+  // when the server sends headers well before the full season arrives.
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  signal.addEventListener("abort", cancel, { once: true });
+  const timer = setTimeout(cancel, 12000);
+  try {
+    const opts = { method: "POST", signal: controller.signal };
+    let response = await fetch(url, opts);
+    // A competing worker may already have committed this refresh.
+    if (response.status === 409 && active()) {
+      const error = await response.json();
+      if (error.code !== "world_revision_conflict" || !active()) return null;
+      response = await fetch(url, opts);
+    }
+    return response.ok && active() ? await response.json() : null;
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", cancel);
   }
-  return response.ok && active() ? response.json() : null;
 }
 
 async function refreshLiveSeason() {
@@ -4776,8 +4998,11 @@ async function refreshLiveSeason() {
       const revision = ++overviewRevision;
       if (!feedStatus) status.textContent = "Checking Premier League fixtures…";
       if (!feedRequest) {
-        feedRequest = fetchLiveSeason(world)
-          .catch(() => null).finally(() => { feedRequest = null; });
+        const { signal } = seasonReads;
+        feedRequest = fetchLiveSeason(world, signal)
+          .catch(() => null).finally(() => {
+            if (!signal.aborted) feedRequest = null;
+          });
       }
       const result = await feedRequest;
       if (world !== activeWorldId || !["season", "menu"].includes(currentScreen)) return;
@@ -4811,13 +5036,6 @@ function canPlayOfficial(fx) {
   return ["open", "scheduled"].includes(fx.state) &&
     (!fx.window_open_utc || now >= Date.parse(fx.window_open_utc)) &&
     (!fx.window_close_utc || now <= Date.parse(fx.window_close_utc));
-}
-
-async function refreshWorldsDropdown() {
-  const res = await fetch("/api/worlds");
-  if (!res.ok) return;
-  const data = await res.json();
-  renderWorldsDropdown(data.worlds);
 }
 
 function renderWorldsDropdown(worlds) {
@@ -4873,9 +5091,9 @@ function buildFixtureCardElement(fx) {
 
   const resultsOnly = activeCompFilter === "results" && !isCup;
   if (resultsOnly) {
-    scoreText = live ? live.score.join(" - ") : `${fx.real_home_goals} - ${fx.real_away_goals}`;
+    scoreText = live ? (live.score?.join(" - ") ?? "—") : `${fx.real_home_goals} - ${fx.real_away_goals}`;
   }
-  const realNote = live
+  const realNote = live?.score
     ? `Real ${live.state} · ${live.score.join("-")}`
     : fx.real_home_goals !== null && fx.real_away_goals !== null
       ? `Real Football: ${fx.real_home_goals}-${fx.real_away_goals}`
@@ -4890,9 +5108,7 @@ function buildFixtureCardElement(fx) {
         : "Verified"
       : postponed ? "Awaiting new date" : live ? "Awaiting confirmation" : fx.result_source === "imported" ? "Awaiting result" : "Outside playing window"
   }</span>`;
-  if (resultsOnly) {
-    actionHtml = "<span>Premier League</span>";
-  } else if (isPlayable) {
+  if (isPlayable && !resultsOnly) {
     actionHtml = `<button class="console-btn console-btn-primary btn-play-fx" type="button" style="font-size:14px;padding:6px 14px">
       ${fx.state === "in_session" ? "RESUME MATCH ▶" : "PLAY OFFICIAL ▶"}
     </button>`;
@@ -4904,22 +5120,24 @@ function buildFixtureCardElement(fx) {
 
   const card = document.createElement("div");
   card.className = `fixture-card${isCup ? " cup-card" : ""}`;
+  const resultStatus = !live ? "Final" : live.state === "live" ? "Live"
+    : live.score ? "Provisional" : "Awaiting score";
+  const header = resultsOnly
+    ? `<time datetime="${fx.kickoff_utc}">${fx.kickoff_utc.slice(0, 10)}</time><span>${resultStatus}</span>`
+    : `<span>${stageBadge} · ${fx.state.toUpperCase()}</span>
+       <span class="fx-source ${srcClass}">${fx.result_source.replace(/_/g, " ")}</span>`;
   card.innerHTML = `
-    <div class="fx-top">
-      <span>${stageBadge} · ${resultsOnly ? (live?.state || "final").toUpperCase() : fx.state.toUpperCase()}</span>
-      <span class="fx-source ${srcClass}">${resultsOnly ? "REAL" : fx.result_source.replace(/_/g, " ")}</span>
-    </div>
+    <div class="fx-top">${header}</div>
     <div class="fx-mid">
       <span>${fx.home_club.name}</span>
       <span class="fx-score-box">${scoreText}</span>
       <span>${fx.away_club.name}</span>
     </div>
-    <div class="fx-bottom">
-      <span>${resultsOnly ? (live ? "Awaiting confirmation" : "Confirmed") : realNote}</span>
-      ${actionHtml}
-    </div>
+    ${resultsOnly ? "" : `<div class="fx-bottom"><span>${realNote}</span>${actionHtml}</div>`}
   `;
 
+  addClubCrest(card.querySelector(".fx-mid > :first-child"), fx.home_club.club_id || fx.home_club_id);
+  addClubCrest(card.querySelector(".fx-mid > :last-child"), fx.away_club.club_id || fx.away_club_id);
   const playBtn = card.querySelector(".btn-play-fx");
   if (playBtn) {
     playBtn.addEventListener("click", () => {
@@ -4996,15 +5214,27 @@ function renderFixtureList(data) {
 }
 
 async function refreshWorldOverview() {
+  if (currentScreen === "match") return;
   const revision = ++overviewRevision;
   const world = activeWorldId;
-  await refreshWorldsDropdown();
-  const res = await fetch(`/api/worlds/${encodeURIComponent(world)}/overview`);
-  if (!res.ok) throw new Error("Season overview unavailable");
-  if (currentScreen === "match") return;
-  const data = await res.json();
-  if (revision !== overviewRevision || world !== activeWorldId || currentScreen === "match") return;
-  renderWorldOverview(data);
+  const { signal } = seasonReads;
+  const stale = () => signal.aborted || revision !== overviewRevision || world !== activeWorldId;
+  try {
+    const list = await fetch("/api/worlds", { signal });
+    if (stale()) return;
+    if (list.ok) {
+      const data = await list.json();
+      if (!stale()) renderWorldsDropdown(data.worlds);
+    }
+    if (stale()) return;
+    const res = await fetch(`/api/worlds/${encodeURIComponent(world)}/overview`, { signal });
+    if (stale()) return;
+    if (!res.ok) throw new Error("Season overview unavailable");
+    const data = await res.json();
+    if (!stale()) renderWorldOverview(data);
+  } catch (err) {
+    if (!stale()) throw err;
+  }
 }
 
 const leagueView = document.getElementById("league-view");
@@ -5169,7 +5399,13 @@ function renderWorldOverview(data) {
         : nextPlayable.stage === "cup_final"
           ? "FA Parallel Cup Final"
           : `Premier League · Round ${nextPlayable.round}`;
-    hubMatchup.textContent = `${nextPlayable.home_club.short_name} vs ${nextPlayable.away_club.short_name}`;
+    const home = document.createElement("span");
+    const away = document.createElement("span");
+    home.textContent = nextPlayable.home_club.short_name;
+    away.textContent = nextPlayable.away_club.short_name;
+    addClubCrest(home, nextPlayable.home_club.club_id || nextPlayable.home_club_id);
+    addClubCrest(away, nextPlayable.away_club.club_id || nextPlayable.away_club_id);
+    hubMatchup.replaceChildren(home, " vs ", away);
     hubMeta.textContent = `${stg} · ${nextPlayable.result_source.replace(/_/g, " ").toUpperCase()}`;
     hubPlayBtn.disabled = false;
     hubPlayBtn.onclick = () => {
@@ -5224,6 +5460,9 @@ function renderWorldOverview(data) {
     }
   }
   miniTbody.innerHTML = miniRows.join("");
+  const visibleClubs = topSix.concat(extraRep);
+  miniTbody.querySelectorAll("td:nth-child(2) strong").forEach((label, index) =>
+    addClubCrest(label, visibleClubs[index].club_id));
 
   if (currentScreen !== "season") {
     if (currentScreen === "prematch") renderPreMatchScreen();
@@ -5272,6 +5511,8 @@ function renderWorldOverview(data) {
     })
     .join("");
 
+  data.standings.forEach((r, index) => addClubCrest(stBody.rows[index].cells[1].firstElementChild, r.club_id));
+
   const realBody = document.getElementById("real-standings");
   realBody.replaceChildren();
   for (const r of data.real_standings || []) {
@@ -5279,6 +5520,7 @@ function renderWorldOverview(data) {
     for (const value of [r.position, r.club_name, r.played, r.won, r.drawn, r.lost, r.gf, r.ga, r.gd, r.points]) {
       row.insertCell().textContent = value;
     }
+    addClubCrest(row.cells[1], r.club_id);
   }
   leagueView.disabled = !data.real_standings?.length;
   if (leagueView.disabled) leagueView.value = "parallel";
@@ -5574,6 +5816,7 @@ document.querySelectorAll(".comp-pill").forEach((pill) => {
 
 document.getElementById("world-select").addEventListener("change", (ev) => {
   activeWorldId = ev.currentTarget.value;
+  recoverOfficialResults();
   Object.keys(draftLineups).forEach((k) => delete draftLineups[k]);
   refreshLiveSeason();
 });
@@ -5918,6 +6161,7 @@ document.getElementById("btn-pause-quit").addEventListener("click", () => {
 
 document.getElementById("replay-scrub").addEventListener("input", (ev) => {
   replayCursor = parseFloat(ev.currentTarget.value) || 0;
+  replaySeek = true;
 });
 document.getElementById("btn-replay-cam").addEventListener("click", (ev) => {
   replayCamIdx = (replayCamIdx + 1) % REPLAY_CAM_MODES.length;
@@ -5959,30 +6203,27 @@ async function fetchWasmBytes(onProgress) {
 async function bootGame() {
   syncControlSettingsUi();
   updateGamepadBadges();
-  const stamp = document.getElementById("build-stamp");
-  const stampBase = BUILD_ID ? `BUILD ${BUILD_ID}` : "BUILD (unstamped)";
-  if (stamp) stamp.textContent = stampBase;
-  // The stamp also says when the picture has been lightened to keep the pace of play.
-  // and shows the frame rate whenever it is below the display's usual 60 (always with ?perf=1).
   const query = new URLSearchParams(window.location.search);
-  const alwaysPerf = query.get("perf") === "1";
-  let qualityLabel = "";
-  const paintStamp = () => {
-    if (!stamp) return;
-    const fps = engine3d.frameMs > 0 ? Math.round(1000 / engine3d.frameMs) : 0;
-    let text = stampBase;
-    if (qualityLabel) text += ` · GRAPHICS ${qualityLabel}`;
-    if (fps > 0 && (alwaysPerf || fps < 50)) text += ` · ${fps} FPS`;
-    if (alwaysPerf && currentScreen === "match") {
-      text += ` · ${lateFrames} GAPS >25ms · MAX ${Math.round(longestGapMs)}ms`;
-    }
-    if (stamp.textContent !== text) stamp.textContent = text;
-  };
-  engine3d.onQualityChange = (level, label) => {
-    qualityLabel = level > 0 ? label : "";
+  if (query.get("perf") === "1") {
+    const stamp = document.getElementById("build-stamp");
+    const paintStamp = () => {
+      const fps = engine3d.frameMs > 0 ? Math.round(1000 / engine3d.frameMs) : 0;
+      const lines = [BUILD_ID, qualityLabel, fps && `${fps} fps`];
+      if (currentScreen === "match") {
+        lines.push(`${lateFrames} gaps over 25 ms`, `Longest gap ${Math.round(longestGapMs)} ms`);
+      }
+      const text = lines.filter(Boolean).join("\n");
+      if (stamp.textContent !== text) stamp.textContent = text;
+    };
+    let qualityLabel = "";
+    engine3d.onQualityChange = (level, label) => {
+      qualityLabel = level > 0 ? label : "";
+      paintStamp();
+    };
+    stamp.hidden = false;
     paintStamp();
-  };
-  setInterval(paintStamp, 1000);
+    setInterval(paintStamp, 1000);
+  }
   const gfx = query.get("gfx");
   if (gfx === "high" || gfx === "low") engine3d.setQualityMode(gfx);
   else if (engine3d.softwareGL) engine3d.setQualityLevel(QUALITY_LEVELS.length - 1);
@@ -6003,10 +6244,10 @@ async function bootGame() {
     });
     titlePill.textContent = "STARTING MATCH ENGINE…";
     const { instance } = await WebAssembly.instantiate(bytes, {});
-    // Compile the open-play WASM paths once during startup. The first
+    // Compile the 5v5 open-play paths once during startup. The first
     // snapshot initialization replaces this throwaway session and its log.
     const sim = instance.exports;
-    if (sim.sim_init_preset(1, 1, 0, 60, 0, 2)) {
+    if (sim.sim_init_preset(0, 1, 0, 60, 0, 3)) {
       sim.sim_tick(0, 0, 0, 0, BTN_PASS, 0, 0, 0, 0, 0);
       sim.sim_auto_step(3);
     }

@@ -613,3 +613,40 @@ def test_official_finish_on_cold_workers_ignores_false_score_and_retry(monkeypat
     finally:
         with psycopg.connect(url) as db:
             db.execute("DELETE FROM psfc_world_snapshot WHERE name=%s", ("preview/" + branch,))
+
+
+def test_verifier_timeout_keeps_official_result_retryable(monkeypatch):
+    from unittest.mock import Mock
+    from psfc_host.match import validator, wasm_verifier
+
+    client = TestClient(create_app(db_path=":memory:"))
+    opened = client.post("/api/fixtures/fix-mw23-mun-liv/sessions", json={
+        "actor_id": "part-alex", "format_name": "5v5", "half_duration_ticks": 120,
+    }).json()
+    endpoint = f"/api/sessions/{opened['session_id']}/complete"
+    log = _simulate_frames_for_snapshot(opened["snapshot"])
+    monkeypatch.setattr(validator, "resolve_replay_binary", Mock(side_effect=FileNotFoundError))
+    with monkeypatch.context() as patch:
+        clock = Mock()
+        clock.monotonic.side_effect = [0, 31]
+        patch.setattr(wasm_verifier, "time", clock)
+        response = client.post(endpoint, json=log)
+        assert response.status_code == 503, response.text
+
+    with monkeypatch.context() as patch:
+        patch.setattr(validator, "resolve_replay_binary", lambda: Path("psfc-replay"))
+        patch.setattr(subprocess, "run", Mock(side_effect=subprocess.TimeoutExpired("verify", 15)))
+        assert client.post(endpoint, json=log).status_code == 503
+        for code, stdout in [(-9, ""), (101, ""), (0, "{"), (0, "{}"), (0, '{"hash_verified":true}')]:
+            patch.setattr(subprocess, "run", Mock(return_value=subprocess.CompletedProcess(
+                ["verify"], code, stdout=stdout, stderr=""
+            )))
+            response = client.post(endpoint, json=log)
+            assert response.status_code == 503, (code, stdout, response.text)
+
+    damaged = {**log, "claimed_final_hash_hex": "bad"}
+    assert client.post(endpoint, json=damaged).status_code == 422
+    saved = client.post(endpoint, json=log).json()
+    assert not saved["idempotent_duplicate"]
+    assert saved["accepted_result"]["final_hash_hex"] == log["claimed_final_hash_hex"]
+    assert client.post(endpoint, json=log).json()["idempotent_duplicate"]

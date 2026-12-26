@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { Quaternion, Euler, Vector3 } from "../vendor/three.module.js";
-import { damp, dampQ, damp3 } from "../vendor/webgl-extras.module.js";
-import { dampBone, dampLimbTarget, dampScalar } from "../bone_motion.js";
+import { Group, Quaternion, Euler, Vector3 } from "../vendor/three.module.js";
+import { damp, dampAngle, dampQ, damp3 } from "../vendor/webgl-extras.module.js";
+import { TurfPlane, dampBone, dampFacing, dampLimbTarget, dampScalar } from "../bone_motion.js";
 
 test("irregular frames, abrupt turns and opposite quaternion signs preserve the reference pose", () => {
   const reference = new Quaternion(), bone = new Quaternion(), goal = new Quaternion();
@@ -45,6 +45,53 @@ test("abrupt changes and skipped frames keep the nine pose channels independent"
       damp(reference, String(n), target, time, dt);
       values[n] = dampScalar(values[n], target, velocity, n, time, dt);
       assert.ok(Math.abs(reference[n] - values[n]) < 1e-12, `channel ${n}, frame ${i}`);
+    }
+  }
+});
+
+test("limited turns match the previous facing spring across wraparound and late frames", () => {
+  for (const [time, rate] of [[0.038, 13], [0.074, 10]]) {
+    const ref = { yaw: 0 }, velocity = new Float64Array(1);
+    let yaw = 0;
+    for (let i = 0; i < 1200; i++) {
+      const dt = [1/120, 1/60, 0.05, 0.002, 1/40][i % 5];
+      const target = i % 40 === 0 ? -Math.PI : Math.sin(i / 15) * 4;
+      dampAngle(ref, "yaw", target, time, dt, rate);
+      yaw = dampFacing(yaw, target, velocity, 0, time, dt, rate);
+      assert.ok(Math.abs(ref.yaw - yaw) < 1e-12, "frame " + i);
+    }
+  }
+});
+
+test("turf correction preserves planted contacts and never pulls airborne limbs down", () => {
+  const root = new Group(), body = new Group(), plane = new TurfPlane();
+  root.add(body);
+  for (const roll of [-1.4, -0.42, 0, 0.38, 1.4]) {
+    for (const yaw of [0, Math.PI / 2, -2.24, Math.PI]) {
+      for (const jump of [0, 0.49]) {
+        root.position.set(21, -0.025, -14);
+        root.rotation.y = yaw;
+        body.scale.set(1.12, 0.91, 0.94);
+        body.rotation.z = roll;
+        body.position.y = jump;
+        plane.update(root, body);
+        for (const x of [-0.53, 0.4]) {
+          for (const floor of [0.046, 0.056, 0.09]) {
+            if (Math.cos(roll) > 0.25) {
+              const planted = new Vector3(x, plane.minimum(x, floor), 0.2);
+              assert.ok(Math.abs(body.localToWorld(planted).y - floor) < 1e-12);
+            }
+            for (const y of [-0.5, 0.04, 1.2]) {
+              const point = new Vector3(x, y, -0.27);
+              const expected = body.localToWorld(point.clone());
+              assert.ok(Math.abs(plane.height(point) - expected.y) < 1e-12);
+              assert.equal(plane.lift(point, floor), expected.y < floor);
+              expected.y = Math.max(expected.y, floor);
+              assert.ok(body.localToWorld(point).distanceTo(expected) < 1e-12);
+            }
+          }
+        }
+      }
     }
   }
 });

@@ -145,8 +145,14 @@ def project_standings(
         row["points"] += points
         return points, result[0].upper()
 
+    # Form follows the fixture calendar even when results arrive late or
+    # a correction supersedes an older score at the end of the ledger.
+    kickoffs = {}
     # Each reference score is recorded once, either at creation or after full time.
     for ev in events:
+        if ev["type"] in ("fixture_created", "fixture_rescheduled"):
+            fixture = ev["payload"]
+            kickoffs[fixture["fixture_id"]] = fixture.get("kickoff_utc") or ""
         if ev["type"] in ("fixture_created", "real_result_recorded"):
             pl = ev["payload"]
             if pl.get("stage", "league") != "league":
@@ -161,6 +167,7 @@ def project_standings(
 
     # Accumulate Parallel Season league outcomes
     league_outcomes = [o for o in outcomes.values() if o.get("stage", "league") == "league"]
+    league_outcomes.sort(key=lambda out: kickoffs.get(out["fixture_id"], ""))
     for out in league_outcomes:
         hc = out["home_club_id"]
         ac = out["away_club_id"]

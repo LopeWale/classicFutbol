@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 import secrets
+import subprocess
 from pathlib import Path
 from urllib.parse import quote
 from typing import Any
@@ -24,6 +25,7 @@ from psfc_host.community.cartridge import CartridgeSyncService
 from psfc_host.competition.engine import CompetitionEngine
 from psfc_host.ingest.adapters import ProviderFeedAdapter
 from psfc_host.ingest.premier_league import SeasonSync
+from psfc_host.ingest.club_crests import ClubCrests
 from psfc_host.ingest.football_updates import FEEDS, FootballUpdates
 from psfc_host.ingest.proposal_gate import ProposalGate
 from psfc_host.ledger.projections import project_player_stats, project_real_player_stats, project_standings
@@ -33,6 +35,7 @@ from psfc_host.match.lobby import OnlineLobbyService
 from psfc_host.match.relay import MatchInputRelayRecorder
 from psfc_host.match.validator import (
     MatchSessionService,
+    ReplayUnavailable,
     ReplayValidationError,
     resolve_replay_binary,
 )
@@ -357,7 +360,7 @@ def create_app(
 
         @app.middleware("http")
         async def persistent_world(request, call_next):
-            if not request.url.path.startswith("/api/") or request.url.path in ("/api/health", "/api/build", "/api/football-updates"):
+            if not request.url.path.startswith("/api/") or request.url.path in ("/api/health", "/api/build", "/api/football-updates", "/api/club-crests"):
                 return await call_next(request)
             token = state_holder.current.set({})
             store = None
@@ -490,6 +493,12 @@ def create_app(
     def get_proposals(world_id: str) -> dict[str, Any]:
         gate: ProposalGate = state_holder["gate"]
         return {"world_id": world_id, "proposals": gate.list_proposals(world_id)}
+
+    crests = ClubCrests()
+
+    @app.get("/api/club-crests")
+    def club_crests() -> dict[str, int]:
+        return crests.get()
 
     football_updates = FootballUpdates()
 
@@ -755,6 +764,11 @@ def create_app(
             )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except (TimeoutError, subprocess.TimeoutExpired) as exc:
+            # A 422 tells the browser to discard its only copy of the finished match.
+            raise HTTPException(status_code=503, detail="Match verification timed out. Retry saving.") from exc
+        except ReplayUnavailable as exc:
+            raise HTTPException(status_code=503, detail="Match verification unavailable. Retry saving.") from exc
         except ReplayValidationError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         except ValueError as exc:

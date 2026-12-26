@@ -1,6 +1,9 @@
 """Public updates must stay independent of the playable season."""
 import io
 import json
+from http.client import IncompleteRead
+
+import pytest
 
 from fastapi.testclient import TestClient
 
@@ -49,7 +52,8 @@ def test_reject_untrusted_feeds_and_links(monkeypatch):
     assert [item["url"] for item in articles] == ["https://www.espn.com/soccer/"]
 
 
-def test_cup_failure_does_not_erase_fixtures_or_change_the_parallel_draw(monkeypatch):
+@pytest.mark.parametrize("failure", [TimeoutError(), IncompleteRead(b"partial")])
+def test_cup_failure_does_not_erase_fixtures_or_change_the_parallel_draw(monkeypatch, failure):
     match = {
         "date": "2027-01-08T19:30Z", "season": {"slug": "third-round"},
         "status": {"type": {"state": "post", "shortDetail": "FT"}},
@@ -62,7 +66,7 @@ def test_cup_failure_does_not_erase_fixtures_or_change_the_parallel_draw(monkeyp
     def read(url, timeout):
         calls.append(url)
         if len(calls) > 1:
-            raise TimeoutError()
+            raise failure
         return io.BytesIO(json.dumps({"events": [
             match, {}, {**match, "competitions": []}, {**match, "date": "2027-02-01T01:00Z"},
         ]}).encode())

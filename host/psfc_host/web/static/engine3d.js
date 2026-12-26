@@ -4,7 +4,7 @@
 //    18-bone skeleton, one physically based material and one per-player texture atlas) with
 //    7.5-head adult proportions & FIFA 11 Personality+ somatotypes.
 // 2. Modern WebGL Stack:
-//    - maath/easing (damp, damp3, dampAngle) for frame-rate-independent SmoothDamp
+//    - maath/easing (damp, damp3) for frame-rate-independent SmoothDamp
 //      camera framing and shortest-arc quaternion skeletal blending (zero pose popping).
 //    - RoomEnvironment + PMREMGenerator physically-based stadium image-based lighting (IBL).
 //    - pmndrs/postprocessing single-pass EffectComposer (SMAA + Floodlight Bloom + Vignette + ACES).
@@ -14,8 +14,8 @@
 // 4. Zoomed-out EA FIFA 10–12 Tele Broadcast & Co-Op gantry cameras + live user zoom control.
 
 import * as THREE from "./vendor/three.module.js";
-import { dampBone, dampLimbTarget, dampScalar } from "./bone_motion.js";
-import { SoftwareBroadcast, usesSoftwareGL } from "./software_broadcast.js";
+import { TurfPlane, dampBone, dampFacing, dampLimbTarget, dampScalar } from "./bone_motion.js";
+import { LONG_FRAME_MS, SoftwareBroadcast, usesSoftwareGL } from "./software_broadcast.js";
 import {
   BloomEffect,
   EffectComposer,
@@ -29,7 +29,6 @@ import {
   createNoise2D,
   damp,
   damp3,
-  dampAngle,
 } from "./vendor/webgl-extras.module.js";
 import {
   SOLE_HEIGHT,
@@ -1211,6 +1210,8 @@ const GETUP_RECOVER_S = 0.5; // dive / tumble get-up blend window
 // Fraction of leg-IK quaternion smoothing removed while a foot is pinned. Measured 0.5 / 0.8: less
 // pinned slip but knee angular-accel p95 +45..70%, so it stays 0 (only the foot-goal damp is bypassed).
 const FOOT_PIN_IK_BYPASS = 0.0;
+// A strike holds one anchor through contact, outside the alternating gait.
+const KICK_PLANT_IK_BYPASS = 0.55;
 const TOE_OFF_START_U = 0.6; // stance fraction where the heel starts to rise (was 0.72)
 const HERMITE_CONSISTENCY_MS = 0.6; // |dx/h - v1| above this -> displacement not velocity-driven
 const HERMITE_MAX_DV_MS = 6.0; // per-tick velocity change above this -> impact, use lerp
@@ -1588,41 +1589,13 @@ function bodyToWorldSpace(bx, by, bz, actor, outVec) {
   return outVec;
 }
 
-const _vFloorWorldTmp = new THREE.Vector3();
-
-/**
- * Computes the minimum `bodyScaleGroup` local `Y` at local lateral offset `bx` such that
- * the resulting 3D world-space `Y` is at least `minWorldY` under `bodyScaleGroup.rotation.z`
- * (bank roll), `bodyScaleGroup.scale`, `bodyScaleGroup.position.y` (`smoothJumpY`), and `root.position.y`.
- */
 function minBodyYForWorldFloor(bx, minWorldY, actor) {
-  if (!actor) return minWorldY;
-  const sc = actor.bodyScaleGroup.scale;
-  const sx = Math.max(0.5, sc.x);
-  const sy = Math.max(0.5, sc.y);
-  const roll = actor.bodyScaleGroup.rotation.z;
-  const cr = Math.max(0.25, Math.cos(roll));
-  const sr = Math.sin(roll);
-  return (
-    (minWorldY - actor.root.position.y - actor.bodyScaleGroup.position.y - bx * sx * sr) /
-    (sy * cr)
-  );
+  return actor ? actor.turfPlane.minimum(bx, minWorldY) : minWorldY;
 }
 
-/**
- * Clamps a `bodyScaleGroup` coordinate `posBS` against the 3D world-space floor plane `minWorldY`,
- * lifting only along world `+Y` (preserving exact world `(X, Z)` turf contact under bank roll).
- */
 function clampBodyPointWorldFloor(posBS, minWorldY, actor) {
-  if (!actor) {
-    if (posBS.y < minWorldY) posBS.y = minWorldY;
-    return posBS;
-  }
-  bodyToWorldSpace(posBS.x, posBS.y, posBS.z, actor, _vFloorWorldTmp);
-  if (_vFloorWorldTmp.y < minWorldY) {
-    worldToBodySpace(_vFloorWorldTmp.x, minWorldY, _vFloorWorldTmp.z, actor, posBS);
-  }
-  return posBS;
+  if (actor) actor.turfPlane.lift(posBS, minWorldY);
+  else if (posBS.y < minWorldY) posBS.y = minWorldY;
 }
 
 const _vDampPole = new THREE.Vector3();
@@ -1781,11 +1754,9 @@ function solveAndDampLegIK(
       _vKneePos.set(0, -UPPER_LEG_LEN, 0).applyQuaternion(_qHipWorld).add(_vHipPos);
       _qShinWorldInv.multiplyQuaternions(_qHipWorld, kneeBone.quaternion);
       _vEffTarget.set(0, -LOWER_LEG_LEN, 0).applyQuaternion(_qShinWorldInv).add(_vKneePos);
-      bodyToWorldSpace(_vEffTarget.x, _vEffTarget.y, _vEffTarget.z, actor, _vFloorWorldTmp);
-      if (_vFloorWorldTmp.y < minAnkleWorldY) {
+      if (actor.turfPlane.lift(_vEffTarget, minAnkleWorldY)) {
         _qFootWorld.multiplyQuaternions(_qShinWorldInv, ankleBone.quaternion);
         _vDampPole.set(0, 0, 1).applyQuaternion(_qHipWorld);
-        worldToBodySpace(_vFloorWorldTmp.x, minAnkleWorldY, _vFloorWorldTmp.z, actor, _vEffTarget);
         computeExactLegIKQuats(
           hipsBone,
           _vEffTarget,
@@ -1975,11 +1946,9 @@ function solveAndDampArmIK(
       _vKneePos.set(0, -UPPER_ARM_LEN, 0).applyQuaternion(_qShWorld).add(_vHipPos);
       _qForearmWorld.multiplyQuaternions(_qShWorld, elBone.quaternion);
       _vEffTarget.set(0, -LOWER_ARM_LEN, 0).applyQuaternion(_qForearmWorld).add(_vKneePos);
-      bodyToWorldSpace(_vEffTarget.x, _vEffTarget.y, _vEffTarget.z, actor, _vFloorWorldTmp);
-      if (_vFloorWorldTmp.y < minWristWorldY) {
+      if (actor.turfPlane.lift(_vEffTarget, minWristWorldY)) {
         _qWristWorld.multiplyQuaternions(_qForearmWorld, wristBone.quaternion);
         _vDampPole.set(0, 0, -1).applyQuaternion(_qShWorld);
-        worldToBodySpace(_vFloorWorldTmp.x, minWristWorldY, _vFloorWorldTmp.z, actor, _vEffTarget);
         computeExactArmIKQuats(
           chestWorldQuat,
           _vEffTarget,
@@ -2956,6 +2925,7 @@ function createFootballerActor(spec) {
   return {
     root,
     bodyScaleGroup,
+    turfPlane: new TurfPlane(),
     bones,
     gkFingersL,
     gkFingersR,
@@ -2985,14 +2955,14 @@ function createFootballerActor(spec) {
     pose: {
       wx: 0, wy: 0, vx: 0, vy: 0, axTick: 0, ayTick: 0, facingRad: 0, aimRad: null,
       action: 0, charge: 0, jumpZ: 0, jumpVel: 0, inWall: false, isThrowInTaker: false,
-      refSignal: 0, isControlled: false, isNextSwitch: false, isBallCarrier: false,
+      refSignal: 0, defending: false, supporting: false, isControlled: false, isNextSwitch: false, isBallCarrier: false,
       gkHoldTicks: 0, dribbleTouchCd: 0, kickKind: 0, kickFinesse: false, skillKind: 0,
       recentKickKind: 0, hasAuthoritativeKickCue: false, actionTicks: 0, actionDirRad: null,
       diveKind: 0, subTick: 1, simStepped: true, hasContactWord: false, contactWord: 0,
       ballX: 0, ballY: 0, ballZ: 0, ballVx: 0, ballVy: 0, ballVz: 0,
       oppDist: 99, oppWorldDx: 0, oppWorldDy: 0, celebrating: false, teleported: false,
     },
-    motionVelocity: new Float64Array(9),
+    motionVelocity: new Float64Array(10),
     smoothContactFull: 0,
     smoothLoco: 0,
     prevYielded: false,
@@ -3013,22 +2983,27 @@ function createFootballerActor(spec) {
     stridePhase: phaseSeed,
     prevAction: 0,
     prevCharge: 0,
+    preparingFirstTouch: false,
     prevJumpY: 0,
     jumpLeadLeg: 1,
     headerSnapTimer: 0,
     headerTurnYaw: 0,
     smoothHeaderIntent: 0,
     prevBallSpeed: 0,
+    prevBallX: 0, prevBallY: 0, prevBallZ: 0,
+    impactX: 0, impactZ: 0,
     prevWx: 0,
     prevWy: 0,
     hasPrevPos: false,
     kickSwingTimer: 0,
     throwFollowTimer: 0,
     activeKickFoot: -1,
+    skillSide: -1,
     lastKickKind: 1,
     lastKickFinesse: 0,
     lastKickRelYaw: 0,
     lastKickBallY: SOLE_HEIGHT + 0.06,
+    lowStrikeBlend: 0,
     smoothYaw: side === 0 ? Math.PI * 0.5 : -Math.PI * 0.5,
     smoothAccelFwd: 0,
     smoothAccelLat: 0,
@@ -3041,6 +3016,7 @@ function createFootballerActor(spec) {
     torsoRollSpring: { x: 0, v: 0 },
     armImpulseL: { x: 0, v: 0 },
     armImpulseR: { x: 0, v: 0 },
+    kickPlant: { side: 0, wx: 0, wz: 0 },
     footPinL: { active: false, wx: 0, wz: 0 },
     footPinR: { active: false, wx: 0, wz: 0 },
     footGoalL: new THREE.Vector3(isGk ? 0.16 : 0.102, SOLE_HEIGHT, 0.04),
@@ -3059,6 +3035,18 @@ const _elPoleR = new THREE.Vector3();
 
 const _tmpFootL = new THREE.Vector3();
 const _tmpFootR = new THREE.Vector3();
+// Scratch values for one actor, consumed synchronously by both IK passes.
+const _limbMotion = {
+  discontinuousMove: false, yawRate: 0, vFwd: 0, vLat: 0, speed: 0, speedNorm: 0,
+  locoWeight: 0, strafeRatio: 0, backBlend: 0, jostleWeight: 0, jDx: 0, jDy: 0, jDist: 0,
+  oppLocalFwd: 0, oppSideSign: 0, ballDistHoriz: 0, ballLocalX: 0, ballLocalZ: 0,
+  skillProgress: 0, strikeContact: false, pivotWeight: 0, midStance: 0, s: 0, gc: 0, gkAlert: 0,
+  gkHoldingBall: false, gkSpreadSave: false, guard: 0, stationaryFactor: 0, approach: 0,
+  chargeCockBlend: 0, throwCoil: 0, swingProgress: 0, whipArc: 0, armInertL: 0, armInertR: 0,
+  idleBreathe: 0, useLegacyDive: false, isGroundedSave: false, diveLatDir: 0, highDiveBlend: 0,
+  dvPhase: 0, dvU: 0, dvGetUpW: 0, dvKind: 0, airborneBlend: 0, jumpSnapW: 0, jumpCockW: 0,
+  jumpAscW: 0, jumpDescW: 0, jumpApexW: 0, ballWorldCenterY: 0,
+};
 const _tmpHandL = new THREE.Vector3();
 const _tmpHandR = new THREE.Vector3();
 const _palmNormL = new THREE.Vector3();
@@ -3307,7 +3295,6 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
     jumpVel = 0,
     inWall = false,
     isThrowInTaker = false,
-    refSignal = 0,
     isControlled,
     isNextSwitch = false,
     isBallCarrier = false,
@@ -3336,7 +3323,6 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
     oppDist = 99,
     oppWorldDx = 0,
     oppWorldDy = 0,
-    celebrating,
     teleported = false,
   } = state;
 
@@ -3346,7 +3332,24 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
   actor.prevWy = wy;
   actor.hasPrevPos = true;
   if (discontinuousMove) {
-    // Drop any impact and takeoff momentum left over before a cut.
+    // A restart, replay seek or first pose has no continuous motion history.
+    // Copying the IK targets alone leaves their springs moving next frame.
+    for (const point of [actor.footGoalL, actor.footGoalR, actor.handGoalL, actor.handGoalR]) {
+      point.limbVelocity?.fill(0);
+    }
+    for (const bone of actor.bones) bone?.quaternion.boneVelocity?.fill(0);
+    for (const spring of [actor.hipBobSpring, actor.torsoPitchSpring, actor.torsoRollSpring,
+                          actor.armImpulseL, actor.armImpulseR]) {
+      spring.x = spring.v = 0;
+    }
+    actor.saveStaleAction = -1;
+    actor.saveStaleCount = 0;
+    actor.prevAction = actor.prevCharge = 0;
+    actor.kickSwingTimer = actor.throwFollowTimer = 0;
+    actor.headerSnapTimer = actor.headerTurnYaw = actor.smoothHeaderIntent = 0;
+    actor.smoothAccelFwd = actor.smoothAccelLat = actor.smoothBankRoll = 0;
+    actor.smoothJumpY = jumpZ;
+    actor.smoothJumpVel = jumpVel;
     actor.motionVelocity.fill(0);
     actor.smoothContactFull = 0;
     actor.footPinL.active = false;
@@ -3355,7 +3358,7 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
 
   actor.root.position.set(wx, 0, wy);
 
-  // Frame-rate-independent shortest-arc facing yaw via maath.dampAngle
+  // Frame-rate-independent shortest-arc facing yaw
   const targetYaw = Math.PI * 0.5 - facingRad;
   const prevYaw = actor.smoothYaw;
   if (discontinuousMove) {
@@ -3364,10 +3367,8 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
     // SmoothDamp (critically damped, velocity-continuous). Peak angular acceleration on a facing
     // step scales with 1/smoothTime^2, so off-ball AI players use a slightly longer time than the
     // user-controlled player.
-    dampAngle(
-      actor,
-      "smoothYaw",
-      targetYaw,
+    actor.smoothYaw = dampFacing(
+      prevYaw, targetYaw, actor.motionVelocity, 9,
       isControlled ? YAW_SMOOTH_CTRL_S : YAW_SMOOTH_AI_S,
       dt,
       isControlled ? YAW_MAX_RATE_CTRL : YAW_MAX_RATE_AI
@@ -3378,12 +3379,22 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
     : wrapAngleRad(actor.smoothYaw - prevYaw) / Math.max(0.004, dt);
 
   // Skill-move choreography: finite single-turn Maradona Roulette (`skillKind === 1`) vs lateral body feints (`2..4`)!
-  const skillProgress =
-    action === 7 && actionTicks > 0 ? Math.max(0, Math.min(1, 1.0 - actionTicks / 16.0)) : 0;
+  // Match the simulation's 13-tick fake shot and 14-tick stick moves.
+  // Include the display fraction when the same tick is drawn twice.
+  const skillDuration = skillKind === 4 ? 13 : 14;
+  const skillProgress = action === 7 && actionTicks > 0
+    ? Math.max(0, Math.min(1, (skillDuration - actionTicks + subTick - 1) / skillDuration)) : 0;
   let spinExtra = 0;
   let skillRollExtra = 0;
   if (action === 7) {
-    const feintSign = actor.activeKickFoot || 1;
+    // The simulation immediately turns toward the exit. Read the lateral
+    // component in the player's starting stance and keep it through the turn.
+    if (actor.prevAction !== 7 || discontinuousMove) {
+      const angle = actionDirRad ?? facingRad;
+      const side = Math.cos(angle + prevYaw);
+      actor.skillSide = Math.abs(side) > 0.05 ? Math.sign(side) : actor.activeKickFoot;
+    }
+    const feintSign = actor.skillSide;
     if (skillKind === 1) {
       spinExtra = feintSign * smoothstep(0.0, 1.0, skillProgress) * Math.PI * 2;
     } else if (skillKind === 2) {
@@ -3494,9 +3505,6 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
   if (simStepped) actor.prevYielded = contactDriven && cYielded;
 
   // Jump takeoff lead-leg selection + Landing 2nd-Order Spring Impulses!
-  if (discontinuousMove) {
-    actor.smoothJumpVel = 0;
-  }
   if (!discontinuousMove && actor.prevJumpY <= 0.025 && jumpZ > 0.025) {
     actor.jumpLeadLeg = Math.sin(actor.stridePhase) >= 0 ? 1 : -1;
     actor.headerSnapTimer = 0;
@@ -3579,10 +3587,20 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
       ? wrapAngleRad(Math.PI * 0.5 - effAimRad - actor.smoothYaw)
       : Math.atan2(ballLocalX, Math.max(0.18, ballLocalZ));
 
-  // Latch Dynamic Left (+1) vs. Right (-1) Striking Foot & Kick Kind across Charge -> Follow-Through
-  if (charge > 0.02 && !isThrowInTaker) {
+  // The buffer can fill several metres before a diagonal pass arrives.
+  // Select the foot as the ball comes into reach, using its position
+  // relative to the moving receiver at the front of the stance.
+  const firstTouch = action === 0 && !isBallCarrier && kickKind > 0 && charge > 0
+    && ballDistHoriz < 1.75 && ballZ < 0.85 && jumpZ <= 0.1 && !isThrowInTaker;
+  if ((charge > 0.02 || firstTouch) && !isThrowInTaker) {
     const effKind = kickKind || actor.lastKickKind || 1;
-    if (actor.prevCharge <= 0.02) {
+    if (firstTouch && (!actor.preparingFirstTouch || discontinuousMove)) {
+      const relativeX = ballVx - vx, relativeZ = ballVy - vy;
+      const along = relativeX * fwdX + relativeZ * fwdZ;
+      const time = Math.abs(along) > 0.5 ? Math.max(0, Math.min(0.16, (0.30 - ballLocalZ) / along)) : 0;
+      const contactSide = ballLocalX + time * (relativeX * leftX + relativeZ * leftZ);
+      actor.activeKickFoot = contactSide >= 0.03 ? 1 : -1;
+    } else if (!firstTouch && actor.prevCharge <= 0.02) {
       if (effKind === 1) {
         // Inside-of-boot pass: open hip naturally on the ball side or opposite the cross-angle!
         actor.activeKickFoot =
@@ -3640,12 +3658,23 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
       // The strike cue marks ball departure. Its new position may already
       // be on the other side of the body. Keep the foot and contact height
       // chosen during the wind-up, including a pass across the body.
-      const woundUp = actor.prevAction === 1 && actor.prevCharge > 0.02;
+      const woundUp = (actor.prevAction === 1 && actor.prevCharge > 0.02)
+        || (actor.preparingFirstTouch && !discontinuousMove);
+      // Project the last reachable ball into the current stance. A skipped
+      // approach or replay seek can leave the previous sample out of reach.
+      const dx = actor.prevBallX - wx, dz = actor.prevBallY - wy;
+      const nearby = !discontinuousMove && dx * dx + dz * dz < 0.85 ** 2 && actor.prevBallZ < 0.85;
+      const contactX = nearby ? dx * leftX + dz * leftZ : ballLocalX;
+      const contactZ = nearby ? dx * fwdX + dz * fwdZ : ballLocalZ;
       if (!woundUp) {
-        actor.activeKickFoot = ballLocalX >= 0.03 ? 1 : -1;
+        actor.activeKickFoot = contactX >= 0.03 ? 1 : -1;
         actor.lastKickFinesse = 0;
-        actor.lastKickBallY = Math.max(SOLE_HEIGHT + 0.02, Math.min(0.74, ballZ + 0.075));
+        const height = nearby ? actor.prevBallZ : ballZ;
+        actor.lastKickBallY = Math.max(SOLE_HEIGHT + 0.02, Math.min(0.74, height + 0.075));
       }
+      const side = actor.activeKickFoot;
+      actor.impactX = side * Math.max(0.055, Math.min(0.37, side * contactX + 0.035));
+      actor.impactZ = Math.max(0.06, Math.min(0.48, contactZ - 0.11));
       // Keep the direction of the actual shot even after a late aim change.
       if (authoritativeStrike || !woundUp) {
         const bVelLocX = ballVx * leftX + ballVy * leftZ;
@@ -3657,6 +3686,10 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
           Math.min(0.92, Math.atan2(bVelLocX, Math.max(0.15, bVelLocZ)))
         );
       }
+      // A low drive follows through closer to the turf. Sample the launch
+      // once so a block or bounce cannot change a swing already in progress.
+      actor.lowStrikeBlend = actor.lastKickKind === 4 && actor.lastKickBallY < 0.38
+        ? 1 - smoothstep(1.4, 3.5, ballVz) : 0;
       // Start at contact, then follow through. Starting the entire swing
       // here used to put peak extension 140 ms after the ball left.
       actor.kickSwingTimer = 0.20;
@@ -3682,7 +3715,11 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
 
   actor.prevAction = action;
   actor.prevCharge = charge;
+  actor.preparingFirstTouch = firstTouch;
   actor.prevBallSpeed = ballSpeedHoriz;
+  actor.prevBallX = ballX;
+  actor.prevBallY = ballY;
+  actor.prevBallZ = ballZ;
   if (!strikeContact && actor.kickSwingTimer > 0) {
     actor.kickSwingTimer = Math.max(0, actor.kickSwingTimer - dt);
   }
@@ -3771,10 +3808,11 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
   // boot down before departure, including when a skipped frame shortens the swing.
   const toContact = action === 1 && (actionTicks & 128) ? actionTicks & 127 : 0;
   const approach = toContact ? smoothstep(0, 5, 5 - toContact + subTick) : 0;
-  const chargeCockBlend =
-    !isThrowInTaker && (action === 1 || (charge > 0.02 && ballDistHoriz < 1.75))
-      ? Math.min(1, smoothstep(0.02, 0.74, charge) * (0.56 + 0.44 * stationaryFactor))
-      : 0;
+  const preparation = firstTouch ? smoothstep(0, 0.9, 1.75 - ballDistHoriz) : 0;
+  const chargeCockBlend = !isThrowInTaker && (action === 1 || firstTouch)
+    ? Math.max(0.32 * preparation, smoothstep(0.02, 0.74, charge) *
+        (0.56 + 0.44 * stationaryFactor) * (firstTouch ? preparation : 1))
+    : 0;
   const throwCoil = isThrowInTaker ? smoothstep(0.0, 0.85, charge) : 0;
   const swingProgress = actor.kickSwingTimer > 0 ? 1.0 - actor.kickSwingTimer / 0.28 : -1;
   const whipArc = swingProgress >= 0 ? Math.sin(swingProgress * Math.PI) : 0;
@@ -3963,9 +4001,10 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
     }
   }
 
-  actor.smoothJumpY = dampScalar(actor.smoothJumpY, targetJumpLift, actor.motionVelocity, 5, 0.040, dt);
+  actor.smoothJumpY = discontinuousMove ? targetJumpLift : dampScalar(actor.smoothJumpY, targetJumpLift, actor.motionVelocity, 5, 0.040, dt);
   actor.smoothJumpVel = dampScalar(actor.smoothJumpVel, jumpVel, actor.motionVelocity, 6, 0.065, dt);
   actor.bodyScaleGroup.position.y = actor.smoothJumpY;
+  actor.turfPlane.update(actor.root, actor.bodyScaleGroup);
   const airborneBlend =
     action === SIM_ACTION_DIVING || action === SIM_ACTION_GETTING_UP ? 0 : smoothstep(0.05, 0.30, actor.smoothJumpY);
   const jumpAscent = airborneBlend > 0.02 ? smoothstep(0.25, 1.85, actor.smoothJumpVel) : 0;
@@ -4153,6 +4192,11 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
       spineRx += 0.20;
       spineRy = -0.22;
       spineRz = -0.10;
+    } else if (action === 7 && skillKind >= 2) {
+      const shift = Math.sin(skillProgress * Math.PI);
+      spineRx += (skillKind === 4 ? 0.12 : 0.06) * shift;
+      spineRy -= actor.skillSide * 0.16 * Math.sin(skillProgress * Math.PI * 2);
+      spineRz -= actor.skillSide * 0.08 * shift;
     } else if (chargeCockBlend > 0.01) {
       spineRy += actor.activeKickFoot * (0.22 - 0.30 * approach) * chargeCockBlend;
       spineRx += (actor.lastKickKind === 3 || actor.lastKickKind === 5 ? -0.06 : 0.04) * chargeCockBlend;
@@ -4191,11 +4235,11 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
     // Rise from the turf with a slower ease, never faster than the stand-up pace.
     targetHipY = actor.smoothHipY + Math.min(targetHipY - actor.smoothHipY, 2.4 * dt);
   }
-  actor.smoothHipY = dampScalar(actor.smoothHipY, targetHipY, actor.motionVelocity, 8, 0.042 + 0.10 * recoverW, dt);
+  actor.smoothHipY = discontinuousMove ? targetHipY : dampScalar(actor.smoothHipY, targetHipY, actor.motionVelocity, 8, 0.042 + 0.10 * recoverW, dt);
   hipsRz += idleShift * 0.035;
   bones[B_HIPS].position.set(idleShift * 0.014, actor.smoothHipY, 0);
-  const torsoSmooth = (headerSnapWeight > 0.3 ? 0.034 : 0.048) + 0.12 * recoverW;
-  dampBoneEuler(bones[B_HIPS], hipsRx, hipsRy, hipsRz, 0.048 + 0.12 * recoverW, dt);
+  const torsoSmooth = discontinuousMove ? 0 : (headerSnapWeight > 0.3 ? 0.034 : 0.048) + 0.12 * recoverW;
+  dampBoneEuler(bones[B_HIPS], hipsRx, hipsRy, hipsRz, discontinuousMove ? 0 : 0.048 + 0.12 * recoverW, dt);
   if (jostleShoulderRoll > 0 && action !== 3 && action !== 4 && action !== 5 && action !== 8) {
     // Shoulder into the contact (top of the chest rolls toward the other body; see the lean cap above).
     spineRz -= oppSideSign * jostleShoulderRoll * 0.4;
@@ -4248,7 +4292,7 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
     headPitchMin,
     Math.min(0.52, rawHeadPitch * 0.6 * (1 - headerSnapWeight * 0.7) + headerNod) * (1 - lookUp) - 0.1 * lookUp
   );
-  const neckSmooth = headerSnapWeight > 0.3 ? 0.032 : 0.065;
+  const neckSmooth = discontinuousMove ? 0 : headerSnapWeight > 0.3 ? 0.032 : 0.065;
 
   // Keep the head near level while the shoulder rolls into a contact (eyes stay on the ball).
   const neckRollComp =
@@ -4272,6 +4316,77 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
   const wristWorldFloorY = groundY + 0.046 * scaleY;
   const groundedContactBlend = 1.0 - smoothstep(0.005, 0.035, actor.smoothJumpY);
 
+  // Both limb solvers use this frame's body motion. Run legs first since
+  // the two chains share scratch vectors and the chest transform.
+  const motion = _limbMotion;
+  motion.discontinuousMove = discontinuousMove;
+  motion.yawRate = yawRate;
+  motion.vFwd = vFwd;
+  motion.vLat = vLat;
+  motion.speed = speed;
+  motion.speedNorm = speedNorm;
+  motion.locoWeight = locoWeight;
+  motion.strafeRatio = strafeRatio;
+  motion.backBlend = backBlend;
+  motion.jostleWeight = jostleWeight;
+  motion.jDx = jDx;
+  motion.jDy = jDy;
+  motion.jDist = jDist;
+  motion.oppLocalFwd = oppLocalFwd;
+  motion.oppSideSign = oppSideSign;
+  motion.ballDistHoriz = ballDistHoriz;
+  motion.ballLocalX = ballLocalX;
+  motion.ballLocalZ = ballLocalZ;
+  motion.skillProgress = skillProgress;
+  motion.strikeContact = strikeContact;
+  motion.pivotWeight = pivotWeight;
+  motion.midStance = midStance;
+  motion.s = s;
+  motion.gc = gc;
+  motion.gkAlert = gkAlert;
+  motion.gkHoldingBall = gkHoldingBall;
+  motion.gkSpreadSave = gkSpreadSave;
+  motion.guard = guard;
+  motion.stationaryFactor = stationaryFactor;
+  motion.approach = approach;
+  motion.chargeCockBlend = chargeCockBlend;
+  motion.throwCoil = throwCoil;
+  motion.swingProgress = swingProgress;
+  motion.whipArc = whipArc;
+  motion.armInertL = armInertL;
+  motion.armInertR = armInertR;
+  motion.idleBreathe = idleBreathe;
+  motion.useLegacyDive = useLegacyDive;
+  motion.isGroundedSave = isGroundedSave;
+  motion.diveLatDir = diveLatDir;
+  motion.highDiveBlend = highDiveBlend;
+  motion.dvPhase = dvPhase;
+  motion.dvU = dvU;
+  motion.dvGetUpW = dvGetUpW;
+  motion.dvKind = dvKind;
+  motion.airborneBlend = airborneBlend;
+  motion.jumpSnapW = jumpSnapW;
+  motion.jumpCockW = jumpCockW;
+  motion.jumpAscW = jumpAscW;
+  motion.jumpDescW = jumpDescW;
+  motion.jumpApexW = jumpApexW;
+  motion.ballWorldCenterY = ballWorldCenterY;
+  animateLegs(actor, state, dt, motion, ankleWorldFloorY, kneeWorldFloorY, groundedContactBlend);
+  animateArms(actor, state, dt, motion, wristWorldFloorY);
+}
+
+function animateLegs(actor, state, dt, motion, ankleWorldFloorY, kneeWorldFloorY, groundedContactBlend) {
+  const bones = actor.bones;
+  const {
+    action, inWall, isThrowInTaker, isBallCarrier, dribbleTouchCd, ballZ,
+  } = state;
+  const {
+    discontinuousMove, vFwd, vLat, speed, speedNorm, locoWeight, strafeRatio, ballDistHoriz,
+    ballLocalX, ballLocalZ, strikeContact, pivotWeight, gkAlert, gkSpreadSave, stationaryFactor,
+    approach, chargeCockBlend, throwCoil, swingProgress, whipArc, useLegacyDive, isGroundedSave,
+    diveLatDir, highDiveBlend, dvPhase, dvU, dvGetUpW, airborneBlend, jumpSnapW, jumpCockW,
+    jumpAscW, jumpDescW, jumpApexW,
+  } = motion;
   _dynPoleL.copy(_poleL);
   _dynPoleR.copy(_poleR);
   let pitchL = 0;
@@ -4285,6 +4400,9 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
   // smoothing, otherwise the damping lag drags the planted cleat along with the body (foot skate).
   let pinWL = 0;
   let pinWR = 0;
+  const plant = actor.kickPlant;
+  const priorSide = discontinuousMove ? 0 : plant.side;
+  plant.side = 0;
 
   if (action === 3) {
     // Turf-Clamped Slide Tackle: sweeping extended right cleat + tucked underneath left knee!
@@ -4492,8 +4610,10 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
     _dynPoleL.set(0.05 + kneeFlare, 0.18, 1.0).normalize();
     _dynPoleR.set(-0.05 - kneeFlare, 0.18, 1.0).normalize();
 
+    const skillStep = action === 7 && isBallCarrier && ballZ < 0.35 && ballDistHoriz < 0.95
+      && (state.skillKind === 2 || state.skillKind === 3 || state.skillKind === 4);
     const specialStance =
-      isThrowInTaker ||
+      skillStep || isThrowInTaker ||
       (inWall && speed < 0.3) ||
       action === 2 ||
       gkSpreadSave ||
@@ -4564,6 +4684,28 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
         _tmpFootL.set(0.13, minBodyYForWorldFloor(0.13, ankleWorldFloorY, actor) + 0.03, -0.50);
         pitchL = 0.56;
       }
+    } else if (skillStep) {
+      // Step over the ball, drag it under the sole, or check a backswing.
+      // Keep the supporting boot opposite the moving leg during the transfer.
+      const u = motion.skillProgress;
+      const side = actor.skillSide;
+      const roll = state.skillKind === 3;
+      const fake = state.skillKind === 4;
+      const blend = smoothstep(0, 0.32, u) * (1 - smoothstep(0.68, 1, u));
+      const arc = Math.sin(u * Math.PI);
+      const reach = Math.max(0.08, Math.min(0.42, ballLocalZ - 0.09));
+      const bx = Math.max(-0.18, Math.min(0.18, ballLocalX));
+      const sweep = (smoothstep(0.15, 0.85, u) - 0.5) * (roll ? 0.25 : 0.43);
+      const x = fake ? side * 0.14 : bx + side * sweep;
+      const z = fake ? -0.26 + smoothstep(0.33, 0.75, u) * 0.38 : reach + (roll ? 0 : 0.08 * arc);
+      const lift = fake ? 0.18 * (1 - smoothstep(0.4, 0.85, u)) : roll ? 0.22 : 0.29 * arc;
+      const moving = side > 0 ? _tmpFootL : _tmpFootR;
+      const support = side > 0 ? _tmpFootR : _tmpFootL;
+      moving.lerp(_auxVecA.set(x, minBodyYForWorldFloor(x, ankleWorldFloorY, actor) + lift, z), blend);
+      const supportX = -side * 0.19;
+      support.lerp(_auxVecA.set(supportX, minBodyYForWorldFloor(supportX, ankleWorldFloorY, actor), 0.03), blend);
+      if (side > 0) yawL = -0.28 * blend;
+      else yawR = 0.28 * blend;
     } else if (chargeCockBlend > 0.01) {
       // Active-Touch Dynamic L/R Kick Backswing + Planted Support Cleat!
       const kSign = actor.activeKickFoot;
@@ -4625,11 +4767,15 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
       const sDirZ = Math.cos(actor.lastKickRelYaw);
       const followLift = isInsidePass
         ? Math.min(0.24, actor.lastKickBallY * 0.65 + 0.08)
-        : Math.max(0.34, actor.lastKickBallY + 0.16);
+        : Math.max(0.34, actor.lastKickBallY + 0.16) - 0.15 * actor.lowStrikeBlend;
       const followSpan = isInsidePass ? 0.44 : 0.62;
       const crossBodyX = isInsidePass ? -kSign * 0.04 : -kSign * 0.13;
 
-      const strikeX = kSign * 0.09 * (1 - whipArc) + (sDirX * followSpan * 0.55 + crossBodyX) * whipArc;
+      // The instep meets the ball before following the exit direction.
+      const through = 1 - smoothstep(0.14, 0.20, actor.kickSwingTimer);
+      const followX = kSign * 0.09 * (1 - whipArc) + (sDirX * followSpan * 0.55 + crossBodyX) * whipArc;
+      const followZ = -0.10 * (1 - whipArc) + sDirZ * followSpan * whipArc;
+      const strikeX = actor.impactX + (followX - actor.impactX) * through;
       // The follow-through rises after the instep reaches the ball, not
       // before it. Keep high volleys at their own contact height.
       const rise = smoothstep(0.28, 0.56, swingProgress);
@@ -4638,7 +4784,7 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
         strikeX,
         minBodyYForWorldFloor(strikeX, ankleWorldFloorY, actor) +
           (impactLift * (1 - rise) + followLift * rise) * whipArc,
-        -0.10 * (1 - whipArc) + sDirZ * followSpan * whipArc
+        actor.impactZ + (followZ - actor.impactZ) * through
       );
       const blendW = Math.min(1, whipArc * 1.35);
       if (kSign > 0) {
@@ -4675,33 +4821,61 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
         pitchR = pitchR * (1 - touchProx * 0.5) - 0.08 * touchProx;
       }
     }
+
+    // Step onto the opposite boot just before a ground strike. Keep its
+    // anchor independent of the running gait until the hips pass over it.
+    const loading = approach > 0 && ballZ < 0.35;
+    const supportWeight = groundedContactBlend * (loading
+      ? smoothstep(0.12, 0.85, approach)
+      : actor.lastKickBallY < 0.43 ? smoothstep(0.11, 0.16, actor.kickSwingTimer) : 0);
+    if (supportWeight > 0 && !skillStep && !isThrowInTaker && action !== 2 && !gkSpreadSave) {
+      const side = -actor.activeKickFoot;
+      const foot = side > 0 ? _tmpFootL : _tmpFootR;
+      if (priorSide !== side) {
+        const lead = loading ? 0.035 : 0;
+        const x = side * 0.145;
+        const z = 0.07 + Math.max(-0.14, Math.min(0.21, vFwd * lead));
+        bodyToWorldSpace(x, minBodyYForWorldFloor(x, ankleWorldFloorY, actor), z, actor, _pinWorldTmp);
+        plant.wx = _pinWorldTmp.x;
+        plant.wz = _pinWorldTmp.z;
+      }
+      worldToBodySpace(plant.wx, ankleWorldFloorY, plant.wz, actor, _pinLocalTmp);
+      const reach = Math.hypot(_pinLocalTmp.x - side * 0.1, _pinLocalTmp.z);
+      const weight = supportWeight * (1 - smoothstep(0.32, 0.5, reach));
+      plant.side = side;
+      foot.lerp(_pinLocalTmp, weight);
+      if (side > 0) {
+        pinWL = weight;
+        pitchL *= 1 - weight;
+      } else {
+        pinWR = weight;
+        pitchR *= 1 - weight;
+      }
+    }
   }
 
   clampBodyPointWorldFloor(_tmpFootL, ankleWorldFloorY, actor);
   clampBodyPointWorldFloor(_tmpFootR, ankleWorldFloorY, actor);
 
   // Subtalar ankle counter-roll keeps planted cleat soleplates flush with the grass during banked cuts
-  bodyToWorldSpace(_tmpFootL.x, _tmpFootL.y, _tmpFootL.z, actor, _vFloorWorldTmp);
-  const plantBlendL = 1.0 - smoothstep(0.012, 0.09, _vFloorWorldTmp.y - ankleWorldFloorY);
+  const plantBlendL = 1.0 - smoothstep(0.012, 0.09, actor.turfPlane.height(_tmpFootL) - ankleWorldFloorY);
   rollL = -actor.smoothBankRoll * (0.35 + 0.50 * plantBlendL) * Math.cos(yawL);
 
-  bodyToWorldSpace(_tmpFootR.x, _tmpFootR.y, _tmpFootR.z, actor, _vFloorWorldTmp);
-  const plantBlendR = 1.0 - smoothstep(0.012, 0.09, _vFloorWorldTmp.y - ankleWorldFloorY);
+  const plantBlendR = 1.0 - smoothstep(0.012, 0.09, actor.turfPlane.height(_tmpFootR) - ankleWorldFloorY);
   rollR = -actor.smoothBankRoll * (0.35 + 0.50 * plantBlendR) * Math.cos(yawR);
 
   // On the contact frame, shorten the two filters on the striking leg
   // together. Preserve the support foot's ground constraint and damping.
   const strikeL = strikeContact && actor.activeKickFoot > 0;
   const strikeR = strikeContact && actor.activeKickFoot < 0;
-  const contactGoalTime = Math.min(0.006, dt * 0.36);
-  const contactLegTime = Math.min(0.008, dt * 0.48);
+  const contactTime = Math.min(0.003, dt * 0.18);
   if (discontinuousMove) {
     actor.footGoalL.copy(_tmpFootL);
     actor.footGoalR.copy(_tmpFootR);
   } else {
     const goalSmoothTime = 0.020 - 0.010 * locoWeight;
-    dampLimbTarget(actor.footGoalL, _tmpFootL, strikeL ? contactGoalTime : Math.max(0.002, goalSmoothTime * (1 - pinWL)), dt);
-    dampLimbTarget(actor.footGoalR, _tmpFootR, strikeR ? contactGoalTime : Math.max(0.002, goalSmoothTime * (1 - pinWR)), dt);
+    dampLimbTarget(actor.footGoalL, _tmpFootL, strikeL ? contactTime : Math.max(0.002, goalSmoothTime * (1 - pinWL)), dt);
+    dampLimbTarget(actor.footGoalR, _tmpFootR, strikeR ? contactTime : Math.max(0.002, goalSmoothTime * (1 - pinWR)), dt);
   }
   clampBodyPointWorldFloor(actor.footGoalL, ankleWorldFloorY, actor);
   clampBodyPointWorldFloor(actor.footGoalR, ankleWorldFloorY, actor);
@@ -4715,7 +4889,7 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
     actor.footGoalL,
     _dynPoleL,
     pitchL,
-    discontinuousMove ? 0 : strikeL ? contactLegTime : legSmoothTime * (1 - FOOT_PIN_IK_BYPASS * pinWL),
+    discontinuousMove ? 0 : strikeL ? contactTime : legSmoothTime * (1 - (plant.side > 0 ? KICK_PLANT_IK_BYPASS : FOOT_PIN_IK_BYPASS) * pinWL),
     dt,
     yawL,
     rollL,
@@ -4732,7 +4906,7 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
     actor.footGoalR,
     _dynPoleR,
     pitchR,
-    discontinuousMove ? 0 : strikeR ? contactLegTime : legSmoothTime * (1 - FOOT_PIN_IK_BYPASS * pinWR),
+    discontinuousMove ? 0 : strikeR ? contactTime : legSmoothTime * (1 - (plant.side < 0 ? KICK_PLANT_IK_BYPASS : FOOT_PIN_IK_BYPASS) * pinWR),
     dt,
     yawR,
     rollR,
@@ -4740,7 +4914,21 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
     kneeWorldFloorY,
     actor
   );
+}
 
+function animateArms(actor, state, dt, motion, wristWorldFloorY) {
+  const bones = actor.bones;
+  const {
+    wx, wy, action, inWall, isThrowInTaker, refSignal, isBallCarrier, ballX, ballY, ballVx, ballVy,
+    ballVz, celebrating,
+  } = state;
+  const {
+    discontinuousMove, yawRate, vLat, speed, speedNorm, locoWeight, strafeRatio, backBlend,
+    jostleWeight, jDx, jDy, jDist, oppLocalFwd, oppSideSign, ballDistHoriz, midStance, s, gc,
+    gkAlert, gkHoldingBall, gkSpreadSave, guard, chargeCockBlend, whipArc, armInertL, armInertR,
+    idleBreathe, useLegacyDive, isGroundedSave, diveLatDir, highDiveBlend, dvPhase, dvU, dvGetUpW,
+    dvKind, airborneBlend, jumpSnapW, jumpCockW, jumpAscW, jumpDescW, jumpApexW, ballWorldCenterY,
+  } = motion;
   // ==========================================================================
   // STEP D: ANALYTICAL TWO-BONE ARM + WRIST IK ACROSS ALL PLAYER & GK STATES
   // ==========================================================================
@@ -5284,6 +5472,7 @@ function animateShowcaseCaptain(cap, style, towardCentre, nowSec, dt, camX, camY
   _pSpineBS.set(0, 0.14, 0).applyQuaternion(bones[B_HIPS].quaternion).add(bones[B_HIPS].position);
   _pChestBS.copy(bones[B_CHEST].position).applyQuaternion(_qSpineBS).add(_pSpineBS);
 
+  cap.turfPlane.update(cap.root, cap.bodyScaleGroup);
   const capScaleY = Math.max(0.5, cap.bodyScaleGroup.scale.y);
   const capAnkleWorldY = cap.root.position.y + SOLE_HEIGHT * capScaleY;
   const capKneeWorldY = cap.root.position.y + 0.056 * capScaleY;
@@ -5441,6 +5630,7 @@ class TurfParticleSystem {
     this.wetMode = false;
 
     this.cursor = 0;
+    this.active = false;
     this.particles = Array.from({ length: this.capacity }, () => ({
       life: 0,
       x: 0,
@@ -5467,6 +5657,7 @@ class TurfParticleSystem {
   }
 
   spawnBurst(x, y, z, baseVx, baseVz, count = 3) {
+    this.active = true;
     const mult = this.wetMode ? 1.5 : 1.0;
     const n = Math.min(8, Math.round(count * mult));
     for (let k = 0; k < n; k++) {
@@ -5483,6 +5674,7 @@ class TurfParticleSystem {
   }
 
   step(dt) {
+    if (!this.active) return;
     let anyActive = false;
     for (let i = 0; i < this.capacity; i++) {
       const p = this.particles[i];
@@ -5504,6 +5696,7 @@ class TurfParticleSystem {
       this.dummy.updateMatrix();
       this.mesh.setMatrixAt(i, this.dummy.matrix);
     }
+    this.active = anyActive;
     if (anyActive) {
       this.mesh.instanceMatrix.needsUpdate = true;
     }
@@ -6956,9 +7149,10 @@ export class ClassicFifa3DEngine {
   noteFrameTime(ms, nowMs) {
     if (!(ms > 0) || ms > 1000) return;
     const fr = this.qualityFrames;
+    // Empty windows also follow camera and quality resets.
+    const sum = fr.length ? this.qualitySumMs + ms : ms;
+    this.qualitySumMs = sum;
     fr.push(ms);
-    let sum = 0;
-    for (let i = 0; i < fr.length; i++) sum += fr[i];
     if (sum < QUALITY_WINDOW_MS && fr.length < 240) return;
     // Count all frames for the readout. For adaptation, ignore isolated hitches,
     // but act on sustained drops even when the median is still 16.7 ms.
@@ -6971,19 +7165,33 @@ export class ClassicFifa3DEngine {
     const live = this.viewMode === "match";
     // Two or more missed refreshes per second can hide below p90. Require
     // consecutive windows so a single long task or camera cut is ignored.
-    const misses = live && sorted.length >= 20 && sorted[sorted.length - 2] > 25;
+    // On a 120 Hz display two refreshes take 16.7 ms and three take
+    // 25 ms. Recurring three-refresh frames can pull play below 55 fps
+    // without crossing the long-frame threshold. Exclude the worst frame
+    // and require variation so a fixed 50 Hz panel keeps its detail.
+    const trimmedMs = sorted.length >= 20
+      ? (sum - sorted[sorted.length - 1]) / (sorted.length - 1) : this.frameMs;
+    // When most frames miss, the median is itself a slow frame. Compare
+    // against the faster end of the window to distinguish a fixed cadence.
+    const fast = sorted[Math.floor(sorted.length * 0.1)];
+    // On 100 Hz panels even the missed refreshes (20 ms) can stay
+    // below QUALITY_DROP_MS. Require evidence of a faster cadence.
+    const uneven = trimmedMs > 1000 / 55 && slow - fast > 2 &&
+      (slow > QUALITY_DROP_MS || fast < 1000 / 55);
+    const misses = live && sorted.length >= 20 && (sorted[sorted.length - 2] > LONG_FRAME_MS || uneven);
     this.qualityMissWindows = misses ? this.qualityMissWindows + 1 : 0;
-    const typical = sorted.length >= 20 && slow > 25 ? slow :
+    const typical = sorted.length >= 20 && slow > LONG_FRAME_MS ? slow :
       this.qualityMissWindows >= 2 ? sorted[sorted.length - 2] : median;
+    const sustained = uneven && this.qualityMissWindows >= 2;
     if (this.broadcastActive && sorted.length >= 10) {
-      this.broadcast.adapt(Math.max(typical, slow), this.broadcastCostMs, live);
+      this.broadcast.adapt(Math.max(typical, slow), this.broadcastCostMs, live, sustained);
     }
     const settle = () => {
       this.qualityMissWindows = 0;
       this.qualityHoldUntil = nowMs + QUALITY_SETTLE_MS;
       this.qualityRetryAt = nowMs + this.qualityBackoffMs;
     };
-    if (typical > QUALITY_DROP_MS) {
+    if (typical > QUALITY_DROP_MS || sustained) {
       // A rung just tried cannot be held: straight back to the one that could, and wait longer.
       if (this.qualityRaisedAt >= 0 && nowMs - this.qualityRaisedAt < QUALITY_PROBATION_MS) {
         this.qualityBackoffMs = Math.min(this.qualityBackoffMs * 3, 600000);
@@ -6999,8 +7207,7 @@ export class ClassicFifa3DEngine {
       // give a 33 ms p90. Compare means for progress and retries, excluding
       // one outlier in a full window. A single long task otherwise restarts
       // ineffective shader and buffer changes. The FPS readout counts it.
-      const cost = !live ? typical : sorted.length < 20 ? this.frameMs
-        : (sum - sorted[sorted.length - 1]) / (sorted.length - 1);
+      const cost = live ? trimmedMs : typical;
       if (this.qualityFutileMs > 0 && cost <= this.qualityFutileMs * 1.25) return;
       // Once the workload changes, let the retry finish even if its first
       // step only recovers part of the lost frame rate.
@@ -7029,6 +7236,10 @@ export class ClassicFifa3DEngine {
       settle();
       return;
     }
+    // The first uneven window after a reduction is inconclusive. Clearing
+    // the baseline here makes every second window start a new trial and
+    // leaves the lowest setting in place even when nothing improved.
+    if (misses) return;
     // Fast enough: the run of drops, if any, is over.
     this.qualityDropStartMs = 0;
     this.qualityDropCount = 0;
@@ -7207,12 +7418,15 @@ export class ClassicFifa3DEngine {
     }
   }
 
+  _usesBroadcast() {
+    return this.softwareGL && this.qualityLevel === QUALITY_LEVELS.length - 1;
+  }
+
   _updateSceneDetail(now) {
     const { camera, stadiumData } = this;
     stadiumData.pitchMesh.material = this.qualityLevel >= 5 ? stadiumData.lightPitchMat : stadiumData.pitchMat;
     camera.updateMatrixWorld();
     this.viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
-    this.viewFrustum.setFromProjectionMatrix(this.viewProjection);
 
     // Project a 1.8 m body to drawing-buffer pixels. Hysteresis prevents
     // toggling geometry on every stride at the switch distance.
@@ -7225,6 +7439,10 @@ export class ClassicFifa3DEngine {
       actor.bodyMesh.geometry = height < threshold ? actor.distantBody : actor.closeBody;
     }
 
+    // The software pass uses the projection above and its own terrace
+    // texture. Only WebGL culls stadium screens and updates crowd instances.
+    if (this._usesBroadcast()) return;
+    this.viewFrustum.setFromProjectionMatrix(this.viewProjection);
     const cheering = this.goalExcitement > 0.01;
     for (const section of stadiumData.crowdSections) {
       const { torsos, faces, bounds, seats } = section;
@@ -7251,7 +7469,7 @@ export class ClassicFifa3DEngine {
   _presentScene() {
     // Low cameras, replays and the captains use the same animated skeletons.
     // A camera cut must never switch a CPU-only device back to WebGL.
-    const useBroadcast = this.softwareGL && this.qualityLevel === QUALITY_LEVELS.length - 1;
+    const useBroadcast = this._usesBroadcast();
     // Don't queue WebGL frames behind the loader while waiting for a pitch.
     if (useBroadcast && !this.stadiumData) return;
     if (!useBroadcast && !this.envRT) this._prepareEnvironment();
@@ -7274,8 +7492,10 @@ export class ClassicFifa3DEngine {
   }
 
   loadSnapshotScene(snapshot) {
+    this.discardSubstitute();
     this.lastSnapshot = snapshot;
     this._lastAnimTick = -1;
+    this._wasReplaying = false;
     if (this.stadiumData) {
       this.scene.remove(this.stadiumData.stadium);
       // Dispose all three pitch maps even if the lightweight material is active.
@@ -7323,25 +7543,7 @@ export class ClassicFifa3DEngine {
           shirt_number: idx + 1,
           role: idx === 0 ? "Goalkeeper" : "Midfielder",
         };
-        const isGk = idx === 0 || m.role === "Goalkeeper";
-        const kit = isGk
-          ? side === 0
-            ? kits.homeGk
-            : kits.awayGk
-          : side === 0
-            ? kits.homeOutfield
-            : kits.awayOutfield;
-
-        const actor = createFootballerActor({
-          kit,
-          shirtNumber: m.shirt_number,
-          surname: extractSurname(m.name),
-          footballerId: m.footballer_id,
-          clubShort: team.short_name,
-          isGk,
-          side,
-          scale: playerScale,
-        });
+        const actor = this.createTeamActor(side, idx, m, team);
         actor.root.visible = this.viewMode !== "showcase";
         this.scene.add(actor.root);
         this.actors.push(actor);
@@ -7370,7 +7572,7 @@ export class ClassicFifa3DEngine {
     this.setWeatherPreset(this.weatherMode);
     // Pay the texture readback and lighting cost during scene construction,
     // before the first live input and before starting the match clock.
-    if (this.softwareGL && this.qualityLevel === QUALITY_LEVELS.length - 1) {
+    if (this._usesBroadcast()) {
       this.broadcast ??= new SoftwareBroadcast(this.canvas);
       this.broadcast.preparePitch(this.stadiumData, this.weatherMode);
       // Include off-camera players so a pan or zoom never needs to read
@@ -7386,23 +7588,7 @@ export class ClassicFifa3DEngine {
     }
   }
 
-  /**
-   * Hot-swaps a single 3D player mesh during a live deterministic in-match substitution!
-   */
-  replacePlayerActor(side, idx, member, team) {
-    if (!this.stadiumData || !member) return;
-    const pps = this.lastSnapshot ? this.lastSnapshot.format.players_per_side : this.actors.length >> 1;
-    const slot = side * pps + idx;
-    const prev = this.actors[slot];
-    if (!prev) return;
-
-    const prevX = prev.root.position.x;
-    const prevZ = prev.root.position.z;
-    const prevYaw = prev.smoothYaw;
-
-    this.scene.remove(prev.root);
-    disposeObjectTree(prev.root);
-
+  createTeamActor(side, idx, member, team) {
     const kits = this.stadiumData.kits;
     const isGk = idx === 0 || member.role === "Goalkeeper";
     const kit = isGk
@@ -7415,7 +7601,7 @@ export class ClassicFifa3DEngine {
     // One footballer in every format: the same body size in 5v5 and 11v11.
     const playerScale = 1.0;
 
-    const nextActor = createFootballerActor({
+    return createFootballerActor({
       kit,
       shirtNumber: member.shirt_number,
       surname: extractSurname(member.name),
@@ -7425,9 +7611,53 @@ export class ClassicFifa3DEngine {
       side,
       scale: playerScale,
     });
-    nextActor.root.position.set(prevX, 0, prevZ);
-    nextActor.smoothYaw = prevYaw;
-    nextActor.root.rotation.y = prevYaw;
+  }
+
+  discardSubstitute() {
+    if (!this.substitute) return;
+    disposeObjectTree(this.substitute.actor.root);
+    this.substitute = null;
+  }
+
+  // Build the model and warm its textures while paused. The outgoing
+  // player stays in the scene until the simulation confirms the change.
+  prepareSubstitute(side, idx, member, team) {
+    this.discardSubstitute();
+    const actor = this.createTeamActor(side, idx, member, team);
+    this.substitute = { side, idx, id: member.footballer_id, actor };
+    if (this._usesBroadcast()) {
+      this.broadcast ??= new SoftwareBroadcast(this.canvas);
+      this.broadcast.prepareAthlete(actor);
+    } else {
+      this.renderer.initTexture(actor.bodyMesh.material.map);
+    }
+  }
+
+  replacePlayerActor(side, idx, member, team) {
+    if (!this.stadiumData || !member) return;
+    const slot = side * this.lastSnapshot.format.players_per_side + idx;
+    const prev = this.actors[slot];
+    if (!prev) return;
+    const pending = this.substitute;
+    let nextActor;
+    if (pending && pending.side === side && pending.idx === idx && pending.id === member.footballer_id) {
+      nextActor = pending.actor;
+      this.substitute = null;
+    } else {
+      nextActor = this.createTeamActor(side, idx, member, team);
+    }
+    // The simulated slot keeps moving. Match the step already in progress
+    // without inheriting a planted foot or a tackle from the old model.
+    nextActor.root.position.copy(prev.root.position);
+    nextActor.stridePhase = prev.stridePhase;
+    nextActor.smoothLoco = prev.smoothLoco;
+    nextActor.hasPrevPos = prev.hasPrevPos;
+    nextActor.prevWx = prev.prevWx;
+    nextActor.prevWy = prev.prevWy;
+    nextActor.smoothYaw = prev.smoothYaw;
+    nextActor.root.rotation.y = prev.smoothYaw;
+    this.scene.remove(prev.root);
+    disposeObjectTree(prev.root);
     nextActor.root.visible = this.viewMode !== "showcase";
     this.scene.add(nextActor.root);
     this.actors[slot] = nextActor;
@@ -7509,6 +7739,9 @@ export class ClassicFifa3DEngine {
     const motionDt = dt * playbackRate;
     const strideDt = elapsed * playbackRate;
 
+    // Let existing turf particles finish on a renderer change, but never
+    // create new WebGL instances for invisible spray on a software device.
+    const turf = this._usesBroadcast() ? null : this.particles;
     this.particles.step(dt);
 
     if (!this.stadiumData) {
@@ -7632,7 +7865,7 @@ export class ClassicFifa3DEngine {
       }
 
       if (this.prevBallZ > 0.28 && ballZ <= 0.06) {
-        this.particles.spawnBurst(ballX, 0.04, ballY, ballVx * 0.15, ballVy * 0.15, 5);
+        turf?.spawnBurst(ballX, 0.04, ballY, ballVx * 0.15, ballVy * 0.15, 5);
       }
       this.prevBallZ = ballZ;
 
@@ -7674,7 +7907,13 @@ export class ClassicFifa3DEngine {
       const hasPlayerContactWords = currPacked.length >= contactBase + pps * 2;
       // Contact and save timers advance once per simulation tick, even
       // when the match clock is stopped and all positions are unchanged.
-      const simStepped = currPacked[0] !== this._lastAnimTick;
+      const inReplay = !!replayOpts?.active;
+      const tickDelta = currPacked[0] - this._lastAnimTick;
+      // A seek can change the pose without changing a player's location.
+      // Multi-tick catch-up during live play remains continuous.
+      const replayCut = inReplay !== this._wasReplaying || (inReplay && (tickDelta < 0 || replayOpts.seek));
+      this._wasReplaying = inReplay;
+      const simStepped = tickDelta !== 0;
       this._lastAnimTick = currPacked[0];
 
       this.ballMesh.position.set(ballX, this.ballRadius + Math.max(0, ballZ), ballY);
@@ -7724,6 +7963,10 @@ export class ClassicFifa3DEngine {
         const vx1 = currPacked[b + 6] / 1000;
         const vy1 = currPacked[b + 7] / 1000;
         const actorI = this.actors[n];
+        if (replayCut) {
+          actorI.hasPrevPos = false;
+          actorI.interpOffX = actorI.interpOffY = 0;
+        }
 
         // Non-velocity displacement this tick (separation push, set-piece nudge): the part of
         // the step not explained by v1*h. Up to INTERP_CORRECTION_MAX_M it is absorbed into a
@@ -7790,7 +8033,7 @@ export class ClassicFifa3DEngine {
         const elev1 = hasPlayerElevWords ? currPacked[elevBase + n] >>> 0 : 0;
         const jz0 = prevHasElevWords ? (elev0 & 0xfff) / 1000 : ((flags0 >>> 28) & 0xf) * 0.06;
         const jz1 = hasPlayerElevWords ? (elev1 & 0xfff) / 1000 : ((flags >>> 28) & 0xf) * 0.06;
-        const jumpZ = teleported ? jz1 : jz0 + (jz1 - jz0) * tInterp;
+        let jumpZ = teleported ? jz1 : jz0 + (jz1 - jz0) * tInterp;
         const vz0 = prevHasElevWords ? (((elev0 >>> 12) & 0x3fff) - 8192) / 1000 : 0;
         const vz1 = hasPlayerElevWords ? (((elev1 >>> 12) & 0x3fff) - 8192) / 1000 : 0;
         const jumpVel = teleported
@@ -7798,6 +8041,12 @@ export class ClassicFifa3DEngine {
           : hasPlayerElevWords && prevHasElevWords
             ? vz0 + (vz1 - vz0) * tInterp
             : (jz1 - jz0) * 60;
+        // The simulation integrates height before gravity. Match the same
+        // display offset as the ball and horizontal run, using the velocity
+        // on the appropriate side of the tick. Only advance a confirmed jump.
+        if (lead && !teleported && hasPlayerElevWords && prevHasElevWords && jz1 > 0) {
+          jumpZ = Math.max(0, jz1 + (lead < 0 ? vz0 : vz1) * lead);
+        }
         const skillKind = hasPlayerElevWords ? (elev1 >>> 26) & 0x7 : 0;
         const recentKickKind = hasPlayerElevWords ? (elev1 >>> 29) & 0x7 : 0;
 
@@ -7898,15 +8147,18 @@ export class ClassicFifa3DEngine {
         pose.ballX = ballX;
         pose.ballY = ballY;
         pose.ballZ = ballZ;
-        pose.ballVx = ballVx;
-        pose.ballVy = ballVy;
-        pose.ballVz = ballVz;
+        // The swing and header latch direction once on the strike tick.
+        // During interpolation only the striker needs the outgoing velocity.
+        const strike = recentKickKind > 0 && !actor.prevRecentKickKind && tInterp < 1;
+        pose.ballVx = strike ? currPacked[12] / 1000 : ballVx;
+        pose.ballVy = strike ? currPacked[13] / 1000 : ballVy;
+        pose.ballVz = strike ? currPacked[14] / 1000 : ballVz;
         pose.oppDist = Math.sqrt(oppDistSq);
         pose.oppWorldDx = oppWorldDx;
         pose.oppWorldDy = oppWorldDy;
         pose.celebrating = celebrating;
         pose.teleported = teleported;
-        animateFootballerActor(actor, pose, motionDt, nowSec, replayOpts?.active ? null : this.particles, strideDt);
+        animateFootballerActor(actor, pose, motionDt, nowSec, replayOpts?.active ? null : turf, strideDt);
         if (phase === 3 || phase === 5 || phase === 6) {
           actor.nameplate.visible = false;
         }
@@ -7980,7 +8232,6 @@ export class ClassicFifa3DEngine {
         // Instant replays re-render recorded frames that carry no referee state: freeze the official
         // where he stood when the replay started instead of re-simulating him from the replayed ball
         // (he used to shadow the carrier), and hide him if the replayed ball comes within 3.5 m.
-        const inReplay = !!(replayOpts && replayOpts.active);
         const prevRx = this.refPos.x;
         const prevRy = this.refPos.y;
         let nextRx = prevRx;
@@ -8343,7 +8594,7 @@ export class ClassicFifa3DEngine {
     this._updateSceneDetail(now);
     // Avoid repainting and uploading an off-camera stadium clock. Check
     // the current frustum so the score is fresh on the first frame of a cut.
-    if (currPacked && jumbotron && !(this.softwareGL && this.qualityLevel === QUALITY_LEVELS.length - 1) &&
+    if (currPacked && jumbotron && !this._usesBroadcast() &&
         jumbotron.screens.some(screen => this.viewFrustum.intersectsObject(screen))) {
       const seconds = Math.floor(currPacked[1] / 60);
       const mm = String(Math.floor(seconds / 60)).padStart(2, "0");

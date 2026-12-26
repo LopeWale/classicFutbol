@@ -28,6 +28,8 @@ const assert = require("node:assert/strict");
     });
     await page.route("**/sync-season?*", route => route.fulfill({ status: 503 }));
     await page.route("**/football-updates?*", route => route.fulfill({ status: 503 }));
+    await page.route("**/api/club-crests", route => route.fulfill({ json: { arsenal: 999 } }));
+    await page.route("https://resources.premierleague.com/**", route => route.abort());
     await page.goto("http://127.0.0.1:" + process.argv[2]);
     await page.waitForFunction(() => window.__psfcDiagnostics?.engine3d.actors.length, null,
       { polling: 50, timeout: 90000 });
@@ -37,6 +39,13 @@ const assert = require("node:assert/strict");
       document.querySelector('[data-nav="season"]').click();
     });
     await page.waitForFunction(() => document.querySelector("#players-tbody tr"), null, { polling: 50 });
+    // A changed team code reaches existing rows, even when artwork is unavailable.
+    await page.waitForFunction(() => document.documentElement.style.getPropertyValue("--crest-arsenal").includes("t999.png"), null, { polling: 50 });
+    for (const selector of ["#standings-tbody", "#real-standings", "#fixture-list"]) {
+      const labels = await page.locator(selector + " .club-label").evaluateAll(nodes =>
+        nodes.filter(n => n.textContent.trim() === "Arsenal").map(n => getComputedStyle(n, "::before").backgroundImage));
+      assert.ok(labels.length && labels.every(url => url.includes("t999.png")), selector);
+    }
     const result = await page.evaluate(() => {
       const active = () => document.querySelector(".season-tab.active").dataset.stab;
       const initialWorld = document.getElementById("world-select").value;

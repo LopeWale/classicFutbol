@@ -8,6 +8,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, nullcontext
 from datetime import datetime
+from http.client import HTTPException
 from urllib.request import urlopen
 
 from psfc_host.catalogue.clubs import ClubCatalogue
@@ -131,16 +132,21 @@ def read_feed(url: str) -> dict:
 def fetch_schedule() -> tuple[str, dict]:
     try:
         return "FPL", read_feed(FPL)
-    except (OSError, KeyError, TypeError, ValueError):
-        # A single unofficial copy must never decide a result. Ignore rows
-        # where the two copies disagree during a match or a reschedule.
+    except (OSError, HTTPException, KeyError, TypeError, ValueError):
+        # Require independent agreement on each level of detail. A score
+        # dispute must not hide a fixture with an agreed date and round.
         with ThreadPoolExecutor(max_workers=2) as pool:
             first, second = pool.map(read_feed, MIRRORS)
         agreed = {pair: row for pair, row in first.items() if second.get(pair) == row}
         # A dispute about a scorer must not suppress an agreed final score.
         for pair, row in first.items():
-            if pair not in agreed and isinstance(row, tuple) and row[:5] == second.get(pair, ())[:5]:
+            if pair in agreed or not isinstance(row, tuple):
+                continue
+            other = second.get(pair, ())
+            if row[:5] == other[:5]:
                 agreed[pair] = (*row[:5], None)
+            elif row[:3] == other[:3] and row[1] and row[2]:
+                agreed[pair] = (*row[:3], "pending", None, None)
         if not agreed:
             raise ValueError("Fixture mirrors disagree")
         return "FPL mirrors", agreed
@@ -156,20 +162,26 @@ def apply_schedule(store: WorldLedgerStore, catalogue: ClubCatalogue, provider: 
             raise ValueError("Inactive or different season")
         fixtures = {(f["home_club_id"], f["away_club_id"]): f
                     for f in store.list_fixtures(DEFAULT_WORLD_ID, DEFAULT_LEAGUE_ID)}
-        verified = set()
-        reference = set()
-        for fid, kind in store.conn.execute(
-            "SELECT aggregate_id, type FROM world_event WHERE world_id=? "
-            "AND type IN ('league_stats_verified', 'league_reference_stats')",
-            (DEFAULT_WORLD_ID,),
-        ):
-            reference.add(fid)
-            if kind == "league_stats_verified":
-                verified.add(fid)
+        # A later attribution can supersede a breakdown, never the result.
+        latest_stats = {
+            fid: (seq, kind, payload)
+            for fid, seq, kind, payload in store.conn.execute(
+                "SELECT aggregate_id, seq, type, payload_json FROM world_event WHERE world_id=? "
+                "AND type IN ('league_stats_verified', 'league_reference_stats') ORDER BY seq",
+                (DEFAULT_WORLD_ID,),
+            )
+        }
         for (home, away), row in schedule.items():
             code, week, kickoff, state, score = row[:5]
             events = row[5] if len(row) > 5 else None
             fx = fixtures.get((home, away))
+            # A real final can coexist with an open human playing window.
+            # Never move it across a takeover boundary on a stale refresh.
+            # Matching finals may still supply missing player statistics.
+            if fx and fx["real_home_goals"] is not None:
+                if state != "final" or [fx["real_home_goals"], fx["real_away_goals"]] != score:
+                    continue
+                week, kickoff = fx["round"], fx["kickoff_utc"]
             if not week or not kickoff:
                 # Keep the old slot for audit, but remove it from play and
                 # deadline processing until the provider assigns a new one.
@@ -214,10 +226,8 @@ def apply_schedule(store: WorldLedgerStore, catalogue: ClubCatalogue, provider: 
                                            aggregate_type="fixture", aggregate_id=fid, caused_by=provider,
                                            payload={"fixture_id": fid, "result_source": source})
                         fx["result_source"] = source
-            if fx["real_home_goals"] is not None and [fx["real_home_goals"], fx["real_away_goals"]] != score:
-                continue
             if state != "final":
-                if score is not None and fx["real_home_goals"] is None:
+                if (score is not None or state == "pending") and fx["real_home_goals"] is None:
                     ongoing[fid] = {"state": state, "score": score}
                 continue
             if fx["real_home_goals"] is None:
@@ -235,14 +245,25 @@ def apply_schedule(store: WorldLedgerStore, catalogue: ClubCatalogue, provider: 
                 gate.submit_fixture_result_import(world_id=DEFAULT_WORLD_ID, fixture_id=fid,
                                                   home_goals=score[0], away_goals=score[1], provider=provider)
                 fx = store.get_fixture(fid)
-            if events is None or fid in verified:
+            if events is None:
                 continue
             # Only a matching import can replace career attributions. Keep the
             # real breakdown for human fixtures independent of any played score.
             imported = (fx["accepted_source"] == "imported"
                         and [fx["accepted_home_goals"], fx["accepted_away_goals"]] == score)
-            if not imported and fid in reference:
-                continue
+            kind = "league_stats_verified" if imported else "league_reference_stats"
+            supersedes = None
+            if fid in latest_stats:
+                seq, prior_kind, prior_payload = latest_stats[fid]
+                prior = json.loads(prior_payload)["events"]
+                previous = tuple((item["event_type"], item["footballer_id"]) for item in prior)
+                # Mirrors can lag behind official corrections. Keep the saved
+                # credit even if a reference is now eligible for import.
+                if provider != "FPL":
+                    events = previous
+                if previous == events and (prior_kind == kind or not imported):
+                    continue
+                supersedes = seq
             payload = {"fixture_id": fid, "events": [
                 {"event_type": kind, "footballer_id": player} for kind, player in events
             ]}
@@ -250,7 +271,7 @@ def apply_schedule(store: WorldLedgerStore, catalogue: ClubCatalogue, provider: 
                 payload["result_seq"] = fx["accepted_event_seq"]
             store.append_event(
                 world_id=DEFAULT_WORLD_ID,
-                event_type="league_stats_verified" if imported else "league_reference_stats",
+                event_type=kind, supersedes_seq=supersedes,
                 aggregate_type="fixture", aggregate_id=fid, caused_by=provider, payload=payload,
             )
     return ongoing
@@ -277,7 +298,7 @@ class SeasonSync:
                     ongoing = apply_schedule(writer, catalogue, provider, schedule)
                 self.status = {"available": True, "provider": provider, "checked": utc_now_iso(),
                                "ongoing": ongoing, "coverage": len(schedule)}
-            except (OSError, ValueError, KeyError, TypeError) as exc:
+            except (OSError, HTTPException, ValueError, KeyError, TypeError) as exc:
                 log.warning("Premier League refresh unavailable: %s", exc)
                 self.status = {"available": False}
             self.next_check = time.monotonic() + 60

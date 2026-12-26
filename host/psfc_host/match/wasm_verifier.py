@@ -56,7 +56,7 @@ def verify(snapshot, log):
             if tick in expected and output("sim_state_hash_hex").decode() != expected.pop(tick):
                 raise ValueError(f"State hash mismatch at tick {tick}")
             if i % 60 == 0 and time.monotonic() - start > 30:
-                raise ValueError("Replay time limit exceeded")
+                raise TimeoutError("Replay time limit exceeded")
         report = json.loads(output("sim_export_summary_json"))
         claimed = log.get("claimed_final_hash_hex")
         if expected or (claimed and report["final_hash_hex"] != claimed.lower().removeprefix("0x")):
