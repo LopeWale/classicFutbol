@@ -186,6 +186,33 @@ const { chromium } = require("playwright");
       e._updateSceneDetail(performance.now());
       present();
       const view = e.broadcast;
+      // Software rendering uses the skeleton and aim direction. It must
+      // not invert WebGL mesh transforms or traverse hidden nameplates.
+      const originalUpdate = actor.bodyMesh.updateMatrixWorld;
+      let meshUpdates = 0;
+      actor.bodyMesh.updateMatrixWorld = function(...args) {
+        meshUpdates++;
+        return originalUpdate.apply(this, args);
+      };
+      actor.root.position.x += .15;
+      actor.aimWedge.position.z += .2;
+      present();
+      delete actor.bodyMesh.updateMatrixWorld;
+      if (meshUpdates) throw Error("unused WebGL mesh updated in software");
+      for (const model of [...e.actors, e.refereeActor]) {
+        if (!model.broadcastPoint) continue;
+        const skeleton = model.bodyMesh.skeleton;
+        const before = skeleton.boneMatrices.slice();
+        const aim = model.aimWedge.matrixWorld.clone();
+        model.root.updateMatrixWorld(true);
+        skeleton.update();
+        if (!before.every((value, i) => value === skeleton.boneMatrices[i])) throw Error("stale bone");
+        if (model.ctrlRing.visible && model.aimWedge.visible && !aim.equals(model.aimWedge.matrixWorld))
+          throw Error("stale aim marker");
+      }
+      actor.root.position.x -= .15;
+      actor.aimWedge.position.z -= .2;
+      present();
       const recovered = view.atlases.has(actor.bodyMesh.material.map.image) &&
         view.meshes.has(actor.distantBody.userData.broadcastIndex);
       const meshFormats = [actor.closeBody.index.array, actor.distantBody.index.array,
@@ -727,7 +754,7 @@ const { chromium } = require("playwright");
       const resumeTick = packed[0];
       const fast = Array.from({ length: 120 }, () => advance(16.5));
       const suspend = advance(2000);
-      // Drive the real frame accumulator just above nominal refresh. A
+      // Drive the real frame accumulator above and below nominal refresh. A
       // 0.2 Hz offset crosses a tick boundary about once every five seconds.
       // Keep the test runner in a local 100 mm segment to avoid pitch edges.
       const renderLive = e.renderFrame;
@@ -746,7 +773,7 @@ const { chromium } = require("playwright");
       }
       body.interpOffX = body.interpOffY = 0;
       let lastRun, lastBall, runError = 0, ballError = 0;
-      const interval = 1000/60.2;
+      let interval = 1000/60.2;
       e.renderFrame = (state, opts, prevState, alpha, live, now) => {
         runner[0] = state[0];
         prior[0] = state[0]-1;
@@ -761,6 +788,8 @@ const { chromium } = require("playwright");
         lastBall = ball;
       };
       for (let i = 0; i < 930; i++) frame(interval);
+      interval = 1000/59.8;
+      for (let i = 0; i < 620; i++) frame(interval);
       e.renderFrame = renderLive;
 
       // The ball crosses the player's centre line after launch. Their
@@ -871,6 +900,59 @@ const { chromium } = require("playwright");
         }
       }
       runner[elevation] = runner[11] = 0;
+      // The ball and player should both advance between ticks in the air.
+      // Never predict takeoff or sink the player below the pitch.
+      const lift = (height, speed, alpha, restart = false) => {
+        runner[0]++;
+        runner[3] = restart ? 3 : 1;
+        runner[elevation] = height | ((8192 + speed) << 12);
+        prior.set(runner);
+        prior[0]--;
+        prior[elevation] = Math.max(0, height - Math.round((speed + 164) / 60)) | ((8192 + speed + 164) << 12);
+        renderLive(runner, null, prior, alpha, true, e.lastTime + step / 2);
+        return Math.round(body.pose.jumpZ * 1000);
+      };
+      const lifts = [lift(310, 1800, .5), lift(310, 1800, -.1), lift(5, -1800, .5),
+        lift(0, 3000, .5), lift(310, 1800, .5, true)];
+      if (lifts.join() !== "325,307,0,0,310") throw Error("airborne motion " + lifts);
+      runner[3] = 1;
+      // A right-stick move must follow its own direction even when
+      // the previous pass used the other foot. Render half-ticks too.
+      runner[9] = runner[12] = runner[13] = runner[14] = 0;
+      runner[10] = 320;
+      runner[15] = 0;
+      runner[16] = slot;
+      runner[11] = 110;
+      for (const kind of [1, 2, 3, 4]) {
+        for (const sign of [-1, 1]) {
+          runner[runnerBase+9] = runner[cues] = runner[elevation] = 0;
+          for (let i = 0; i < 20; i++) pose();
+          body.activeKickFoot = -sign;
+          runner[runnerBase+9] = 7;
+          runner[elevation] = kind << 26;
+          const duration = kind === 4 ? 13 : 14;
+          let peak = 0;
+          for (let left = duration; left > 0; left--) {
+            runner[cues] = (left << 4) | (1 << 28) | ((sign > 0 ? 0 : 32768) << 12);
+            pose();
+            const yaw = body.root.rotation.y - body.smoothYaw;
+            if (left === duration && Math.abs(yaw) > 1e-4) throw Error("skill starts mid-turn " + kind);
+            if (left === duration - 3) {
+              if (yaw * sign * (kind === 4 ? -1 : 1) <= 0) throw Error("skill turned against stick " + kind);
+              prior.set(runner);
+              prior[0]--;
+              renderLive(runner, null, prior, .5, true, e.lastTime + step / 2);
+              if (Math.abs(body.root.rotation.y - body.smoothYaw - yaw) < .001) throw Error("frozen skill " + kind);
+            }
+            body.root.updateMatrixWorld(true);
+            const ankle = body.bones[sign > 0 ? 12 : 15].matrixWorld.elements;
+            peak = Math.max(peak, ankle[13]);
+          }
+          if ((kind === 2 || kind === 3) && peak < .235) throw Error("boot never cleared ball " + [kind, sign, peak]);
+        }
+      }
+      runner[runnerBase+9] = runner[cues] = runner[elevation] = runner[11] = 0;
+      runner[15] = -1;
       // At a dead ball, time and coordinates can be unchanged across
       // simulation ticks. Repainting one tick must not age the keeper.
       const keeper = e.actors[0], keeperCue = cues - slot;

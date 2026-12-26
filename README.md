@@ -37,6 +37,7 @@ Use the left stick or WASD to aim relative to the camera. Choose pass, through b
 | LT | L2 | F | Pace control | Jockey |
 | RT | R2 | Shift | Sprint | Sprint |
 
+- While dribbling without sprinting, flick the right stick relative to the player’s facing direction. Flick forward for a step-over, sideways for a ball roll or backward for a roulette.
 - For a low shot, aim with the stick and tap Shoot. When shooting first time from a rolling pass, you can adjust your aim until contact. On a charged shot, tap Shoot again before contact for a low drive.
 - Near either touchline, manual passes keep the stick direction even if the ball will go out. Control switches to the first teammate ahead who can reach the ball in play. If nobody can, you keep control of the passer at release.
 - For a cross from the wing, aim at a runner and release Cross. Queue Pass or Shoot as the ball arrives. A jumping player who wins it at head height can direct the header. Opponents can intercept a pass down a blocked lane.

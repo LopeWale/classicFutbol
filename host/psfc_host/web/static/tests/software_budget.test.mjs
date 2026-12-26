@@ -101,7 +101,9 @@ test("a bent joint blends bone positions before perspective division", () => {
     meshes: new Map([[model.index, model]]), atlases: new Map([[image, []]]),
   });
   const actor = {
-    root: { visible: true, position: { x: 0, z: -4 }, updateMatrixWorld() {} },
+    root: { visible: true, position: { x: 0, z: -4 } },
+    bones: [{ updateWorldMatrix(parents, children) { assert.ok(parents && children); } }],
+    ctrlRing: { visible: false },
     bodyMesh: { material: { map: { image } }, skeleton: { boneMatrices: bones, update() {} } },
     closeBody: { index: { array: model.index } },
   };

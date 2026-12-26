@@ -3027,6 +3027,7 @@ function createFootballerActor(spec) {
     kickSwingTimer: 0,
     throwFollowTimer: 0,
     activeKickFoot: -1,
+    skillSide: -1,
     lastKickKind: 1,
     lastKickFinesse: 0,
     lastKickRelYaw: 0,
@@ -3067,7 +3068,7 @@ const _limbMotion = {
   discontinuousMove: false, yawRate: 0, vFwd: 0, vLat: 0, speed: 0, speedNorm: 0,
   locoWeight: 0, strafeRatio: 0, backBlend: 0, jostleWeight: 0, jDx: 0, jDy: 0, jDist: 0,
   oppLocalFwd: 0, oppSideSign: 0, ballDistHoriz: 0, ballLocalX: 0, ballLocalZ: 0,
-  strikeContact: false, pivotWeight: 0, midStance: 0, s: 0, gc: 0, gkAlert: 0,
+  skillProgress: 0, strikeContact: false, pivotWeight: 0, midStance: 0, s: 0, gc: 0, gkAlert: 0,
   gkHoldingBall: false, gkSpreadSave: false, guard: 0, stationaryFactor: 0, approach: 0,
   chargeCockBlend: 0, throwCoil: 0, swingProgress: 0, whipArc: 0, armInertL: 0, armInertR: 0,
   idleBreathe: 0, useLegacyDive: false, isGroundedSave: false, diveLatDir: 0, highDiveBlend: 0,
@@ -3389,12 +3390,22 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
     : wrapAngleRad(actor.smoothYaw - prevYaw) / Math.max(0.004, dt);
 
   // Skill-move choreography: finite single-turn Maradona Roulette (`skillKind === 1`) vs lateral body feints (`2..4`)!
-  const skillProgress =
-    action === 7 && actionTicks > 0 ? Math.max(0, Math.min(1, 1.0 - actionTicks / 16.0)) : 0;
+  // Match the simulation's 13-tick fake shot and 14-tick stick moves.
+  // Include the display fraction when the same tick is drawn twice.
+  const skillDuration = skillKind === 4 ? 13 : 14;
+  const skillProgress = action === 7 && actionTicks > 0
+    ? Math.max(0, Math.min(1, (skillDuration - actionTicks + subTick - 1) / skillDuration)) : 0;
   let spinExtra = 0;
   let skillRollExtra = 0;
   if (action === 7) {
-    const feintSign = actor.activeKickFoot || 1;
+    // The simulation immediately turns toward the exit. Read the lateral
+    // component in the player's starting stance and keep it through the turn.
+    if (actor.prevAction !== 7 || discontinuousMove) {
+      const angle = actionDirRad ?? facingRad;
+      const side = Math.cos(angle + prevYaw);
+      actor.skillSide = Math.abs(side) > 0.05 ? Math.sign(side) : actor.activeKickFoot;
+    }
+    const feintSign = actor.skillSide;
     if (skillKind === 1) {
       spinExtra = feintSign * smoothstep(0.0, 1.0, skillProgress) * Math.PI * 2;
     } else if (skillKind === 2) {
@@ -4194,6 +4205,11 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
       spineRx += 0.20;
       spineRy = -0.22;
       spineRz = -0.10;
+    } else if (action === 7 && skillKind >= 2) {
+      const shift = Math.sin(skillProgress * Math.PI);
+      spineRx += (skillKind === 4 ? 0.12 : 0.06) * shift;
+      spineRy -= actor.skillSide * 0.16 * Math.sin(skillProgress * Math.PI * 2);
+      spineRz -= actor.skillSide * 0.08 * shift;
     } else if (chargeCockBlend > 0.01) {
       spineRy += actor.activeKickFoot * (0.22 - 0.30 * approach) * chargeCockBlend;
       spineRx += (actor.lastKickKind === 3 || actor.lastKickKind === 5 ? -0.06 : 0.04) * chargeCockBlend;
@@ -4334,6 +4350,7 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
   motion.ballDistHoriz = ballDistHoriz;
   motion.ballLocalX = ballLocalX;
   motion.ballLocalZ = ballLocalZ;
+  motion.skillProgress = skillProgress;
   motion.strikeContact = strikeContact;
   motion.pivotWeight = pivotWeight;
   motion.midStance = midStance;
@@ -4603,8 +4620,10 @@ function animateLegs(actor, state, dt, motion, ankleWorldFloorY, kneeWorldFloorY
     _dynPoleL.set(0.05 + kneeFlare, 0.18, 1.0).normalize();
     _dynPoleR.set(-0.05 - kneeFlare, 0.18, 1.0).normalize();
 
+    const skillStep = action === 7 && isBallCarrier && ballZ < 0.35 && ballDistHoriz < 0.95
+      && (state.skillKind === 2 || state.skillKind === 3 || state.skillKind === 4);
     const specialStance =
-      isThrowInTaker ||
+      skillStep || isThrowInTaker ||
       (inWall && speed < 0.3) ||
       action === 2 ||
       gkSpreadSave ||
@@ -4675,6 +4694,28 @@ function animateLegs(actor, state, dt, motion, ankleWorldFloorY, kneeWorldFloorY
         _tmpFootL.set(0.13, minBodyYForWorldFloor(0.13, ankleWorldFloorY, actor) + 0.03, -0.50);
         pitchL = 0.56;
       }
+    } else if (skillStep) {
+      // Step over the ball, drag it under the sole, or check a backswing.
+      // Keep the supporting boot opposite the moving leg during the transfer.
+      const u = motion.skillProgress;
+      const side = actor.skillSide;
+      const roll = state.skillKind === 3;
+      const fake = state.skillKind === 4;
+      const blend = smoothstep(0, 0.32, u) * (1 - smoothstep(0.68, 1, u));
+      const arc = Math.sin(u * Math.PI);
+      const reach = Math.max(0.08, Math.min(0.42, ballLocalZ - 0.09));
+      const bx = Math.max(-0.18, Math.min(0.18, ballLocalX));
+      const sweep = (smoothstep(0.15, 0.85, u) - 0.5) * (roll ? 0.25 : 0.43);
+      const x = fake ? side * 0.14 : bx + side * sweep;
+      const z = fake ? -0.26 + smoothstep(0.33, 0.75, u) * 0.38 : reach + (roll ? 0 : 0.08 * arc);
+      const lift = fake ? 0.18 * (1 - smoothstep(0.4, 0.85, u)) : roll ? 0.22 : 0.29 * arc;
+      const moving = side > 0 ? _tmpFootL : _tmpFootR;
+      const support = side > 0 ? _tmpFootR : _tmpFootL;
+      moving.lerp(_auxVecA.set(x, minBodyYForWorldFloor(x, ankleWorldFloorY, actor) + lift, z), blend);
+      const plant = -side * 0.19;
+      support.lerp(_auxVecA.set(plant, minBodyYForWorldFloor(plant, ankleWorldFloorY, actor), 0.03), blend);
+      if (side > 0) yawL = -0.28 * blend;
+      else yawR = 0.28 * blend;
     } else if (chargeCockBlend > 0.01) {
       // Active-Touch Dynamic L/R Kick Backswing + Planted Support Cleat!
       const kSign = actor.activeKickFoot;
@@ -7929,7 +7970,7 @@ export class ClassicFifa3DEngine {
         const elev1 = hasPlayerElevWords ? currPacked[elevBase + n] >>> 0 : 0;
         const jz0 = prevHasElevWords ? (elev0 & 0xfff) / 1000 : ((flags0 >>> 28) & 0xf) * 0.06;
         const jz1 = hasPlayerElevWords ? (elev1 & 0xfff) / 1000 : ((flags >>> 28) & 0xf) * 0.06;
-        const jumpZ = teleported ? jz1 : jz0 + (jz1 - jz0) * tInterp;
+        let jumpZ = teleported ? jz1 : jz0 + (jz1 - jz0) * tInterp;
         const vz0 = prevHasElevWords ? (((elev0 >>> 12) & 0x3fff) - 8192) / 1000 : 0;
         const vz1 = hasPlayerElevWords ? (((elev1 >>> 12) & 0x3fff) - 8192) / 1000 : 0;
         const jumpVel = teleported
@@ -7937,6 +7978,12 @@ export class ClassicFifa3DEngine {
           : hasPlayerElevWords && prevHasElevWords
             ? vz0 + (vz1 - vz0) * tInterp
             : (jz1 - jz0) * 60;
+        // The simulation integrates height before gravity. Match the same
+        // display offset as the ball and horizontal run, using the velocity
+        // on the appropriate side of the tick. Only advance a confirmed jump.
+        if (lead && !teleported && hasPlayerElevWords && prevHasElevWords && jz1 > 0) {
+          jumpZ = Math.max(0, jz1 + (lead < 0 ? vz0 : vz1) * lead);
+        }
         const skillKind = hasPlayerElevWords ? (elev1 >>> 26) & 0x7 : 0;
         const recentKickKind = hasPlayerElevWords ? (elev1 >>> 29) & 0x7 : 0;
 

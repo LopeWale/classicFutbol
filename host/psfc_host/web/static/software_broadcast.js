@@ -348,7 +348,13 @@ export class SoftwareBroadcast {
     // Substitutions and mid-match switches from WebGL can introduce new assets.
     if (!this.atlases.has(image) || !this.meshes.has(indices)) this.prepareAthlete(actor);
     const model = this.meshes.get(indices);
-    actor.root.updateMatrixWorld(true);
+    // The CPU skinning pass only consumes bone matrices. Updating the
+    // entire actor also inverts the skinned mesh bind matrix and walks
+    // every WebGL overlay. Refresh just the bone branch and visible aim.
+    actor.bones[0].updateWorldMatrix(true, true);
+    if (actor.ctrlRing.visible && actor.aimWedge.visible) {
+      actor.aimWedge.updateWorldMatrix(false, false);
+    }
     actor.bodyMesh.skeleton.update();
     skin(model, actor.bodyMesh.skeleton.boneMatrices, this.matrix, this.width, this.height);
     drawMesh(model, this.atlases.get(image), this.width, this.height, this.color, this.depth);
