@@ -3432,6 +3432,7 @@ function togglePauseModal() {
   resetMatchKeys();
   padEdges.length = 0;
   paused = !paused;
+  if (!paused) resumeClock();
   const modal = document.getElementById("pause-modal");
   modal.hidden = !paused;
   if (paused && currentSnapshot) {
@@ -3634,6 +3635,7 @@ function renderPauseSubsPanel() {
             }
           }
         }
+        engine3d.prepareSubstitute(subsSide, targetSlot, m, team);
         queuedReservedQueue[subsSide].push(
           0x8000 | ((targetSlot & 0x1f) << 5) | (benchIdx & 0x1f)
         );
@@ -3668,7 +3670,13 @@ function toggleInstantReplay() {
   GameAudio.uiConfirm();
 }
 
+function resumeClock() {
+  // The first live frame must never catch up time spent in pause UI.
+  lastLoopMs = engine3d.lastTime = performance.now();
+}
+
 function exitInstantReplay() {
+  resumeClock();
   replayActive = false;
   paused = false;
   document.getElementById("replay-bar").hidden = true;
@@ -4288,6 +4296,7 @@ function mainLoop(nowMs) {
 }
 
 function runFrame(nowMs) {
+  const wasPaused = paused;
   const rawDelta = Math.max(0, nowMs - lastLoopMs);
   if (currentScreen === "match" && !paused && rawDelta > 25 && rawDelta <= FRAME_GAP_IS_SUSPEND_MS) {
     longestGapMs = Math.max(longestGapMs, rawDelta);
@@ -4336,7 +4345,9 @@ function runFrame(nowMs) {
     let steps = 0;
     const stepStartMs = performance.now();
     if (!paused) {
-      simAccumMs += frameDelta;
+      // Gamepad resume is detected inside this frame, after measuring
+      // frameDelta. The elapsed interval still belongs to the pause.
+      simAccumMs += wasPaused ? 0 : frameDelta;
       // Rounded frame timestamps (16.6, 16.7, 16.7 ms) can otherwise
       // produce 0, 1, 2 ticks. Borrow only near the expected boundary
       // and keep the signed remainder so real clock drift is paid back.
@@ -4464,6 +4475,8 @@ function runFrame(nowMs) {
           if (subPacked && subPacked[17] > 0) {
             drainLiveMatchEvents(subPacked);
           }
+          // A rejected substitution emits no event. Release the unused model.
+          if ((hQueued | aQueued) & 0x8000) engine3d.discardSubstitute();
           releaseSampledKeys();
           for (const state of padEdges) {
             if (!state?.sample) continue;

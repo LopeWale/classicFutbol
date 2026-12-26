@@ -527,6 +527,17 @@ const { chromium } = require("playwright");
       const overrun = [packed[0] - before, lastButtons() & 15];
       press(1, false);
       frame(step);
+      // Start resumes from inside the frame callback. A late callback
+      // belongs to the pause, even when the pad is already pressed.
+      document.getElementById("btn-hud-pause").click();
+      const pausedTick = packed[0];
+      press(9, true);
+      frame(180);
+      if (!document.getElementById("pause-modal").hidden || packed[0] !== pausedTick)
+        throw new Error("gamepad resume consumed paused time");
+      press(9, false);
+      frame(step);
+      if (packed[0] !== pausedTick + 1) throw new Error("gamepad resume lost first tick");
       // The USB receiver can report both edges before Chrome draws again.
       pad.connected = false;
       document.getElementById("btn-pair-webhid").click();
@@ -597,6 +608,7 @@ const { chromium } = require("playwright");
       document.getElementById("btn-hud-replay").click();
       frame(step);
       const playbackTick = packed[0];
+      elapseWithoutFrame(180);
       document.getElementById("btn-replay-exit").click();
       frame(step);
       const resumeTick = packed[0];
@@ -785,6 +797,18 @@ const { chromium } = require("playwright");
     assert.ok(result.restored && result.restartGuide);
     await page.evaluate(() => {
       const diag = window.__psfcDiagnostics;
+      frame(0); // Restore the live packed state after synthetic pose checks.
+      const engine = diag.engine3d;
+      let continuousChanges = 0;
+      const replace = engine.replacePlayerActor.bind(engine);
+      engine.replacePlayerActor = (side, idx, ...args) => {
+        const slot = side * packed[6] + idx;
+        const previous = engine.actors[slot];
+        replace(side, idx, ...args);
+        const next = engine.actors[slot];
+        if (next !== previous && next.stridePhase === previous.stridePhase && next.smoothYaw === previous.smoothYaw)
+          continuousChanges++;
+      };
       for (let used = 0; used <= 5; used++) {
         document.getElementById("btn-hud-pause").click();
         document.getElementById("btn-pause-subs-toggle").click();
@@ -795,8 +819,20 @@ const { chromium } = require("playwright");
           break;
         }
         if (!bench) throw new Error("bench blocked after " + used + " substitutions");
+        const before = engine.actors.slice();
+        const tick = packed[0];
+        elapseWithoutFrame(180);
         bench.click();
+        const pending = engine.substitute?.actor;
+        if (!pending || !engine.broadcast.atlases.has(pending.bodyMesh.material.map.image))
+          throw new Error("substitute not prepared while paused");
+        if (before.some((actor, i) => actor !== engine.actors[i])) throw new Error("unconfirmed substitution");
         frame(1000 / 60);
+        if (packed[0] !== tick + 1) throw new Error("paused time charged to match: " + (packed[0] - tick));
+        const changes = engine.actors.filter((actor, i) => actor !== before[i]);
+        if (changes.length !== 1 || changes[0] !== pending || engine.substitute)
+          throw new Error("substitute not prepared before live rendering");
+        if (continuousChanges !== used + 1) throw new Error("substitution broke the running step");
         if (diag.getSubsUsed()[0] !== used + 1) throw new Error("substitution failed at " + used);
       }
     });

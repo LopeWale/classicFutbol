@@ -7274,6 +7274,7 @@ export class ClassicFifa3DEngine {
   }
 
   loadSnapshotScene(snapshot) {
+    this.discardSubstitute();
     this.lastSnapshot = snapshot;
     this._lastAnimTick = -1;
     if (this.stadiumData) {
@@ -7323,25 +7324,7 @@ export class ClassicFifa3DEngine {
           shirt_number: idx + 1,
           role: idx === 0 ? "Goalkeeper" : "Midfielder",
         };
-        const isGk = idx === 0 || m.role === "Goalkeeper";
-        const kit = isGk
-          ? side === 0
-            ? kits.homeGk
-            : kits.awayGk
-          : side === 0
-            ? kits.homeOutfield
-            : kits.awayOutfield;
-
-        const actor = createFootballerActor({
-          kit,
-          shirtNumber: m.shirt_number,
-          surname: extractSurname(m.name),
-          footballerId: m.footballer_id,
-          clubShort: team.short_name,
-          isGk,
-          side,
-          scale: playerScale,
-        });
+        const actor = this.createTeamActor(side, idx, m, team);
         actor.root.visible = this.viewMode !== "showcase";
         this.scene.add(actor.root);
         this.actors.push(actor);
@@ -7386,23 +7369,7 @@ export class ClassicFifa3DEngine {
     }
   }
 
-  /**
-   * Hot-swaps a single 3D player mesh during a live deterministic in-match substitution!
-   */
-  replacePlayerActor(side, idx, member, team) {
-    if (!this.stadiumData || !member) return;
-    const pps = this.lastSnapshot ? this.lastSnapshot.format.players_per_side : this.actors.length >> 1;
-    const slot = side * pps + idx;
-    const prev = this.actors[slot];
-    if (!prev) return;
-
-    const prevX = prev.root.position.x;
-    const prevZ = prev.root.position.z;
-    const prevYaw = prev.smoothYaw;
-
-    this.scene.remove(prev.root);
-    disposeObjectTree(prev.root);
-
+  createTeamActor(side, idx, member, team) {
     const kits = this.stadiumData.kits;
     const isGk = idx === 0 || member.role === "Goalkeeper";
     const kit = isGk
@@ -7415,7 +7382,7 @@ export class ClassicFifa3DEngine {
     // One footballer in every format: the same body size in 5v5 and 11v11.
     const playerScale = 1.0;
 
-    const nextActor = createFootballerActor({
+    return createFootballerActor({
       kit,
       shirtNumber: member.shirt_number,
       surname: extractSurname(member.name),
@@ -7425,9 +7392,53 @@ export class ClassicFifa3DEngine {
       side,
       scale: playerScale,
     });
-    nextActor.root.position.set(prevX, 0, prevZ);
-    nextActor.smoothYaw = prevYaw;
-    nextActor.root.rotation.y = prevYaw;
+  }
+
+  discardSubstitute() {
+    if (!this.substitute) return;
+    disposeObjectTree(this.substitute.actor.root);
+    this.substitute = null;
+  }
+
+  // Build the model and warm its textures while paused. The outgoing
+  // player stays in the scene until the simulation confirms the change.
+  prepareSubstitute(side, idx, member, team) {
+    this.discardSubstitute();
+    const actor = this.createTeamActor(side, idx, member, team);
+    this.substitute = { side, idx, id: member.footballer_id, actor };
+    if (this.softwareGL && this.qualityLevel === QUALITY_LEVELS.length - 1) {
+      this.broadcast ??= new SoftwareBroadcast(this.canvas);
+      this.broadcast.prepareAthlete(actor);
+    } else {
+      this.renderer.initTexture(actor.bodyMesh.material.map);
+    }
+  }
+
+  replacePlayerActor(side, idx, member, team) {
+    if (!this.stadiumData || !member) return;
+    const slot = side * this.lastSnapshot.format.players_per_side + idx;
+    const prev = this.actors[slot];
+    if (!prev) return;
+    const pending = this.substitute;
+    let nextActor;
+    if (pending && pending.side === side && pending.idx === idx && pending.id === member.footballer_id) {
+      nextActor = pending.actor;
+      this.substitute = null;
+    } else {
+      nextActor = this.createTeamActor(side, idx, member, team);
+    }
+    // The simulated slot keeps moving. Match the step already in progress
+    // without inheriting a planted foot or a tackle from the old model.
+    nextActor.root.position.copy(prev.root.position);
+    nextActor.stridePhase = prev.stridePhase;
+    nextActor.smoothLoco = prev.smoothLoco;
+    nextActor.hasPrevPos = prev.hasPrevPos;
+    nextActor.prevWx = prev.prevWx;
+    nextActor.prevWy = prev.prevWy;
+    nextActor.smoothYaw = prev.smoothYaw;
+    nextActor.root.rotation.y = prev.smoothYaw;
+    this.scene.remove(prev.root);
+    disposeObjectTree(prev.root);
     nextActor.root.visible = this.viewMode !== "showcase";
     this.scene.add(nextActor.root);
     this.actors[slot] = nextActor;
