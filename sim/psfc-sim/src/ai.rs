@@ -5257,6 +5257,10 @@ const THROUGH_RUNNER_MM_S: i64 = 3_500;
 /// count as played in behind (the runner arrives there as the ball does).
 const THROUGH_BEHIND_SLACK_MM: i64 = 2_000;
 
+fn box_lane(ctx: &ShapeCtx, pos: Vec2) -> bool {
+    ctx.prog(pos.x) <= 15_000 && pos.y.abs() <= ctx.fmt.penalty_box_half_width()
+}
+
 /// Updates the side's team plan once per tick: reaction-delayed ball reference, phase
 /// (attack / defend / counter-press / retreat / counter-attack), slots, presser + cover, marks.
 fn update_team_plan(state: &MatchState, side: TeamSide) {
@@ -5809,13 +5813,20 @@ fn update_team_plan(state: &MatchState, side: TeamSide) {
     let mut taken = vec![false; opps.len()];
     let mut new_mark = vec![AI_NONE; n];
     let mut new_ticks = vec![0_u16; n];
+    // A wide ball can pull the formation slots farther apart than two marking
+    // zones. Inside the danger area a nearby defender can still pick up a run.
+    let in_box_lane = |o: usize| state.box_handoffs && box_lane(&ctx, opps[o].pos);
+    let mark_distance = |i: usize, o: usize| {
+        let anchor = def_anchor[i].dist(opps[o].pos);
+        if in_box_lane(o) { anchor.min(players[i].pos.dist(opps[o].pos)) } else { anchor }
+    };
     // (a) Incumbents.
     for i in 1..n {
         if !eligible[i] {
             continue;
         }
         let Some(o) = plan_idx(mem.mark_of[i]).filter(|&o| opp_ok(o) && !taken[o]) else { continue };
-        let d_anchor = def_anchor[i].dist(opps[o].pos);
+        let d_anchor = mark_distance(i, o);
         let back = ctx.slot(mem.slot_of[i]).is_some_and(|s| s.role.is_back_line());
         let runner = back && line_p != 0 && ctx.prog(opps[o].pos.x) < line_p;
         let keep = if runner {
@@ -5848,7 +5859,7 @@ fn update_team_plan(state: &MatchState, side: TeamSide) {
             if !eligible[i] || new_mark[i] != AI_NONE {
                 continue;
             }
-            let d = def_anchor[i].dist(opps[o].pos);
+            let d = mark_distance(i, o);
             if d <= zone && best.is_none_or(|(bd, _)| d < bd) {
                 best = Some((d, i));
             }
@@ -5865,11 +5876,11 @@ fn update_team_plan(state: &MatchState, side: TeamSide) {
         if new_ticks[i] < MARK_DWELL_TICKS || new_ticks[i] == 0 {
             continue;
         }
-        let cd = def_anchor[i].dist(opps[cur].pos);
+        let cd = mark_distance(i, cur);
         let mut best: Option<(Fp, usize)> = None;
         for o in 1..opps.len() {
             if opp_ok(o) && !taken[o] {
-                let d = def_anchor[i].dist(opps[o].pos);
+                let d = mark_distance(i, o);
                 if d <= zone && d + Fp::from_milli(MARK_INCUMBENT_MM) < cd && best.is_none_or(|(bd, _)| d < bd) {
                     best = Some((d, o));
                 }
@@ -5880,6 +5891,29 @@ fn update_team_plan(state: &MatchState, side: TeamSide) {
             taken[o] = true;
             new_mark[i] = o as u8;
             new_ticks[i] = 0;
+        }
+    }
+    // Exchange both assignments together once each defender has a clearly
+    // shorter route. A momentary overlap or a feint cannot trigger a swap.
+    if state.box_handoffs {
+        for i in 1..n {
+            let Some(a) = plan_idx(new_mark[i]).filter(|&o| in_box_lane(o)) else { continue };
+            if new_ticks[i] < MARK_DWELL_TICKS { continue; }
+            for j in i + 1..n {
+                let Some(b) = plan_idx(new_mark[j]).filter(|&o| in_box_lane(o)) else { continue };
+                if new_ticks[j] < MARK_DWELL_TICKS { continue; }
+                let improves = |d: usize, old: usize, next: usize| {
+                    let distance = players[d].pos.dist(opps[next].pos);
+                    distance <= zone && distance + Fp::from_milli(MARK_INCUMBENT_MM / 2)
+                        < players[d].pos.dist(opps[old].pos)
+                };
+                if improves(i, a, b) && improves(j, b, a) {
+                    new_mark.swap(i, j);
+                    new_ticks[i] = 0;
+                    new_ticks[j] = 0;
+                    break;
+                }
+            }
         }
     }
     mem.mark_of = new_mark;
@@ -8008,6 +8042,11 @@ fn outfield_shape_intent(state: &MatchState, side: TeamSide, idx: usize) -> AiMo
                         && opp.pos.y.abs() <= state.format.penalty_box_half_width()
                     {
                         if state.directed_five && plan_idx(mark) != Some(o_idx) {
+                            if state.box_handoffs && plan_idx(mark)
+                                .is_some_and(|o| box_lane(&ctx, state.players[opp_side][o].pos))
+                            {
+                                continue;
+                            }
                             // Respect the team's one-to-one marking plan. A
                             // second defender covers a different passing lane.
                             let mem = state.ai_memory.borrow();
@@ -8079,6 +8118,11 @@ fn outfield_shape_intent(state: &MatchState, side: TeamSide, idx: usize) -> AiMo
                     } + lp.mark_pull_pm)
                         .clamp(300, 900)
                 };
+                // Close the central cutback lane instead of staying near a
+                // wide formation slot. Preserve the level's cushion and lead.
+                let w = if state.box_handoffs && box_lane(&ctx, opp.pos) {
+                    w.max((820 + lp.mark_pull_pm).min(950))
+                } else { w };
                 let mut t = raw.lerp(mark_pt, Fp::from_milli(w));
                 if back_or_screen && !runner {
                     // The back line holds its shared height: marking may not drag it more than
@@ -9154,6 +9198,41 @@ mod difficulty_tests {
         assert_eq!(outlet(&state), Vec2::from_milli(8_000, -1_850));
         state.players[0][4].pos = Vec2::from_milli(8_000, -1_850);
         assert_eq!(outlet(&state), target);
+    }
+
+    #[test]
+    fn five_crossing_runners_do_not_pull_markers_across_each_other() {
+        let snap = FixtureSnapshot::sample_five_a_side(7);
+        let mut state = MatchSimulation::new(&snap).unwrap().state().clone();
+        state.ball.owner = Some((TeamSide::Away, 4));
+        state.controlled_idx[0] = 4;
+        for (i, y) in [(1, 10_000), (2, 2_000), (3, 7_000), (4, 12_000)] {
+            state.players[0][i].pos = Vec2::from_milli(-22_000, y);
+            state.players[1][i].pos = Vec2::from_milli(-21_000, y);
+        }
+        state.players[1][1].pos.x = Fp::from_milli(14_000);
+        state.ball.pos = Vec3::from_milli(-21_000, 12_000, 110);
+        for tick in 1..=100 {
+            state.tick = tick;
+            let offset = i64::from(tick.saturating_sub(10)) * 100;
+            state.players[1][2].pos.y = Fp::from_milli(offset);
+            state.players[1][3].pos.y = Fp::from_milli(9_000 - offset);
+            update_team_plan(&state, TeamSide::Home);
+            for idx in [2, 3] { outfield_shape_intent(&state, TeamSide::Home, idx); }
+            let m = &state.ai_memory.borrow()[0];
+            let pair = &m.mark_of[2..4];
+            // The movement targets must follow the handoff too. Remaining
+            // at the wide slot leaves the centre open despite a valid mark.
+            if tick == 55 {
+                for idx in [2, 3] {
+                    assert!((m.target[idx].y - Fp::from_milli(4_500)).abs() < Fp::from_int(3));
+                }
+            }
+            assert!(m.target[2].y < m.target[3].y);
+            assert!(pair == [2, 3] || pair == [3, 2], "lost a runner at {tick}: {pair:?}");
+            if tick <= 55 { assert_eq!(pair, &[2, 3]); }
+            if tick == 80 { assert_eq!(pair, &[3, 2]); }
+        }
     }
 
     #[test]

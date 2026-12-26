@@ -361,6 +361,9 @@ impl MatchSimulation {
 
         let mut sim = Self {
             state: MatchState {
+                box_handoffs: snapshot.format.players_per_side == 5
+                    && !matches!(snapshot.gameplay_version.as_str(),
+                        "0.1.0-5v5" | "0.1.1-5v5" | "0.1.2-5v5" | "0.1.3-5v5" | "0.1.4-5v5"),
                 directed_five: snapshot.format.players_per_side == 5
                     && !matches!(snapshot.gameplay_version.as_str(), "0.1.0-5v5" | "0.1.1-5v5"),
                 fixture_id: snapshot.fixture_id.clone(),
@@ -534,6 +537,7 @@ impl MatchSimulation {
         let mut restored: MatchState =
             serde_json::from_slice(bytes).map_err(|e| SimError(e.to_string()))?;
         restored.directed_five = self.state.directed_five;
+        restored.box_handoffs = self.state.box_handoffs;
         self.state = restored;
         Ok(())
     }
