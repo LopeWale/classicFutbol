@@ -7174,13 +7174,16 @@ export class ClassicFifa3DEngine {
     // When most frames miss, the median is itself a slow frame. Compare
     // against the faster end of the window to distinguish a fixed cadence.
     const fast = sorted[Math.floor(sorted.length * 0.1)];
-    const uneven = trimmedMs > 1000 / 55 && slow > QUALITY_DROP_MS && slow - fast > 2;
+    // On 100 Hz panels even the missed refreshes (20 ms) can stay
+    // below QUALITY_DROP_MS. Require evidence of a faster cadence.
+    const uneven = trimmedMs > 1000 / 55 && slow - fast > 2 &&
+      (slow > QUALITY_DROP_MS || fast < 1000 / 55);
     const misses = live && sorted.length >= 20 && (sorted[sorted.length - 2] > LONG_FRAME_MS || uneven);
     this.qualityMissWindows = misses ? this.qualityMissWindows + 1 : 0;
     const typical = sorted.length >= 20 && slow > LONG_FRAME_MS ? slow :
       this.qualityMissWindows >= 2 ? sorted[sorted.length - 2] : median;
+    const sustained = uneven && this.qualityMissWindows >= 2;
     if (this.broadcastActive && sorted.length >= 10) {
-      const sustained = uneven && this.qualityMissWindows >= 2;
       this.broadcast.adapt(Math.max(typical, slow), this.broadcastCostMs, live, sustained);
     }
     const settle = () => {
@@ -7188,7 +7191,7 @@ export class ClassicFifa3DEngine {
       this.qualityHoldUntil = nowMs + QUALITY_SETTLE_MS;
       this.qualityRetryAt = nowMs + this.qualityBackoffMs;
     };
-    if (typical > QUALITY_DROP_MS) {
+    if (typical > QUALITY_DROP_MS || sustained) {
       // A rung just tried cannot be held: straight back to the one that could, and wait longer.
       if (this.qualityRaisedAt >= 0 && nowMs - this.qualityRaisedAt < QUALITY_PROBATION_MS) {
         this.qualityBackoffMs = Math.min(this.qualityBackoffMs * 3, 600000);
@@ -7233,6 +7236,10 @@ export class ClassicFifa3DEngine {
       settle();
       return;
     }
+    // The first uneven window after a reduction is inconclusive. Clearing
+    // the baseline here makes every second window start a new trial and
+    // leaves the lowest setting in place even when nothing improved.
+    if (misses) return;
     // Fast enough: the run of drops, if any, is over.
     this.qualityDropStartMs = 0;
     this.qualityDropCount = 0;

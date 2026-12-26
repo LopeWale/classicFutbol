@@ -116,6 +116,9 @@ async function ladder(browser) {
       // A 120 Hz panel can lose refreshes without exceeding 25 ms.
       const uneven = i => i % 3 === 0 ? 25 : 2000 / 120;
       out.uneven = run(120, (lv, t, i) => lv < 4 ? uneven(i) : 2000 / 120);
+      // Eight double refreshes per nine frames on a 100 Hz display average 53 fps.
+      out.hz100 = run(120, (lv, t, i) => lv < 4 && i % 9 ? 20 : 10);
+      out.unresponsive = run(120, (lv, t, i) => uneven(i));
       out.shortLoad = run(120, (lv, t, i) => t < 900 ? uneven(i) : 16.7);
       out.fixed50 = run(120, (lv, t, i) => i % 2 ? 20.1 : 19.9);
       out.halfRefresh = run(120, lv => lv < 4 ? 33.3 : 16.7);
@@ -178,6 +181,8 @@ async function ladder(browser) {
       !res.cpuCheap && !res.cpuShort && !res.cpuCapped && !res.cpuRounded && !res.cpuHitch,
       JSON.stringify([res.cpuCheap, res.cpuShort, res.cpuCapped, res.cpuRounded, res.cpuHitch]));
     check(tag + " uneven 120 Hz play escapes 51 fps and holds", res.uneven.level === 4 && res.uneven.changes <= 4, JSON.stringify(res.uneven));
+    check(tag + " 100 Hz recovers from repeated double refreshes", res.hz100.level === 4 && res.hz100.changes <= 4, JSON.stringify(res.hz100));
+    check(tag + " unresponsive uneven load restores detail once", res.unresponsive.level === 0 && res.unresponsive.changes <= 7, JSON.stringify(res.unresponsive));
     check(tag + " no resize on a capped 50 Hz display or short-lived load", !res.fixed50.changes && !res.shortLoad.changes);
     check(`${tag}: live play escapes a 30 fps plateau and holds`, res.halfRefresh.level === 4 && res.halfRefresh.changes <= 4, JSON.stringify(res.halfRefresh));
     check(`${tag}: a later 30 fps plateau can escape an earlier failed reduction`, res.changedLoad.level === 4, JSON.stringify(res.changedLoad));
