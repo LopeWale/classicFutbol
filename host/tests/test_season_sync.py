@@ -353,3 +353,39 @@ def test_stale_feed_cannot_move_confirmed_human_match_before_takeover(tmp_path, 
     assert before["result_source"] == "played_vs_cpu"
     after = sync((2, 13, "2026-12-05T15:00:00Z", state, score))
     assert after == before
+
+
+def test_form_uses_rescheduled_kickoffs_after_late_import_and_correction(tmp_path):
+    from psfc_host.ledger.projections import project_standings
+
+    path = tmp_path / "form.db"
+    store = pl.WorldLedgerStore(path)
+    store.create_world(world_id=DEFAULT_WORLD_ID, name="Form", competition_name="League", season_label="2026/27")
+    store.create_competition(competition_id=pl.DEFAULT_LEAGUE_ID, world_id=DEFAULT_WORLD_ID,
+                             name="League", kind="league")
+    cat = pl.ClubCatalogue()
+    clubs = {
+        cid: {"name": club.name, "short_name": club.short_name, "primary_color": club.primary_color}
+        for cid, club in cat.clubs.items()
+    }
+
+    def form():
+        table = project_standings(store.list_events(DEFAULT_WORLD_ID), clubs)["standings"]
+        return next(r["form"] for r in table if r["club_id"] == "hull")
+
+    # The earliest fixture moves to the end. Finals arrive newest first.
+    pl.apply_schedule(store, cat, "test", {
+        ("hull", "brighton"): (1, 1, "2026-08-21T14:00:00Z", "scheduled", None),
+    })
+    opponents = ["brighton", "chelsea", "everton", "fulham", "leeds", "liverpool"]
+    scores = [[0, 1], [1, 0], [0, 0], [2, 0], [0, 2], [1, 1]]
+    pl.apply_schedule(store, cat, "test", {
+        ("hull", opponents[i]): (i + 1, i + 1, f"2026-10-{i or 6:02d}T14:00:00Z", "final", scores[i])
+        for i in [0, 5, 4, 3, 2, 1]
+    })
+    assert form() == list("DWLDL")
+    store.correct_result_admin(fixture_id="fix-mw2-hul-che", new_home_goals=0, new_away_goals=3)
+    store.close()
+    store = pl.WorldLedgerStore(path)
+    assert form() == list("DWLDL")
+    store.close()
