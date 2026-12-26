@@ -249,6 +249,7 @@ pub struct MatchSimulation {
     // Frozen fixtures replay with the corner positioning they started with.
     short_corner_support: bool,
     preserve_pass_direction: bool,
+    track_manual_receiver: bool,
 }
 
 impl MatchSimulation {
@@ -433,6 +434,9 @@ impl MatchSimulation {
                 recorded_events: Vec::new(),
             },
             virtual_user_frame: [false; 2],
+            track_manual_receiver: snapshot.format.players_per_side == 5
+                && !matches!(snapshot.gameplay_version.as_str(),
+                    "0.1.0-5v5" | "0.1.1-5v5" | "0.1.2-5v5" | "0.1.3-5v5"),
             preserve_pass_direction: snapshot.format.players_per_side == 5
                 && !matches!(snapshot.gameplay_version.as_str(), "0.1.0-5v5" | "0.1.1-5v5" | "0.1.2-5v5"),
             short_corner_support: snapshot.format.players_per_side == 5
@@ -5715,6 +5719,7 @@ impl MatchSimulation {
             }
         }
         let locked_teammate = best_receiver.is_some();
+        let track_receiver = directed && self.track_manual_receiver && assist_level == AssistLevel::Manual;
         let preserve_direction = directed && self.preserve_pass_direction;
         let (receiver_idx, mut target_pos) = match (assist_level, best_receiver) {
             (AssistLevel::Assisted, Some((r_idx, snapped_pos))) => (r_idx, snapped_pos),
@@ -5724,6 +5729,7 @@ impl MatchSimulation {
                     .normalize_or_zero();
                 (r_idx, kicker_pos + semi_dir.scale(pref_dist))
             }
+            _ if track_receiver => (kicker_idx, kicker_pos + aim_norm.scale(pref_dist)),
             _ => {
                 let manual_target = kicker_pos + aim_norm.scale(pref_dist);
                 // An empty lane has no receiver. Do not transfer control
@@ -5826,13 +5832,6 @@ impl MatchSimulation {
         let max_y = half_wid - Fp::from_milli(950);
         target_pos.x = target_pos.x.clamp(-max_x, max_x);
         target_pos.y = target_pos.y.clamp(-max_y, max_y);
-
-        let has_receiver = !directed || locked_teammate
-            || (assist_level == AssistLevel::Manual && (!preserve_direction || receiver_idx != kicker_idx));
-        if has_receiver && (is_through || in_attacking_wing) && receiver_idx != 0 && receiver_idx != kicker_idx {
-            self.state.players[s_idx][receiver_idx].run_boost_ticks =
-                self.state.players[s_idx][receiver_idx].run_boost_ticks.max(45);
-        }
 
         let receiver_was_offside =
             self.is_player_offside_at_pass(side, kicker_idx, receiver_idx);
@@ -5969,6 +5968,19 @@ impl MatchSimulation {
         self.state.ball.vel = Vec3::new(dir.x.mul(horiz_speed), dir.y.mul(horiz_speed), vz);
         self.state.ball.spin_side = pass_spin_side;
         self.state.ball.spin_top = pass_spin_top;
+        let (receiver_idx, receiver_was_offside) = if track_receiver {
+            let idx = self.manual_receiver(s_idx, kicker_idx, aim_norm, pref_dist).unwrap_or(kicker_idx);
+            (idx, self.state.ball.offside_mask & (1 << idx) != 0)
+        } else {
+            (receiver_idx, receiver_was_offside)
+        };
+        let has_receiver = !directed || locked_teammate
+            || (assist_level == AssistLevel::Manual && (!preserve_direction || receiver_idx != kicker_idx));
+        if has_receiver && (is_through || in_attacking_wing) && receiver_idx != 0 && receiver_idx != kicker_idx {
+            self.state.players[s_idx][receiver_idx].run_boost_ticks =
+                self.state.players[s_idx][receiver_idx].run_boost_ticks.max(45);
+        }
+
         self.state.ball.pass_in_flight = has_receiver.then(|| PassInFlight {
             team: side,
             passer_idx: kicker_idx,
@@ -5996,6 +6008,37 @@ impl MatchSimulation {
             None,
             format!("{kicker_name} pass"),
         );
+    }
+
+    // Predict only at release. A manual pass never bends toward the selected runner.
+    fn manual_receiver(&self, team: usize, kicker: usize, aim: Vec2, range: Fp) -> Option<usize> {
+        let players = &self.state.players[team];
+        let origin = players[kicker].pos;
+        let ball = &self.state.ball;
+        let (mut pos, mut vel) = (ball.pos, ball.vel);
+        let (mut side, mut top) = (ball.spin_side, ball.spin_top);
+        for tick in 1..=3 * TICKS_PER_SECOND as u32 {
+            step_free_ball_kinematics(&mut pos, &mut vel, &mut side, &mut top);
+            if pos.x.abs() > self.state.format.half_length() || pos.y.abs() > self.state.format.half_width() {
+                break;
+            }
+            if tick % 4 != 0 || pos.z > Fp::from_milli(2_250) {
+                continue;
+            }
+            let first = players.iter().enumerate().skip(1)
+                .filter(|(i, p)| *i != kicker && !p.sent_off && (p.pos - origin).dot(aim) > Fp::ZERO)
+                .map(|(i, p)| (crate::ai::estimate_ticks_to_point(p, pos.xy()), i))
+                .min();
+            if let Some((arrival, idx)) = first {
+                if arrival <= tick {
+                    return Some(idx);
+                }
+            }
+            if pos.xy().dist(origin) >= range && pos.z <= Fp::from_milli(200) {
+                break;
+            }
+        }
+        None
     }
 
     fn is_player_offside_at_pass(
@@ -14446,6 +14489,51 @@ mod tests {
                     assert_eq!(s.state.controlled_idx[0], 1);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn manual_pass_does_not_switch_to_unreachable_teammate() {
+        for button in [BTN_PASS, BTN_THROUGH, BTN_LOB] {
+            let mut s = combination_lab();
+            // The only teammate ahead is 18 m across the pitch.
+            place(&mut s, 0, 2, 1_000, 18_000);
+            let cfg = &mut s.state.control_settings[0];
+            cfg.pass_assist = AssistLevel::Manual;
+            cfg.through_assist = AssistLevel::Manual;
+            cfg.cross_assist = AssistLevel::Manual;
+            s.execute_kick(TeamSide::Home, 1, button, 8, false, false, Vec2::new(Fp::ONE, Fp::ZERO));
+            assert_eq!(s.state.controlled_idx[0], 1, "wrong switch on {button}");
+            assert!(s.state.ball.pass_in_flight.is_none());
+            assert_eq!(s.state.players[0][2].run_boost_ticks, 0);
+        }
+    }
+
+    #[test]
+    fn manual_pass_selects_runner_crossing_the_ball_path_before_distant_target() {
+        let mut s = combination_lab();
+        place(&mut s, 0, 2, 7_000, 2_000);
+        s.state.players[0][2].vel = Vec2::from_milli(0, -4_000);
+        place(&mut s, 0, 3, 18_000, 8_000);
+        s.state.control_settings[0].through_assist = AssistLevel::Manual;
+        s.execute_kick(TeamSide::Home, 1, BTN_THROUGH, 12, false, false, Vec2::new(Fp::ONE, Fp::ZERO));
+        assert_eq!(s.state.controlled_idx[0], 2);
+        assert_eq!(s.state.ball.pass_in_flight.as_ref().unwrap().intended_receiver_idx, 2);
+        assert_eq!(s.state.players[0][3].run_boost_ticks, 0);
+    }
+
+    #[test]
+    fn manual_pass_out_of_play_does_not_switch_to_nearby_runner() {
+        for sign in [-1, 1] {
+            let mut s = combination_lab();
+            let y = sign * (s.state.format.half_width().to_milli() - 600);
+            place(&mut s, 0, 1, 0, y);
+            place(&mut s, 0, 2, 1_500, y + sign * 300);
+            s.state.control_settings[0].pass_assist = AssistLevel::Manual;
+            s.state.ball.pos = Vec3::from_milli(0, y + sign * 350, 110);
+            s.execute_kick(TeamSide::Home, 1, BTN_PASS, 8, false, false, Vec2::from_milli(0, sign * 1_000));
+            assert_eq!(s.state.controlled_idx[0], 1);
+            assert!(s.state.ball.pass_in_flight.is_none());
         }
     }
 
