@@ -369,12 +369,14 @@ impl MatchSimulation {
             (5, "0.1.3-5v5") => 3,
             (5, "0.1.4-5v5") => 4,
             (5, "0.1.5-5v5") => 5,
-            (5, _) => 6,
+            (5, "0.1.6-5v5") => 6,
+            (5, _) => 7,
             _ => 0,
         };
         let mut sim = Self {
             state: MatchState {
                 continuous_strike: five_revision >= 6,
+                stride_passes: five_revision >= 7,
                 box_handoffs: five_revision >= 5,
                 directed_five: five_revision >= 2,
                 fixture_id: snapshot.fixture_id.clone(),
@@ -546,6 +548,7 @@ impl MatchSimulation {
         restored.directed_five = self.state.directed_five;
         restored.box_handoffs = self.state.box_handoffs;
         restored.continuous_strike = self.state.continuous_strike;
+        restored.stride_passes = self.state.stride_passes;
         self.state = restored;
         Ok(())
     }
@@ -3784,7 +3787,8 @@ impl MatchSimulation {
                     .filter(|pf| pf.team == side && pf.intended_receiver_idx == idx && ball_is_loose)
                     .map(|pf| pf.target_pos);
                 // Where and how he takes it: the receive rule every receiver uses (`ai::receive_point`).
-                let my_receive = my_pass_target.map(|_| crate::ai::receive_point(&self.state, side, idx));
+                let my_receive = (is_controlled && !is_gk && my_pass_target.is_some() && !super_cancel_now)
+                    .then(|| crate::ai::receive_point(&self.state, side, idx));
                 let is_open_play = matches!(self.state.phase, MatchPhase::OpenPlay);
                 let pitch_half_len = self.state.format.half_length();
                 let own_box_depth = self.state.format.penalty_box_depth();
@@ -4529,13 +4533,22 @@ impl MatchSimulation {
                             // used to steer him to the pass's target point and, inside 4.2 m of the
                             // ball, to a point between the ball and that target: off the line he
                             // had settled on, then back head-on into the ball.
-                            let (assist_dir, _) = if how == crate::ai::Receive::Contested {
+                            let (assist_dir, sprint) = if how == crate::ai::Receive::Contested {
                                 ((recv_pt - p.pos).normalize_or_zero(), true)
                             } else {
                                 crate::ai::receive_move(p, recv_pt, how)
                             };
                             if move_dir.len() <= Fp::from_milli(155) {
                                 move_dir = assist_dir;
+                                // Carry a timed run through the handoff. Leave manual steering,
+                                // analog sprint and close contested touches to the player.
+                                if self.state.stride_passes && sprint && sprint_throttle == 0
+                                    && side_input.move_vec().len() <= Fp::from_milli(155)
+                                    && matches!(how, crate::ai::Receive::Stride { .. } | crate::ai::Receive::RunOn { .. })
+                                    && assist_dir.dot(p.vel) > Fp::ZERO
+                                {
+                                    eff_sprint_throttle = 1_000;
+                                }
                             } else if assist_dir != Vec2::ZERO
                                 && move_dir.normalize_or_zero().dot(assist_dir.normalize_or_zero()) > Fp::from_milli(-250)
                             {
@@ -5952,7 +5965,24 @@ impl MatchSimulation {
             )
         } else if is_through {
             let blocker_zip = if bypassing_blocker { Fp::from_milli(2_200) } else { Fp::ZERO };
-            let spd = ground_pass_launch_speed(solver_dist, charge_norm, true, false, blocker_zip);
+            let mut spd = ground_pass_launch_speed(solver_dist, charge_norm, true, false, blocker_zip);
+            if self.state.stride_passes && human && locked_teammate && assist_level == AssistLevel::Assisted {
+                let runner = &self.state.players[s_idx][receiver_idx];
+                let along = runner.vel.dot(dir);
+                let gap = (runner.pos - kicker_pos).dot(dir) - Fp::from_milli(340);
+                // A rolling pass aimed ahead can still stop behind a sprinter.
+                // Close the gap within the 84-tick forecast, allowing for turf
+                // drag at the mean speed. Leave crossing runs and manual power alone.
+                if gap > Fp::ZERO && along > Fp::from_int(4)
+                    && along >= runner.vel.len().mul(Fp::from_milli(900))
+                {
+                    let flight = Fp::from_milli(1_300) - charge_norm.mul(Fp::from_milli(300));
+                    let mean = along + gap.div(flight);
+                    let loss = Fp::from_milli(BALL_ROLL_DECEL_MM_S2) + mean.mul(Fp::from_milli(180));
+                    let launch = mean + loss.mul(flight).mul(Fp::from_milli(500));
+                    spd = spd.max(launch.min(Fp::from_milli(22_800)));
+                }
+            }
             (spd, Fp::ZERO, Fp::from_milli(-1_150))
         } else if is_driven {
             let target_arr = Fp::from_milli(15_200) + charge_norm.mul(Fp::from_milli(4_400));
@@ -14673,7 +14703,7 @@ mod tests {
 
     #[test]
     fn frozen_five_a_side_rules_survive_rollback() {
-        for rev in 0..=6 {
+        for rev in 0..=7 {
             let mut snap = FixtureSnapshot::sample_five_a_side(7);
             snap.gameplay_version = format!("0.1.{rev}-5v5");
             let mut s = MatchSimulation::new(&snap).unwrap();
@@ -14685,6 +14715,7 @@ mod tests {
             assert_eq!(s.track_manual_receiver, rev >= 4);
             assert_eq!(s.state.box_handoffs, rev >= 5);
             assert_eq!(s.state.continuous_strike, rev >= 6);
+            assert_eq!(s.state.stride_passes, rev >= 7);
         }
     }
 
@@ -14796,6 +14827,50 @@ mod tests {
         let m = &s.state.ai_memory.borrow()[0];
         assert_eq!(m.run_role[3], crate::ai::RUN_CALLED);
         assert_ne!(m.run_role[2], crate::ai::RUN_CALLED);
+    }
+
+    #[test]
+    fn through_ball_receiver_does_not_brake_when_control_changes() {
+        let mut s = combination_lab();
+        place(&mut s, 0, 2, 7_000, 0);
+        s.state.players[0][2].vel = Vec2::from_milli(8_500, 0);
+        s.execute_kick(TeamSide::Home, 1, BTN_THROUGH, 12, false, false, Vec2::new(Fp::ONE, Fp::ZERO));
+        assert_eq!(s.state.controlled_idx[0], 2);
+        let (pt, how) = crate::ai::receive_point(&s.state, TeamSide::Home, 2);
+        assert!(crate::ai::receive_move(&s.state.players[0][2], pt, how).1, "{how:?} {pt:?}");
+        assert!(pt.x > s.state.players[0][2].pos.x);
+        let mut steer = s.clone();
+        for _ in 0..6 {
+            s.tick(&[InputFrame::IDLE; 2]);
+            steer.tick(&[hold(0, -127, 0), InputFrame::IDLE]);
+            assert!(s.state.players[0][2].vel.x >= Fp::from_int(8));
+        }
+        assert!(steer.state.players[0][2].vel.x < Fp::from_int(6));
+        for _ in 0..90 {
+            if s.state.ball.owner.is_some() { break; }
+            s.tick(&[InputFrame::IDLE; 2]);
+        }
+        assert_eq!(s.state.ball.owner, Some((TeamSide::Home, 2)));
+        assert!(s.state.players[0][2].vel.x > Fp::from_int(5));
+    }
+
+    #[test]
+    fn through_ball_pace_respects_power_and_does_not_override_manual_aim() {
+        let kick = |assist, charge, stride_passes| {
+            let mut s = combination_lab();
+            s.state.stride_passes = stride_passes;
+            s.state.control_settings[0].through_assist = assist;
+            place(&mut s, 0, 2, 7_000, 0);
+            s.state.players[0][2].vel = Vec2::from_milli(8_500, 0);
+            s.execute_kick(TeamSide::Home, 1, BTN_THROUGH, charge, false, false, Vec2::new(Fp::ONE, Fp::ZERO));
+            s.state.ball.vel
+        };
+        for assist in [AssistLevel::Manual, AssistLevel::Semi] {
+            assert_eq!(kick(assist, 12, true), kick(assist, 12, false));
+        }
+        let tap = kick(AssistLevel::Assisted, 4, true);
+        assert!(tap.x > kick(AssistLevel::Assisted, 4, false).x);
+        assert!(kick(AssistLevel::Assisted, 18, true).x > tap.x);
     }
 
     #[test]

@@ -2465,9 +2465,19 @@ pub fn receive_point(state: &MatchState, side: TeamSide, idx: usize) -> (Vec2, R
         // The meeting point: the first point of the ball's path, ahead of him, that the ball
         // reaches no later than he would running on at his current pace.
         let speed = p.vel.len();
+        let sprinting = state.stride_passes && speed > Fp::from_milli(5_450 + i64::from(p.attributes.pace) * 26);
         let meet = waypoints.iter().enumerate().find_map(|(i, pt3)| {
             let pt = pt3.xy();
             let t = (i as u32 + 1) * 4;
+            // At sprint speed a four-tick sample can skip the narrow
+            // interval between the ball reaching the runner and passing him.
+            // Use the same foot reach as estimate_ticks_to_point.
+            if sprinting && pt3.z <= low {
+                let stride = p.pos + p.vel.scale(Fp::from_ratio(i64::from(t), 60));
+                if pt.dist(stride) <= Fp::from_milli(520) {
+                    return Some((i, pt));
+                }
+            }
             let ahead = (pt - p.pos).dot(run_dir);
             (pt3.z <= low && ahead >= speed.mul(Fp::from_ratio(i64::from(t), 60)) && estimate_ticks_to_point(p, pt) <= t)
                 .then_some((i, pt))
@@ -2738,7 +2748,8 @@ pub fn compute_outfield_ai_intent(
                     trigger_dive: None,
                 };
             }
-            let (intercept_pt, _) = best_ball_intercept_for_player(state, side, idx);
+            // Contested already returned the earliest intercept from this forecast.
+            let intercept_pt = recv_pt;
             let delta_meet = intercept_pt - p.pos;
             let mut contested_close = false;
             for opp in &state.players[side.opponent().index()] {
