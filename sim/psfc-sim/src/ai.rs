@@ -1,5 +1,8 @@
 //! Deterministic Goalkeeper AI, 3-Tier Outfield Tactical AI, and Physics-Based CPU Controller.
 
+use std::borrow::Cow;
+use std::sync::LazyLock;
+
 use crate::config::{CpuDifficulty, TeamSide};
 use crate::input::{
     charge_units_to_ticks, InputFrame, BTN_CONTAIN, BTN_FINESSE, BTN_JOCKEY, BTN_LOB, BTN_PASS,
@@ -4820,6 +4823,20 @@ fn smooth_noise_pm(tick: u32, period: u32, key_a: u32, key_b: u32) -> i64 {
     n0 + ((n1 - n0) * frac) / period as i64
 }
 
+// The role layout is immutable. Keep only the three selectable 5v5 shapes
+// here. Custom and historical formations still use the general parser.
+fn planning_slots(formation: &str, count: usize) -> Cow<'static, [ShapeSlot]> {
+    static DIAMOND: LazyLock<Vec<ShapeSlot>> = LazyLock::new(|| formation_shape("1-2-1", 5));
+    static BOX: LazyLock<Vec<ShapeSlot>> = LazyLock::new(|| formation_shape("2-2", 5));
+    static TWO_UP: LazyLock<Vec<ShapeSlot>> = LazyLock::new(|| formation_shape("1-1-2", 5));
+    match (count, formation) {
+        (5, "1-2-1") => Cow::Borrowed(&DIAMOND),
+        (5, "2-2") => Cow::Borrowed(&BOX),
+        (5, "1-1-2") => Cow::Borrowed(&TWO_UP),
+        _ => Cow::Owned(formation_shape(formation, count)),
+    }
+}
+
 /// Geometry helper in the team's attacking frame: `prog` = millimetres from own goal line
 /// towards the opponent goal; `yf` = lateral millimetres (negative = left when attacking).
 struct ShapeCtx<'a> {
@@ -4833,7 +4850,7 @@ struct ShapeCtx<'a> {
     /// Rule book's offside zone, mm past halfway (`RulesProfile::offside_zone_mm`).
     offside_zone: i64,
     style: TeamStyle,
-    slots: Vec<ShapeSlot>,
+    slots: Cow<'static, [ShapeSlot]>,
 }
 
 impl<'a> ShapeCtx<'a> {
@@ -4848,7 +4865,7 @@ impl<'a> ShapeCtx<'a> {
             fmt: &state.format,
             offside_zone: crate::referee::RulesProfile::of(state).offside_zone_mm(&state.format),
             style: team_style(state, side),
-            slots: formation_shape(
+            slots: planning_slots(
                 &state.teams[side.index()].formation,
                 state.format.players_per_side,
             ),
@@ -5167,16 +5184,6 @@ fn assign_slots(ctx: &ShapeCtx, state: &MatchState, mem: &mut TeamAiMemory, anch
         kept.remove(drop_pos);
     }
     let m = kept.len().min(n);
-    let cost = |pi: usize, kk: usize| -> i64 {
-        let p = &players[active[pi]];
-        let k = kept[kk];
-        let band = (role_band(p.role) - ctx.slots[k].role.band()).abs();
-        let mut c = dist_dm_sq(p.pos, anchors[k]) + band * band * 60_000;
-        if mem.slot_of[active[pi]] != k as u8 {
-            c += 900;
-        }
-        c
-    };
     // Previous assignment as positions into `kept`.
     let mut prev: Vec<usize> = Vec::with_capacity(n);
     let mut prev_valid = true;
@@ -5189,27 +5196,41 @@ fn assign_slots(ctx: &ShapeCtx, state: &MatchState, mem: &mut TeamAiMemory, anch
             }
         }
     }
+    mem.slot_of[0] = AI_NONE;
+    if prev_valid && mem.slot_ticks < 30 {
+        mem.slot_ticks += 1;
+        return;
+    }
+    let cost = |pi: usize, kk: usize| -> i64 {
+        let p = &players[active[pi]];
+        let k = kept[kk];
+        let band = (role_band(p.role) - ctx.slots[k].role.band()).abs();
+        let mut c = dist_dm_sq(p.pos, anchors[k]) + band * band * 60_000;
+        if mem.slot_of[active[pi]] != k as u8 {
+            c += 900;
+        }
+        c
+    };
     let total = |assign: &[usize]| -> i64 { (0..m).map(|pi| cost(pi, assign[pi])).sum() };
 
-    let mut best: Vec<usize>;
-    if n == 4 && m == 4 {
+    let (best, adopt): (Cow<'_, [usize]>, bool) = if n == 4 && m == 4 {
         const PERMS: [[usize; 4]; 24] = [
             [0, 1, 2, 3], [0, 1, 3, 2], [0, 2, 1, 3], [0, 2, 3, 1], [0, 3, 1, 2], [0, 3, 2, 1],
             [1, 0, 2, 3], [1, 0, 3, 2], [1, 2, 0, 3], [1, 2, 3, 0], [1, 3, 0, 2], [1, 3, 2, 0],
             [2, 0, 1, 3], [2, 0, 3, 1], [2, 1, 0, 3], [2, 1, 3, 0], [2, 3, 0, 1], [2, 3, 1, 0],
             [3, 0, 1, 2], [3, 0, 2, 1], [3, 1, 0, 2], [3, 1, 2, 0], [3, 2, 0, 1], [3, 2, 1, 0],
         ];
-        let mut best_c = i64::MAX;
-        best = PERMS[0].to_vec();
-        for perm in &PERMS {
-            let c = total(perm);
-            if c < best_c {
-                best_c = c;
-                best = perm.to_vec();
-            }
-        }
+        // Each player/slot pair occurs six times. Evaluate it once per
+        // plan and retain the first minimum in the original replay order.
+        let costs: [[i64; 4]; 4] = std::array::from_fn(|i| std::array::from_fn(|k| cost(i, k)));
+        let score = |perm: &[usize]| {
+            costs[0][perm[0]] + costs[1][perm[1]] + costs[2][perm[2]] + costs[3][perm[3]]
+        };
+        let winner = PERMS.iter().min_by_key(|p| score(*p)).unwrap();
+        let adopt = !prev_valid || score(winner) < score(&prev);
+        (Cow::Borrowed(winner), adopt)
     } else {
-        best = if prev_valid {
+        let mut best = if prev_valid {
             prev.clone()
         } else {
             // Greedy role-aware seed: each player (defenders first) takes his cheapest free slot.
@@ -5250,9 +5271,10 @@ fn assign_slots(ctx: &ShapeCtx, state: &MatchState, mem: &mut TeamAiMemory, anch
                 break;
             }
         }
-    }
-    let adopt = !prev_valid || (mem.slot_ticks >= 30 && total(&best) < total(&prev));
-    if adopt && (!prev_valid || best != prev) {
+        let adopt = !prev_valid || total(&best) < total(&prev);
+        (Cow::Owned(best), adopt)
+    };
+    if adopt {
         for (pi, &kk) in best.iter().enumerate().take(m) {
             mem.slot_of[active[pi]] = kept[kk] as u8;
         }
@@ -5260,7 +5282,6 @@ fn assign_slots(ctx: &ShapeCtx, state: &MatchState, mem: &mut TeamAiMemory, anch
     } else {
         mem.slot_ticks = mem.slot_ticks.saturating_add(1);
     }
-    mem.slot_of[0] = AI_NONE;
 }
 
 /// Forward speed (mm/s) at which a team-mate counts as making a run for a through ball: above a
@@ -9205,6 +9226,72 @@ mod difficulty_tests {
     use crate::config::SideController;
     use crate::snapshot::FixtureSnapshot;
     use crate::MatchSimulation;
+
+    #[test]
+    fn five_plans_keep_formations_separate() {
+        for (formation, count) in [
+            ("1-2-1", 5), ("2-2", 5), ("1-1-2", 5), ("2-1-1", 5),
+            ("1-2-1", 11), ("unknown", 5), ("1-2-1", 5),
+        ] {
+            assert_eq!(planning_slots(formation, count).as_ref(), formation_shape(formation, count));
+        }
+    }
+
+    #[test]
+    fn five_valid_slots_hold_for_thirty_ticks_then_reassign() {
+        let snap = FixtureSnapshot::sample_five_a_side(7);
+        let mut state = MatchSimulation::new(&snap).unwrap().state().clone();
+        state.teams[0].formation = "1-2-1".into();
+        let anchors = [-15000, -5000, 5000, 15000].map(|x| Vec2::from_milli(x, 0));
+        for (p, pos) in state.players[0][1..].iter_mut().zip(anchors) {
+            p.role = PlayerRole::Midfielder;
+            p.pos = pos;
+        }
+        let ctx = ShapeCtx::new(&state, TeamSide::Home);
+        let mut mem = TeamAiMemory::default();
+        mem.ensure_len(5);
+        mem.slot_of[1..].copy_from_slice(&[0, 2, 1, 3]);
+        for tick in 1..=30 {
+            assign_slots(&ctx, &state, &mut mem, &anchors);
+            assert_eq!(mem.slot_ticks, tick);
+            assert_eq!(&mem.slot_of[1..], &[0, 2, 1, 3]);
+        }
+        assign_slots(&ctx, &state, &mut mem, &anchors);
+        assert_eq!(&mem.slot_of[1..], &[0, 1, 2, 3]);
+        assert_eq!(mem.slot_ticks, 0);
+    }
+
+    #[test]
+    fn five_slot_hold_never_preserves_a_duplicate_or_vacant_back_line() {
+        let snap = FixtureSnapshot::sample_five_a_side(7);
+        let mut state = MatchSimulation::new(&snap).unwrap().state().clone();
+        state.teams[0].formation = "1-2-1".into();
+        let mut mem = TeamAiMemory::default();
+        mem.ensure_len(5);
+        let anchors = [Vec2::ZERO; 4];
+        // Equal costs leave the first permutation in place, even on a tie.
+        for player in &mut state.players[0][1..] {
+            player.pos = Vec2::ZERO;
+            player.role = PlayerRole::Midfielder;
+        }
+        let ctx = ShapeCtx::new(&state, TeamSide::Home);
+        assign_slots(&ctx, &state, &mut mem, &anchors);
+        assert_eq!(&mem.slot_of[1..], &[0, 1, 2, 3]);
+        mem.slot_of[2] = 0;
+        assign_slots(&ctx, &state, &mut mem, &anchors);
+        assert_eq!(mem.slot_ticks, 0);
+        let mut assigned = mem.slot_of[1..].to_vec();
+        assigned.sort_unstable();
+        assert_eq!(assigned, [0, 1, 2, 3]);
+        let back = mem.slot_of.iter().position(|&slot| slot == 0).unwrap();
+        state.players[0][back].sent_off = true;
+        let ctx = ShapeCtx::new(&state, TeamSide::Home);
+        assign_slots(&ctx, &state, &mut mem, &anchors);
+        let mut remaining: Vec<_> = (1..5).filter(|&i| i != back).map(|i| mem.slot_of[i]).collect();
+        remaining.sort_unstable();
+        assert_eq!(remaining, [0, 1, 2]);
+        assert_eq!(mem.slot_ticks, 0);
+    }
 
     fn monotone(name: &str, v: [i64; 5], rising: bool) {
         for w in v.windows(2) {
