@@ -558,6 +558,7 @@ The phase 1 row describes the original proposal. The current [format](../sim/psf
 | Player bodies and contact | [Procedural meshes](../host/psfc_host/web/static/footballer_body.js) share a rig with the [animator](../host/psfc_host/web/static/engine3d.js). The simulation supplies the kick cue. The renderer positions the boot and blends the follow-through. A contact check alone cannot establish visual parity with EA's animation. |
 | 60 FPS | [runFrame](../host/psfc_host/web/static/app.js) advances at 60 simulation ticks per second. The renderer presents on browser refreshes. A catch-up tick keeps time but cannot replace a missed refresh. |
 | Live season | [The feed](../host/psfc_host/ingest/premier_league.py) uses the fixture's scheduled round for takeover eligibility. [Projections](../host/psfc_host/ledger/projections.py) accept verified FPL stats only against the matching imported result. [Deployment settings](../README.md#keeping-the-season-across-server-restarts) determine whether saves survive worker replacement. |
+| Club crests | [Pre-match crest lookup](../host/psfc_host/web/static/club_crests.js) maps catalogue IDs to FPL team codes. The menu requests current artwork once per UTC day per club and falls back to initials. Update the code map for promoted clubs using `teams[].code` from FPL bootstrap data. Artwork stays outside the build and match snapshots. |
 
 ---
 

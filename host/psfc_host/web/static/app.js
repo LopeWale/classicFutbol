@@ -1,3 +1,4 @@
+import { renderClubCrest } from "./club_crests.js";
 import { submitResult, retryResults } from "./official_results.js";
 import {
   ClassicFifa3DEngine,
@@ -3138,8 +3139,8 @@ function renderPreMatchTeamCard(prefix, clubId, kitColorHex, kitTextColorHex) {
   if (!r) return;
 
   const crest = document.getElementById(`pm-${prefix}-crest`);
-  crest.textContent = r.short_name;
-  crest.style.background = kitColorHex || r.primary_color;
+  renderClubCrest(crest, clubId, r.short_name);
+  crest.style.setProperty("--kit-color", kitColorHex || r.primary_color);
   crest.style.color = kitTextColorHex || "#ffffff";
 
   document.getElementById(`pm-${prefix}-name`).textContent = r.name;

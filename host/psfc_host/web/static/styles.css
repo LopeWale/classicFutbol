@@ -688,6 +688,10 @@ kbd {
   flex-shrink: 0;
 }
 
+.pm-crest:not(:has(img)) { background: var(--kit-color); }
+.pm-crest:has(img) { border-color: transparent; }
+.pm-crest img { width: 100%; height: 100%; object-fit: contain; }
+
 .pm-club-name {
   font-family: var(--font-display);
   font-weight: 900;
