@@ -1,4 +1,4 @@
-import { refreshClubCrests, renderClubCrest } from "./club_crests.js";
+import { addClubCrest, refreshClubCrests, renderClubCrest, updateCrestStyles } from "./club_crests.js";
 import { submitResult, retryResults } from "./official_results.js";
 import {
   ClassicFifa3DEngine,
@@ -671,6 +671,18 @@ function navigateTo(screen) {
   document.body.classList.toggle("in-prematch-showcase", screen === "prematch");
   GameAudio.setMatchAmbience(screen === "match");
 
+  if (["menu", "season", "prematch"].includes(screen)) {
+    updateCrestStyles(document.documentElement.style);
+    refreshClubCrests(fetchWithDeadline).then(updated => {
+      if (!updated) return;
+      updateCrestStyles(document.documentElement.style);
+      if (currentScreen === "prematch") {
+        for (const [prefix, id] of [["home", pmHomeClub], ["away", pmAwayClub]]) {
+          renderClubCrest(document.getElementById(`pm-${prefix}-crest`), id, getClubRosterWithFallback(id)?.short_name || "");
+        }
+      }
+    });
+  }
   if (screen === "title" || screen === "menu" || screen === "season" || screen === "controllers") {
     engine3d.setViewMode("attract");
     if (!isAttractMatch) {
@@ -679,13 +691,6 @@ function navigateTo(screen) {
   } else if (screen === "prematch") {
     engine3d.setViewMode("showcase");
     renderPreMatchScreen();
-    refreshClubCrests(fetchWithDeadline).then(updated => {
-      if (updated && currentScreen === "prematch") {
-        for (const [prefix, id] of [["home", pmHomeClub], ["away", pmAwayClub]]) {
-          renderClubCrest(document.getElementById(`pm-${prefix}-crest`), id, getClubRosterWithFallback(id)?.short_name || "");
-        }
-      }
-    });
   } else if (screen === "squad") {
     engine3d.setViewMode("squad");
     renderSquadBuilder();
@@ -5069,6 +5074,8 @@ function buildFixtureCardElement(fx) {
     ${resultsOnly ? "" : `<div class="fx-bottom"><span>${realNote}</span>${actionHtml}</div>`}
   `;
 
+  addClubCrest(card.querySelector(".fx-mid > :first-child"), fx.home_club.club_id || fx.home_club_id);
+  addClubCrest(card.querySelector(".fx-mid > :last-child"), fx.away_club.club_id || fx.away_club_id);
   const playBtn = card.querySelector(".btn-play-fx");
   if (playBtn) {
     playBtn.addEventListener("click", () => {
@@ -5330,7 +5337,13 @@ function renderWorldOverview(data) {
         : nextPlayable.stage === "cup_final"
           ? "FA Parallel Cup Final"
           : `Premier League · Round ${nextPlayable.round}`;
-    hubMatchup.textContent = `${nextPlayable.home_club.short_name} vs ${nextPlayable.away_club.short_name}`;
+    const home = document.createElement("span");
+    const away = document.createElement("span");
+    home.textContent = nextPlayable.home_club.short_name;
+    away.textContent = nextPlayable.away_club.short_name;
+    addClubCrest(home, nextPlayable.home_club.club_id || nextPlayable.home_club_id);
+    addClubCrest(away, nextPlayable.away_club.club_id || nextPlayable.away_club_id);
+    hubMatchup.replaceChildren(home, " vs ", away);
     hubMeta.textContent = `${stg} · ${nextPlayable.result_source.replace(/_/g, " ").toUpperCase()}`;
     hubPlayBtn.disabled = false;
     hubPlayBtn.onclick = () => {
@@ -5385,6 +5398,9 @@ function renderWorldOverview(data) {
     }
   }
   miniTbody.innerHTML = miniRows.join("");
+  const visibleClubs = topSix.concat(extraRep);
+  miniTbody.querySelectorAll("td:nth-child(2) strong").forEach((label, index) =>
+    addClubCrest(label, visibleClubs[index].club_id));
 
   if (currentScreen !== "season") {
     if (currentScreen === "prematch") renderPreMatchScreen();
@@ -5433,6 +5449,8 @@ function renderWorldOverview(data) {
     })
     .join("");
 
+  data.standings.forEach((r, index) => addClubCrest(stBody.rows[index].cells[1].firstElementChild, r.club_id));
+
   const realBody = document.getElementById("real-standings");
   realBody.replaceChildren();
   for (const r of data.real_standings || []) {
@@ -5440,6 +5458,7 @@ function renderWorldOverview(data) {
     for (const value of [r.position, r.club_name, r.played, r.won, r.drawn, r.lost, r.gf, r.ga, r.gd, r.points]) {
       row.insertCell().textContent = value;
     }
+    addClubCrest(row.cells[1], r.club_id);
   }
   leagueView.disabled = !data.real_standings?.length;
   if (leagueView.disabled) leagueView.value = "parallel";

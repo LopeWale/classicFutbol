@@ -2824,3 +2824,13 @@ body.in-prematch-showcase :is(.console-topbar, .pm-team-card, .pm-settings-dock,
   pointer-events: none;
   user-select: none;
 }
+
+.club-label::before {
+  content: "";
+  display: inline-block;
+  width: 1.1em;
+  height: 1.1em;
+  margin-inline-end: .3em;
+  vertical-align: -.18em;
+  background: var(--club-image) center / contain no-repeat;
+}

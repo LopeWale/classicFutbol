@@ -25,6 +25,25 @@ export async function refreshClubCrests(request, now = Date.now()) {
   }
 }
 
+function badgeUrl(code, day) {
+  return `https://resources.premierleague.com/premierleague/badges/t${code}.png?day=${day}`;
+}
+
+// One shared URL per club, even when a full season is in the fixtures list.
+// Hidden rows don't need image elements, requests or load handlers.
+export function updateCrestStyles(style, now = Date.now()) {
+  const day = Math.floor(now / 86400000);
+  for (const [id, code] of codes) {
+    if (/^[a-z0-9-]+$/.test(id)) style.setProperty("--crest-" + id, `url("${badgeUrl(code, day)}")`);
+  }
+}
+
+export function addClubCrest(label, id) {
+  if (!id || !/^[a-z0-9-]+$/.test(id)) return;
+  label.classList.add("club-label");
+  label.style.setProperty("--club-image", `var(--crest-${id}, none)`);
+}
+
 // Keep assets out of builds and frozen fixture snapshots. On the next
 // menu visit each UTC day, request fresh artwork even for unchanged URLs.
 export function renderClubCrest(slot, clubId, initials, now = Date.now()) {
@@ -49,5 +68,5 @@ export function renderClubCrest(slot, clubId, initials, now = Date.now()) {
   image.onerror = () => {
     if (slot.dataset.crest === key) slot.dataset.retryAt = String(Date.now() + 60000);
   };
-  image.src = `https://resources.premierleague.com/premierleague/badges/t${code}.png?day=${day}`;
+  image.src = badgeUrl(code, day);
 }
