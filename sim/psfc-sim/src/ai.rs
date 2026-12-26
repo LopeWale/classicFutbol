@@ -6157,21 +6157,39 @@ fn elect_chaser(
             // computer actually starts to move players to intercept ... whereas leaves them walking
             // about for Semi"); any other loose ball keeps the fixed contest window.
             let opp_pass = state.ball.pass_in_flight.as_ref().is_some_and(|pf| pf.team != side);
-            let contest = if opp_pass {
-                level_profile(side_ai_level(state, side)).intercept_contest_ticks
-            } else {
-                CHASE_CONTEST_TICKS
-            };
+            let profile = level_profile(side_ai_level(state, side));
+            let contest = if opp_pass { profile.intercept_contest_ticks } else { CHASE_CONTEST_TICKS };
+            let pass_age = state.ball.pass_in_flight.as_ref()
+                .filter(|pf| state.five_defensive_reads && pf.team != side)
+                .map_or(u32::MAX, |pf| tick.saturating_sub(pf.launched_tick));
+            let manual = user && cpu_side_profile(state, side).is_none();
             // Candidates: every outfielder, the controlled player (either side) with the user's
             // `USER_CHASE_PREF_TICKS` preference (the old human rule "about as fast as the best AI
             // teammate"), under the same contest gate and GRF hysteresis as everyone, so the role
             // does not follow the auto-switch back and forth.
             let mut best: Option<(u32, usize)> = None;
             let mut best_ai: Option<u32> = None;
+            let mut incumbent_time = 0;
+            let mut best_time = 0;
             let mut inc_cost: Option<u32> = None;
             for (i, p) in players.iter().enumerate().skip(1) {
                 if p.sent_off {
                     continue;
+                }
+                // A new run after a pass behind the defender needs a shoulder
+                // check. Keep existing pursuits, manual input and blocks in reach.
+                if pass_age < 14 && i as u8 != prev && !(manual && i == controlled) {
+                    let to_ball = ball_xy - p.pos;
+                    let distance = to_ball.len();
+                    if distance > Fp::from_milli(1_500)
+                        && Vec2::from_bam(p.facing_bam, Fp::ONE).dot(to_ball) < Fp(-distance.0 / 2)
+                    {
+                        let rating = (70 - i32::from(p.attributes.reactions())).clamp(-30, 30);
+                        let delay = 3 + i32::from(profile.cp_react_ticks) / 2 + rating / 14;
+                        if pass_age < delay.clamp(3, 14) as u32 {
+                            continue;
+                        }
+                    }
                 }
                 let t = best_intercept_from_waypoints(p, &waypoints, false).1;
                 let mut c = t + role_cost(mem.slot_of.get(i).copied().unwrap_or(AI_NONE));
@@ -6181,9 +6199,11 @@ fn elect_chaser(
                     best_ai = Some(c);
                 }
                 if best.is_none_or(|(bc, _)| c < bc) {
+                    best_time = t;
                     best = Some((c, i));
                 }
                 if i as u8 == prev {
+                    incumbent_time = t;
                     inc_cost = Some(c);
                 }
             }
@@ -6209,13 +6229,24 @@ fn elect_chaser(
                 // On a lost race, evaluate the replacement immediately under
                 // the same difficulty gate as a fresh interception.
                 let released = inc_cost.is_some_and(|ic| ic > CHASE_CONTEST_TICKS && ic >= opp_best + CHASE_RELEASE_TICKS);
+                // Switching control and role costs can reorder two players
+                // even if the second cannot beat the first to the ball.
+                // A second late defender should hold his lane rather than
+                // abandon it to lose the same race. Use the first touch
+                // window only when electing the initial challenger.
+                let faster = !state.five_defensive_reads
+                    || (best_time <= opp_best && clearly_better(best_time, incumbent_time));
                 chosen = match inc_cost.filter(|_| !released) {
                     None if released && !state.defensive_handoffs => 0,
+                    // Give the new chaser time to turn. A fresh pass can
+                    // still demand an immediate interception.
+                    None if released && state.five_defensive_reads && pass_age > 1 && !faster => 0,
+                    None if released && state.five_defensive_reads && pass_age > 1 && !due => prev,
                     Some(ic) => {
                         if due {
                             eval_now = true;
                         }
-                        if due && best_i as u8 != prev && clearly_better(best_c, ic) {
+                        if due && faster && best_i as u8 != prev && clearly_better(best_c, ic) {
                             best_i as u8
                         } else {
                             prev
@@ -8524,6 +8555,22 @@ fn outfield_shape_intent(state: &MatchState, side: TeamSide, idx: usize) -> AiMo
         }
     }
 
+    // When the user calls a second defender, a displaced presser must
+    // clear the challenge before tracking his next mark across the ball.
+    if state.five_defensive_reads && !press_role {
+        if let (Some(ci), Some(mate)) = (opp_carrier, state.teammate_contain_idx[side.index()]) {
+            let carrier = state.players[side.opponent().index()][ci].pos;
+            let away = p.pos - carrier;
+            if idx != mate && idx != state.controlled_idx[side.index()]
+                && away.len() < Fp::from_milli(ENGAGER_RADIUS_MM)
+            {
+                target = carrier + away.normalize_or_zero().scale(Fp::from_milli(NON_ENGAGER_GAP_MM));
+                um.tgt_vel = Vec2::ZERO;
+                force_sprint = true;
+            }
+        }
+    }
+
     // Arrive: proportional speed inside the slow radius (braking-consistent, d_slow = v^2 / 2a),
     // dead-zone set by positioning (160-510 mm, already the report's 0.4-0.5 m target radius band
     // for an average player; a hard 0.4 m floor left yielders short of the yield radius).
@@ -9327,6 +9374,47 @@ mod difficulty_tests {
     }
 
     #[test]
+    fn blind_side_pass_requires_a_read_before_leaving_shape() {
+        let mut state = wide_pass();
+        let home = TeamSide::Home;
+        let chase = |state: &MatchState, controlled| {
+            let mut mem = TeamAiMemory::default();
+            elect_chaser(state, home, &mut mem, controlled, |_| 0);
+            mem.chaser
+        };
+        // The pass comes from behind. The defender is two metres away
+        // and has no prior pursuit to continue.
+        state.players[0][2].pos = Vec2::from_milli(-24_000, 9_000);
+        state.players[0][2].facing_bam = 32768;
+        state.players[0][2].attributes.reactions = 40;
+        state.rules.home_controller = SideController::Cpu(CpuDifficulty::Amateur);
+        assert_eq!(chase(&state, 4), 0);
+        state.five_defensive_reads = false;
+        assert_eq!(chase(&state, 4), 2);
+        state.five_defensive_reads = true;
+        state.players[0][2].pos = Vec2::from_milli(-23_000, 9_000);
+        assert_eq!(chase(&state, 4), 2);
+        state.players[0][2].pos = Vec2::from_milli(-24_000, 9_000);
+        state.players[0][2].facing_bam = 0;
+        assert_eq!(chase(&state, 4), 2);
+        state.players[0][2].facing_bam = 32768;
+        state.rules.home_controller = SideController::Human;
+        assert_eq!(chase(&state, 2), 2);
+        state.tick = 45;
+        state.rules.home_controller = SideController::Cpu(CpuDifficulty::Legendary);
+        assert_eq!(chase(&state, 4), 2);
+        state.rules.home_controller = SideController::Cpu(CpuDifficulty::Amateur);
+        assert_eq!(chase(&state, 4), 0);
+        state.tick = 49;
+        state.players[0][2].attributes.reactions = 99;
+        assert_eq!(chase(&state, 4), 2);
+        state.players[0][2].attributes.reactions = 40;
+        assert_eq!(chase(&state, 4), 0);
+        state.tick = 54;
+        assert_eq!(chase(&state, 4), 2);
+    }
+
+    #[test]
     fn five_interception_reassigns_a_lost_race_immediately() {
         let mut state = wide_pass();
         let mut mem = TeamAiMemory { chaser: 1, chaser_eval_tick: state.tick, ..Default::default() };
@@ -9335,6 +9423,22 @@ mod difficulty_tests {
         state.players[0][2].sent_off = true;
         elect_chaser(&state, TeamSide::Home, &mut mem, 4, |_| 0);
         assert_eq!(mem.chaser, 0);
+    }
+
+    #[test]
+    fn five_interception_does_not_reverse_a_handoff_on_the_next_tick() {
+        let mut state = wide_pass();
+        let mut mem = TeamAiMemory { chaser: 1, ..Default::default() };
+        elect_chaser(&state, TeamSide::Home, &mut mem, 4, |_| 0);
+        assert_eq!(mem.chaser, 2);
+        state.tick += 1;
+        state.players[0][1].pos = state.players[0][2].pos;
+        state.players[0][2].pos = Vec2::from_milli(5_000, -10_000);
+        elect_chaser(&state, TeamSide::Home, &mut mem, 4, |_| 0);
+        assert_eq!(mem.chaser, 2);
+        state.tick += 15;
+        elect_chaser(&state, TeamSide::Home, &mut mem, 4, |_| 0);
+        assert_eq!(mem.chaser, 1);
     }
 
     #[test]

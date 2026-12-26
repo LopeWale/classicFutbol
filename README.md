@@ -48,7 +48,7 @@ Use the left stick or WASD to aim relative to the camera. Choose pass, through b
 - Wide attacks use up to two automatic box runs. The runners adjust to the ball side and offside line. A defender covering a cutback checks whether a teammate has already picked up that runner.
 - The default small-sided rules use attacking-third offside, indirect free kicks and temporary blue-card suspensions. The keeper can use hand reach inside the area, including the line, subject to the back-pass restriction. The game uses the ball centre for this boundary.
 
-These controls describe new `0.1.8-5v5` matches. Frozen fixtures keep their original simulation rules. Design references include [EA's passing guide](https://help.ea.com/en/articles/ea-sports-fc/how-to-pass), [Rush](https://www.ea.com/en/games/ea-sports-fc/fc-25/news/pitch-notes-fc-25-rush-deep-dive), [FC IQ](https://www.ea.com/games/ea-sports-fc/fc-25/news/pitch-notes-fc-25-fc-iq-deep-dive) and [IFAB Law 12](https://www.theifab.com/laws/latest/fouls-and-misconduct/).
+These controls describe new `0.1.9-5v5` matches. Frozen fixtures keep their original simulation rules. Design references include [EA's passing guide](https://help.ea.com/en/articles/ea-sports-fc/how-to-pass), [Rush](https://www.ea.com/en/games/ea-sports-fc/fc-25/news/pitch-notes-fc-25-rush-deep-dive), [FC IQ](https://www.ea.com/games/ea-sports-fc/fc-25/news/pitch-notes-fc-25-fc-iq-deep-dive) and [IFAB Law 12](https://www.theifab.com/laws/latest/fouls-and-misconduct/).
 
 ### 5v5 corners
 

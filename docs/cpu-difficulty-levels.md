@@ -17,6 +17,12 @@ hooks in `execute_kick` and the first touch (`sim.rs`). Research: `reports/Footb
 engine design.md` rows 6, 7, 13 and 14 and `research_notes/Football laws and FIFA engine design/`
 (`fifa_controls_and_difficulty.md` Key Questions 4 and 6, `fifa_engine_ai_and_player_model.md`).
 
+## Reading passes from behind in 5v5
+
+Starting with gameplay version `0.1.9-5v5`, a defender waits before leaving shape for a new interception when the ball is more than 1.5 m away and over 120 degrees from their facing direction. The wait runs from pass release and ends early if the defender turns toward the ball. It ranges from 3 to 14 simulation ticks (50 to 233 ms), using the team's counterpress reaction setting and the player's Reactions rating. These are game tuning values. A defender already pursuing the ball can continue, and a human can intervene immediately.
+
+When a teammate is already going for a loose ball, the replacement must have a clear arrival advantage and reach it at least as early as the nearest opponent. A newly released pass can still trigger an immediate handoff if the previous player has lost the race. During teammate contain, a third defender inside the 2.5 m challenge area moves out before taking up a new marking position.
+
 ## How FIFA scales difficulty
 
 - Five levels in FIFA 10-12, chosen per match and fixed during it ([PlayStationTrophies, FIFA 12](https://www.playstationtrophies.org/forum/topic/116447-please-can-you-help-a-fifa-12-complete-beginner)).
