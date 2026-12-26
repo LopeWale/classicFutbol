@@ -1009,6 +1009,27 @@ const { chromium } = require("playwright");
       };
       const lowHeight = followHeight(650), highHeight = followHeight(6000);
       if (lowHeight + .06 >= highHeight) throw Error("identical low and lifted swings " + [lowHeight, highHeight]);
+      // In replay the first frame after contact may still be mostly the
+      // incoming pass. The actor must commit to the outgoing trajectory.
+      const interpolatedStrike = () => {
+        const incoming = runner.slice();
+        incoming[elevation] &= ~(7 << 29);
+        incoming[12] *= -1;
+        incoming[14] = runner[14] > 3000 ? 0 : 6000;
+        runner[0]++;
+        renderLive(runner, null, incoming, .1, false, e.lastTime + step);
+      };
+      for (const vz of [650, 6000]) {
+        runner[elevation] = runner[12] = runner[13] = runner[14] = 0;
+        for (let i = 0; i < 24; i++) pose();
+        runner[elevation] = 4 << 29;
+        runner[12] = -10000;
+        runner[13] = 15000;
+        runner[14] = vz;
+        interpolatedStrike();
+        if (body.lastKickRelYaw >= 0 || body.lowStrikeBlend !== Number(vz === 650))
+          throw Error("replay swing used incoming pass " + [body.lastKickRelYaw, body.lowStrikeBlend]);
+      }
       // Run into a grounded shot at different speeds. The opposite boot must
       // carry the player's weight as the hips travel past it.
       for (const stride of [50, 80, 100]) for (const sign of [-1, 1]) {
@@ -1044,7 +1065,8 @@ const { chromium } = require("playwright");
         runner[13] = 5000;
         for (let i = 0; i < 15; i++) pose();
         runner[elevation] |= 4 << 29;
-        pose();
+        if (sign < 0) interpolatedStrike();
+        else pose();
         const turn = body.headerTurnYaw;
         runner[12] *= -1;
         pose();

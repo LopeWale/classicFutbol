@@ -8147,9 +8147,12 @@ export class ClassicFifa3DEngine {
         pose.ballX = ballX;
         pose.ballY = ballY;
         pose.ballZ = ballZ;
-        pose.ballVx = ballVx;
-        pose.ballVy = ballVy;
-        pose.ballVz = ballVz;
+        // The swing and header latch direction once on the strike tick.
+        // During interpolation only the striker needs the outgoing velocity.
+        const strike = recentKickKind > 0 && !actor.prevRecentKickKind && tInterp < 1;
+        pose.ballVx = strike ? currPacked[12] / 1000 : ballVx;
+        pose.ballVy = strike ? currPacked[13] / 1000 : ballVy;
+        pose.ballVz = strike ? currPacked[14] / 1000 : ballVz;
         pose.oppDist = Math.sqrt(oppDistSq);
         pose.oppWorldDx = oppWorldDx;
         pose.oppWorldDy = oppWorldDy;
