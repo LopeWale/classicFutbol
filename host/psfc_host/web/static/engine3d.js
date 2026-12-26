@@ -4,7 +4,7 @@
 //    18-bone skeleton, one physically based material and one per-player texture atlas) with
 //    7.5-head adult proportions & FIFA 11 Personality+ somatotypes.
 // 2. Modern WebGL Stack:
-//    - maath/easing (damp, damp3, dampAngle) for frame-rate-independent SmoothDamp
+//    - maath/easing (damp, damp3) for frame-rate-independent SmoothDamp
 //      camera framing and shortest-arc quaternion skeletal blending (zero pose popping).
 //    - RoomEnvironment + PMREMGenerator physically-based stadium image-based lighting (IBL).
 //    - pmndrs/postprocessing single-pass EffectComposer (SMAA + Floodlight Bloom + Vignette + ACES).
@@ -14,7 +14,7 @@
 // 4. Zoomed-out EA FIFA 10–12 Tele Broadcast & Co-Op gantry cameras + live user zoom control.
 
 import * as THREE from "./vendor/three.module.js";
-import { dampBone, dampLimbTarget, dampScalar } from "./bone_motion.js";
+import { dampBone, dampFacing, dampLimbTarget, dampScalar } from "./bone_motion.js";
 import { SoftwareBroadcast, usesSoftwareGL } from "./software_broadcast.js";
 import {
   BloomEffect,
@@ -29,7 +29,6 @@ import {
   createNoise2D,
   damp,
   damp3,
-  dampAngle,
 } from "./vendor/webgl-extras.module.js";
 import {
   SOLE_HEIGHT,
@@ -2985,14 +2984,14 @@ function createFootballerActor(spec) {
     pose: {
       wx: 0, wy: 0, vx: 0, vy: 0, axTick: 0, ayTick: 0, facingRad: 0, aimRad: null,
       action: 0, charge: 0, jumpZ: 0, jumpVel: 0, inWall: false, isThrowInTaker: false,
-      refSignal: 0, isControlled: false, isNextSwitch: false, isBallCarrier: false,
+      refSignal: 0, defending: false, supporting: false, isControlled: false, isNextSwitch: false, isBallCarrier: false,
       gkHoldTicks: 0, dribbleTouchCd: 0, kickKind: 0, kickFinesse: false, skillKind: 0,
       recentKickKind: 0, hasAuthoritativeKickCue: false, actionTicks: 0, actionDirRad: null,
       diveKind: 0, subTick: 1, simStepped: true, hasContactWord: false, contactWord: 0,
       ballX: 0, ballY: 0, ballZ: 0, ballVx: 0, ballVy: 0, ballVz: 0,
       oppDist: 99, oppWorldDx: 0, oppWorldDy: 0, celebrating: false, teleported: false,
     },
-    motionVelocity: new Float64Array(9),
+    motionVelocity: new Float64Array(10),
     smoothContactFull: 0,
     smoothLoco: 0,
     prevYielded: false,
@@ -3061,6 +3060,18 @@ const _elPoleR = new THREE.Vector3();
 
 const _tmpFootL = new THREE.Vector3();
 const _tmpFootR = new THREE.Vector3();
+// Scratch values for one actor, consumed synchronously by both IK passes.
+const _limbMotion = {
+  discontinuousMove: false, yawRate: 0, vFwd: 0, vLat: 0, speed: 0, speedNorm: 0,
+  locoWeight: 0, strafeRatio: 0, backBlend: 0, jostleWeight: 0, jDx: 0, jDy: 0, jDist: 0,
+  oppLocalFwd: 0, oppSideSign: 0, ballDistHoriz: 0, ballLocalX: 0, ballLocalZ: 0,
+  strikeContact: false, pivotWeight: 0, midStance: 0, s: 0, gc: 0, gkAlert: 0,
+  gkHoldingBall: false, gkSpreadSave: false, guard: 0, stationaryFactor: 0, approach: 0,
+  chargeCockBlend: 0, throwCoil: 0, swingProgress: 0, whipArc: 0, armInertL: 0, armInertR: 0,
+  idleBreathe: 0, useLegacyDive: false, isGroundedSave: false, diveLatDir: 0, highDiveBlend: 0,
+  dvPhase: 0, dvU: 0, dvGetUpW: 0, dvKind: 0, airborneBlend: 0, jumpSnapW: 0, jumpCockW: 0,
+  jumpAscW: 0, jumpDescW: 0, jumpApexW: 0, ballWorldCenterY: 0,
+};
 const _tmpHandL = new THREE.Vector3();
 const _tmpHandR = new THREE.Vector3();
 const _palmNormL = new THREE.Vector3();
@@ -3309,7 +3320,6 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
     jumpVel = 0,
     inWall = false,
     isThrowInTaker = false,
-    refSignal = 0,
     isControlled,
     isNextSwitch = false,
     isBallCarrier = false,
@@ -3338,7 +3348,6 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
     oppDist = 99,
     oppWorldDx = 0,
     oppWorldDy = 0,
-    celebrating,
     teleported = false,
   } = state;
 
@@ -3357,7 +3366,7 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
 
   actor.root.position.set(wx, 0, wy);
 
-  // Frame-rate-independent shortest-arc facing yaw via maath.dampAngle
+  // Frame-rate-independent shortest-arc facing yaw
   const targetYaw = Math.PI * 0.5 - facingRad;
   const prevYaw = actor.smoothYaw;
   if (discontinuousMove) {
@@ -3366,10 +3375,8 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
     // SmoothDamp (critically damped, velocity-continuous). Peak angular acceleration on a facing
     // step scales with 1/smoothTime^2, so off-ball AI players use a slightly longer time than the
     // user-controlled player.
-    dampAngle(
-      actor,
-      "smoothYaw",
-      targetYaw,
+    actor.smoothYaw = dampFacing(
+      prevYaw, targetYaw, actor.motionVelocity, 9,
       isControlled ? YAW_SMOOTH_CTRL_S : YAW_SMOOTH_AI_S,
       dt,
       isControlled ? YAW_MAX_RATE_CTRL : YAW_MAX_RATE_AI
@@ -4287,6 +4294,76 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
   const wristWorldFloorY = groundY + 0.046 * scaleY;
   const groundedContactBlend = 1.0 - smoothstep(0.005, 0.035, actor.smoothJumpY);
 
+  // Both limb solvers use this frame's body motion. Run legs first since
+  // the two chains share scratch vectors and the chest transform.
+  const motion = _limbMotion;
+  motion.discontinuousMove = discontinuousMove;
+  motion.yawRate = yawRate;
+  motion.vFwd = vFwd;
+  motion.vLat = vLat;
+  motion.speed = speed;
+  motion.speedNorm = speedNorm;
+  motion.locoWeight = locoWeight;
+  motion.strafeRatio = strafeRatio;
+  motion.backBlend = backBlend;
+  motion.jostleWeight = jostleWeight;
+  motion.jDx = jDx;
+  motion.jDy = jDy;
+  motion.jDist = jDist;
+  motion.oppLocalFwd = oppLocalFwd;
+  motion.oppSideSign = oppSideSign;
+  motion.ballDistHoriz = ballDistHoriz;
+  motion.ballLocalX = ballLocalX;
+  motion.ballLocalZ = ballLocalZ;
+  motion.strikeContact = strikeContact;
+  motion.pivotWeight = pivotWeight;
+  motion.midStance = midStance;
+  motion.s = s;
+  motion.gc = gc;
+  motion.gkAlert = gkAlert;
+  motion.gkHoldingBall = gkHoldingBall;
+  motion.gkSpreadSave = gkSpreadSave;
+  motion.guard = guard;
+  motion.stationaryFactor = stationaryFactor;
+  motion.approach = approach;
+  motion.chargeCockBlend = chargeCockBlend;
+  motion.throwCoil = throwCoil;
+  motion.swingProgress = swingProgress;
+  motion.whipArc = whipArc;
+  motion.armInertL = armInertL;
+  motion.armInertR = armInertR;
+  motion.idleBreathe = idleBreathe;
+  motion.useLegacyDive = useLegacyDive;
+  motion.isGroundedSave = isGroundedSave;
+  motion.diveLatDir = diveLatDir;
+  motion.highDiveBlend = highDiveBlend;
+  motion.dvPhase = dvPhase;
+  motion.dvU = dvU;
+  motion.dvGetUpW = dvGetUpW;
+  motion.dvKind = dvKind;
+  motion.airborneBlend = airborneBlend;
+  motion.jumpSnapW = jumpSnapW;
+  motion.jumpCockW = jumpCockW;
+  motion.jumpAscW = jumpAscW;
+  motion.jumpDescW = jumpDescW;
+  motion.jumpApexW = jumpApexW;
+  motion.ballWorldCenterY = ballWorldCenterY;
+  animateLegs(actor, state, dt, motion, ankleWorldFloorY, kneeWorldFloorY, groundedContactBlend);
+  animateArms(actor, state, dt, motion, wristWorldFloorY);
+}
+
+function animateLegs(actor, state, dt, motion, ankleWorldFloorY, kneeWorldFloorY, groundedContactBlend) {
+  const bones = actor.bones;
+  const {
+    action, inWall, isThrowInTaker, isBallCarrier, dribbleTouchCd, ballZ,
+  } = state;
+  const {
+    discontinuousMove, vFwd, vLat, speed, speedNorm, locoWeight, strafeRatio, ballDistHoriz,
+    ballLocalX, ballLocalZ, strikeContact, pivotWeight, gkAlert, gkSpreadSave, stationaryFactor,
+    approach, chargeCockBlend, throwCoil, swingProgress, whipArc, useLegacyDive, isGroundedSave,
+    diveLatDir, highDiveBlend, dvPhase, dvU, dvGetUpW, airborneBlend, jumpSnapW, jumpCockW,
+    jumpAscW, jumpDescW, jumpApexW,
+  } = motion;
   _dynPoleL.copy(_poleL);
   _dynPoleR.copy(_poleR);
   let pitchL = 0;
@@ -4758,7 +4835,21 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
     kneeWorldFloorY,
     actor
   );
+}
 
+function animateArms(actor, state, dt, motion, wristWorldFloorY) {
+  const bones = actor.bones;
+  const {
+    wx, wy, action, inWall, isThrowInTaker, refSignal, isBallCarrier, ballX, ballY, ballVx, ballVy,
+    ballVz, celebrating,
+  } = state;
+  const {
+    discontinuousMove, yawRate, vLat, speed, speedNorm, locoWeight, strafeRatio, backBlend,
+    jostleWeight, jDx, jDy, jDist, oppLocalFwd, oppSideSign, ballDistHoriz, midStance, s, gc,
+    gkAlert, gkHoldingBall, gkSpreadSave, guard, chargeCockBlend, whipArc, armInertL, armInertR,
+    idleBreathe, useLegacyDive, isGroundedSave, diveLatDir, highDiveBlend, dvPhase, dvU, dvGetUpW,
+    dvKind, airborneBlend, jumpSnapW, jumpCockW, jumpAscW, jumpDescW, jumpApexW, ballWorldCenterY,
+  } = motion;
   // ==========================================================================
   // STEP D: ANALYTICAL TWO-BONE ARM + WRIST IK ACROSS ALL PLAYER & GK STATES
   // ==========================================================================

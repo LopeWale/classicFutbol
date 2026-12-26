@@ -24,6 +24,30 @@ export function dampScalar(value, target, velocity, channel, smoothTime, dt) {
   return step(value, target, velocity, channel, omega, decay, dt);
 }
 
+// Same shortest arc and speed cap as dampAngle. Store angular velocity
+// with the other pose channels so a restart clears every channel together.
+export function dampFacing(yaw, goal, velocity, channel, smoothTime, dt, maxRate) {
+  const turn = 2 * Math.PI;
+  const diff = goal - yaw;
+  const arc = Math.max(0, Math.min(turn, diff - Math.floor(diff / turn) * turn));
+  const target = yaw + (arc > Math.PI ? arc - turn : arc);
+  if (Math.abs(yaw - target) <= 0.001) return target;
+  const time = Math.max(0.0001, smoothTime);
+  const limit = maxRate * time;
+  const delta = Math.max(-limit, Math.min(limit, yaw - target));
+  const omega = 2 / time;
+  const t = omega * dt;
+  const decay = 1 / (1 + t + 0.48*t*t + 0.235*t*t*t);
+  const change = (velocity[channel] + omega * delta) * dt;
+  const result = yaw - delta + (delta + change) * decay;
+  if ((target > yaw) === (result > target)) {
+    velocity[channel] = 0;
+    return target;
+  }
+  velocity[channel] = (velocity[channel] - omega * change) * decay;
+  return result;
+}
+
 export function dampBone(q, goal, smoothTime, dt) {
   const v = q.boneVelocity ??= new Float64Array(4);
   const sign = q.dot(goal) > 0 ? 1 : -1;

@@ -775,6 +775,25 @@ const { chromium } = require("playwright");
       if (!(left[1] * right[1] < 0 && guarding[0] + 0.025 < Math.min(right[0], released[0]))) {
         throw new Error("off-ball stance did not follow play " + JSON.stringify({ left, right, guarding, released }));
       }
+      // Restart while turning. The first small adjustment after the cut
+      // must be independent of the direction of the previous sprint.
+      const afterCut = direction => {
+        runner[runnerBase+8] = 16384;
+        body.hasPrevPos = false;
+        pose();
+        runner[runnerBase+8] += direction * 12000;
+        for (let i = 0; i < 4; i++) pose();
+        runner[runnerBase+8] = 16384;
+        body.hasPrevPos = false;
+        pose();
+        runner[runnerBase+8] += 1200;
+        pose();
+        return body.smoothYaw;
+      };
+      const fromLeft = afterCut(-1), fromRight = afterCut(1);
+      if (!(fromLeft < 0 && Math.abs(fromLeft - fromRight) < 1e-8)) {
+        throw new Error("turn carried across restart " + [fromLeft, fromRight]);
+      }
       return { commands, lostPlay, shotEdges, meshFormats, fiveSteps, lateStep, heldStep, keeperClock, runError, ballError, windup, releaseFoot, contactReach, strikes, padShot, padRelease, fakeShot, lateShot, doubleTap, jitter, lastTick, playbackTick, resumeTick, stride, halfStride, orbit, cuts, culled, prepared, recovered, rounded, highHz, fast, suspend, weatherRestored, logLength, sizes, release, sequentialKeys, simultaneousKeys, separated, disconnected, resumed, power, wire, setting, occlusion, visible, restartGuide, coverage, projectionError, restored, start, middle, phase, catchupPolls, catchupTicks, motion, ball, restart, distant, close };
     });
     const { rounded, highHz, fast, ...details } = result;
