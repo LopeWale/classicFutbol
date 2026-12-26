@@ -4110,6 +4110,8 @@ function fetchWithDeadline(url, opts = {}, ms = 4000) {
 
 let lastLoopMs = performance.now();
 let simAccumMs = 0;
+let deferredTicks = 0;
+let previousFaceButtons = 0;
 let prevSimPacked = null;
 let currSimPacked = null;
 const SIM_STEP_MS = 1000 / 60;
@@ -4327,6 +4329,8 @@ function resetSimInterpState() {
   // Do not replay that wall time as a burst of catch-up ticks at kickoff.
   lastLoopMs = performance.now();
   simAccumMs = 0;
+  deferredTicks = 0;
+  previousFaceButtons = 0;
   for (const st of camBasisLatch) {
     st.prevKey = "rail";
     st.prevBasis = null;
@@ -4349,7 +4353,8 @@ function resetSimInterpState() {
 // sim steps as it took (up to MAX_SIM_STEPS_PER_FRAME, within SIM_CATCHUP_BUDGET_MS of work). A gap of
 // more than a second is the tab having been suspended, not a slow frame, and is not played back.
 const MAX_SIM_STEPS_PER_FRAME = 60;
-const SIM_CATCHUP_BUDGET_MS = 150;
+// Reserve time for drawing and the newest input in a 16.7 ms display frame.
+const SIM_CATCHUP_BUDGET_MS = 6;
 // A nominal 60 Hz Chrome clock advances by 16,666 us. Allow its drift
 // plus a small scheduling wobble, keeping the full signed time debt.
 // Sub-tick refreshes only need rounding tolerance (e.g. 8.3 + 8.3 ms).
@@ -4448,7 +4453,7 @@ function runFrame(nowMs) {
     // Advance simulation ticks at deterministic 60.0 Hz wall-clock pace
     if (isAttractMatch) {
       for (let s = 0; s < steps; s++) {
-        if (s >= 6 && performance.now() - stepStartMs > SIM_CATCHUP_BUDGET_MS) break;
+        if (s > 0 && performance.now() - stepStartMs > SIM_CATCHUP_BUDGET_MS) break;
         if (currSimPacked) prevSimPacked = currSimPacked;
         wasm.sim_tick(0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
         const sub = readPackedState();
@@ -4468,6 +4473,15 @@ function runFrame(nowMs) {
     } else {
       if (!paused && currentScreen === "match" && steps === 0) latchPadPresses(Infinity);
       if (!paused && currentScreen === "match" && steps > 0) {
+        // Keep whole deferred ticks separate from the interpolation fraction.
+        // Repay one per normal refresh, never in a second catch-up burst.
+        if (stalled) deferredTicks = 0;
+        // An extra historical tick would extend a held shot or pass even
+        // when its release is already waiting on this display refresh.
+        if (steps === 1 && deferredTicks && !previousFaceButtons && !wasPaused) {
+          steps++;
+          deferredTicks--;
+        }
         const sideMode = SIDE_MODES[pmSideIdx].id;
         const homeHuman = sideMode === "home_vs_cpu" || sideMode === "local_2p";
         const awayHuman = sideMode === "away_vs_cpu" || sideMode === "local_2p";
@@ -4477,7 +4491,8 @@ function runFrame(nowMs) {
         for (let s = 0; s < steps; s++) {
           // If catch-up exhausts the budget, reserve the final step for
           // current input. Otherwise a tap can disappear before the next poll.
-          if (s >= 5 && s + 1 < steps && performance.now() - stepStartMs > SIM_CATCHUP_BUDGET_MS) {
+          if (s > 0 && s + 1 < steps && performance.now() - stepStartMs > SIM_CATCHUP_BUDGET_MS) {
+            deferredTicks = Math.min(MAX_SIM_STEPS_PER_FRAME, deferredTicks + steps - s - 1);
             steps = s + 1;
           }
           if (currSimPacked) prevSimPacked = currSimPacked;
@@ -4534,6 +4549,7 @@ function runFrame(nowMs) {
           const hBtns = ((hIn.btns & 0xffff) | (hReserved << 16)) >>> 0;
           const aBtns = ((aIn.btns & 0xffff) | (aReserved << 16)) >>> 0;
 
+          previousFaceButtons = (hBtns | aBtns) & 15;
           wasm.sim_tick(hIn.mx, hIn.my, hIn.ax, hIn.ay, hBtns, aIn.mx, aIn.my, aIn.ax, aIn.ay, aBtns);
           const subPacked = readPackedState();
           if (subPacked) {
