@@ -132,15 +132,20 @@ def fetch_schedule() -> tuple[str, dict]:
     try:
         return "FPL", read_feed(FPL)
     except (OSError, KeyError, TypeError, ValueError):
-        # A single unofficial copy must never decide a result. Ignore rows
-        # where the two copies disagree during a match or a reschedule.
+        # Require independent agreement on each level of detail. A score
+        # dispute must not hide a fixture with an agreed date and round.
         with ThreadPoolExecutor(max_workers=2) as pool:
             first, second = pool.map(read_feed, MIRRORS)
         agreed = {pair: row for pair, row in first.items() if second.get(pair) == row}
         # A dispute about a scorer must not suppress an agreed final score.
         for pair, row in first.items():
-            if pair not in agreed and isinstance(row, tuple) and row[:5] == second.get(pair, ())[:5]:
+            if pair in agreed or not isinstance(row, tuple):
+                continue
+            other = second.get(pair, ())
+            if row[:5] == other[:5]:
                 agreed[pair] = (*row[:5], None)
+            elif row[:3] == other[:3] and row[1] and row[2]:
+                agreed[pair] = (*row[:3], "pending", None, None)
         if not agreed:
             raise ValueError("Fixture mirrors disagree")
         return "FPL mirrors", agreed
@@ -222,7 +227,7 @@ def apply_schedule(store: WorldLedgerStore, catalogue: ClubCatalogue, provider: 
                                            payload={"fixture_id": fid, "result_source": source})
                         fx["result_source"] = source
             if state != "final":
-                if score is not None and fx["real_home_goals"] is None:
+                if (score is not None or state == "pending") and fx["real_home_goals"] is None:
                     ongoing[fid] = {"state": state, "score": score}
                 continue
             if fx["real_home_goals"] is None:

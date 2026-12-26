@@ -389,3 +389,42 @@ def test_form_uses_rescheduled_kickoffs_after_late_import_and_correction(tmp_pat
     store = pl.WorldLedgerStore(path)
     assert form() == list("DWLDL")
     store.close()
+
+
+def test_score_dispute_preserves_agreed_fixture_without_awarding_points(tmp_path, monkeypatch):
+    pair = ("man-city", "arsenal")
+    kickoff = "2027-04-01T14:00:00Z"
+
+    def mirror(url):
+        if url == pl.FPL:
+            raise OSError()
+        first = url == pl.MIRRORS[0]
+        return {
+            pair: (5, 31, kickoff, "final" if first else "live", [1, 2] if first else [0, 0], ()),
+            ("arsenal", "man-city"): (6, 32 if first else 33, kickoff, "scheduled", None, None),
+        }
+
+    monkeypatch.setattr(pl, "read_feed", mirror)
+    client = TestClient(create_app(db_path=tmp_path / "disputed.db"))
+    before = client.get(ROOT + "/overview").json()
+    data = client.post(ROOT + "/sync-season?include_overview=true").json()
+    assert data["available"] and data["coverage"] == 1
+    assert data["ongoing"] == {"fix-mw31-mci-ars": {"state": "pending", "score": None}}
+    after = data["overview"]
+    fixture = next(f for f in after["fixtures"] if f["id"] == "fix-mw31-mci-ars")
+    assert fixture["kickoff_utc"] == kickoff
+    assert fixture["real_home_goals"] is None and fixture["accepted_home_goals"] is None
+    assert fixture["result_source"] == "played_vs_cpu"
+    assert after["standings"] == before["standings"]
+
+    # A later agreement fills the same fixture. This is a participant's
+    # match, so the real final must never replace the game result.
+    final = (5, 31, kickoff, "final", [1, 2], None)
+    monkeypatch.setattr(pl, "read_feed", lambda url: {pair: final})
+    restarted = TestClient(create_app(db_path=tmp_path / "disputed.db"))
+    synced = restarted.post(ROOT + "/sync-season?include_overview=true").json()
+    assert not synced["ongoing"]
+    matches = [f for f in synced["overview"]["fixtures"] if f["id"] == fixture["id"]]
+    assert len(matches) == 1
+    assert (matches[0]["real_home_goals"], matches[0]["real_away_goals"]) == (1, 2)
+    assert matches[0]["accepted_home_goals"] is None

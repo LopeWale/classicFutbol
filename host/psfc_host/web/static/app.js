@@ -4991,9 +4991,9 @@ function buildFixtureCardElement(fx) {
 
   const resultsOnly = activeCompFilter === "results" && !isCup;
   if (resultsOnly) {
-    scoreText = live ? live.score.join(" - ") : `${fx.real_home_goals} - ${fx.real_away_goals}`;
+    scoreText = live ? (live.score?.join(" - ") ?? "—") : `${fx.real_home_goals} - ${fx.real_away_goals}`;
   }
-  const realNote = live
+  const realNote = live?.score
     ? `Real ${live.state} · ${live.score.join("-")}`
     : fx.real_home_goals !== null && fx.real_away_goals !== null
       ? `Real Football: ${fx.real_home_goals}-${fx.real_away_goals}`
@@ -5008,9 +5008,7 @@ function buildFixtureCardElement(fx) {
         : "Verified"
       : postponed ? "Awaiting new date" : live ? "Awaiting confirmation" : fx.result_source === "imported" ? "Awaiting result" : "Outside playing window"
   }</span>`;
-  if (resultsOnly) {
-    actionHtml = "<span>Premier League</span>";
-  } else if (isPlayable) {
+  if (isPlayable && !resultsOnly) {
     actionHtml = `<button class="console-btn console-btn-primary btn-play-fx" type="button" style="font-size:14px;padding:6px 14px">
       ${fx.state === "in_session" ? "RESUME MATCH ▶" : "PLAY OFFICIAL ▶"}
     </button>`;
@@ -5022,20 +5020,20 @@ function buildFixtureCardElement(fx) {
 
   const card = document.createElement("div");
   card.className = `fixture-card${isCup ? " cup-card" : ""}`;
+  const resultStatus = !live ? "Final" : live.state === "live" ? "Live"
+    : live.score ? "Provisional" : "Awaiting score";
+  const header = resultsOnly
+    ? `<time datetime="${fx.kickoff_utc}">${fx.kickoff_utc.slice(0, 10)}</time><span>${resultStatus}</span>`
+    : `<span>${stageBadge} · ${fx.state.toUpperCase()}</span>
+       <span class="fx-source ${srcClass}">${fx.result_source.replace(/_/g, " ")}</span>`;
   card.innerHTML = `
-    <div class="fx-top">
-      <span>${stageBadge} · ${resultsOnly ? (live?.state || "final").toUpperCase() : fx.state.toUpperCase()}</span>
-      <span class="fx-source ${srcClass}">${resultsOnly ? "REAL" : fx.result_source.replace(/_/g, " ")}</span>
-    </div>
+    <div class="fx-top">${header}</div>
     <div class="fx-mid">
       <span>${fx.home_club.name}</span>
       <span class="fx-score-box">${scoreText}</span>
       <span>${fx.away_club.name}</span>
     </div>
-    <div class="fx-bottom">
-      <span>${resultsOnly ? (live ? "Awaiting confirmation" : "Confirmed") : realNote}</span>
-      ${actionHtml}
-    </div>
+    ${resultsOnly ? "" : `<div class="fx-bottom"><span>${realNote}</span>${actionHtml}</div>`}
   `;
 
   const playBtn = card.querySelector(".btn-play-fx");
