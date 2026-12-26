@@ -148,3 +148,40 @@ test("camera cuts and weather changes preserve both pitch edges in either direct
     }
   }
 });
+
+test("software goals project shared joints once and retain every strand and post", () => {
+  const matrix = new Float64Array(16);
+  matrix[8] = matrix[5] = matrix[3] = 1;
+  const paths = [];
+  const ctx = {
+    beginPath() { paths.push([]); },
+    moveTo(x, y) { paths.at(-1).push([x, y]); },
+    lineTo(x, y) { paths.at(-1).at(-1).push(x, y); },
+    stroke() {},
+  };
+  const view = Object.assign(Object.create(SoftwareBroadcast.prototype), {
+    width: 800, height: 450, focal: 400, matrix, ctx, projected: [], pointCount: 0,
+  });
+  const goal = {goalHW: 3, goalH: 2, netHolder: {scale: {x: 1}}};
+  view.goal(10, goal);
+  assert.deepEqual(paths.map(path => path.length), [77, 3]);
+  assert.deepEqual(paths[1], [[280,180,520,180], [280,225,280,180], [520,225,520,180]]);
+  assert.ok(view.pointCount <= 105, "shared endpoints were projected repeatedly");
+
+  // Reject the opposite goal before touching the projected point pool.
+  paths.length = 0;
+  view.pointCount = 0;
+  view.goal(-10, goal);
+  assert.equal(paths.length, 0);
+  assert.equal(view.pointCount, 0);
+
+  // Looking across the goal line, the centre is behind the camera but
+  // the near post and side net are visible ahead of it.
+  matrix.fill(0);
+  matrix[0] = matrix[5] = matrix[11] = 1;
+  matrix[12] = -10;
+  matrix[15] = -0.5;
+  view.goal(10, goal);
+  assert.ok(paths[0]?.length > 0, "visible side net was culled");
+  assert.ok(paths[1]?.some(line => line[0] === 400 && line[2] === 400), "visible post was culled");
+});

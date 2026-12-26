@@ -369,31 +369,60 @@ export class SoftwareBroadcast {
 
   goal(x, { goalHW: w, goalH: h, netHolder }) {
     const c = this.ctx, back = x + Math.sign(x)*1.9*netHolder.scale.x;
-    const center = this.project(x, 0, 0);
-    if (center.scale <= 0 || center.x < -6*center.scale || center.x > this.width+6*center.scale) return;
+    // A camera on the goal line can still see one post. Reject only
+    // when all corners lie outside the same plane of the view.
+    const m = this.matrix;
+    let left = true, right = true, above = true, below = true, behind = true;
+    for (let i = 0; i < 8; i++) {
+      const px = i & 1 ? back : x, py = i & 2 ? h : 0, pz = i & 4 ? w : -w;
+      const d = px*m[3]+py*m[7]+pz*m[11]+m[15];
+      const u = px*m[0]+py*m[4]+pz*m[8]+m[12];
+      const v = px*m[1]+py*m[5]+pz*m[9]+m[13];
+      behind &&= d < 0.4;
+      left &&= u < -d;
+      right &&= u > d;
+      above &&= v > d;
+      below &&= v < -d;
+    }
+    if (behind || left || right || above || below) return;
+
     const line = (a, b) => {
       if (a.scale <= 0 || b.scale <= 0) return;
       c.moveTo(a.x, a.y);
       c.lineTo(b.x, b.y);
     };
+    const footL = this.project(x, 0, -w), footR = this.project(x, 0, w);
+    const barL = this.project(x, h, -w), barR = this.project(x, h, w);
     c.beginPath();
+    // Join the roof and back at the same projected point. Keep the four
+    // corners for the end rows of the side nets and the uprights.
+    let lowL, lowR, highL, highR;
     for (let i = 0; i <= 24; i++) {
       const z = w*(i/12-1);
-      line(this.project(back, 0, z), this.project(back, h, z));
-      line(this.project(x, h, z), this.project(back, h, z));
+      const low = this.project(back, 0, z), high = this.project(back, h, z);
+      line(low, high);
+      line(i === 0 ? barL : i === 24 ? barR : this.project(x, h, z), high);
+      if (i === 0) { lowL = low; highL = high; }
+      if (i === 24) { lowR = low; highR = high; }
     }
     for (let i = 0; i <= 8; i++) {
       const y = h*i/8;
-      line(this.project(back, y, -w), this.project(back, y, w));
-      for (const z of [-w, w]) line(this.project(x, y, z), this.project(back, y, z));
+      const l = i === 0 ? lowL : i === 8 ? highL : this.project(back, y, -w);
+      const r = i === 0 ? lowR : i === 8 ? highR : this.project(back, y, w);
+      line(l, r);
+      line(i === 0 ? footL : i === 8 ? barL : this.project(x, y, -w), l);
+      line(i === 0 ? footR : i === 8 ? barR : this.project(x, y, w), r);
     }
     c.strokeStyle = "rgba(255,255,255,.35)";
     c.lineWidth = 0.6;
     c.stroke();
     c.beginPath();
-    line(this.project(x,h,-w), this.project(x,h,w));
-    for (const z of [-w,w]) line(this.project(x,0,z), this.project(x,h,z));
-    c.lineWidth = Math.max(1.6, center.scale*0.13);
+    line(barL, barR);
+    line(footL, barL);
+    line(footR, barR);
+    const distance = x*m[3]+m[15];
+    const scale = distance >= 0.4 ? this.focal/distance : Math.max(footL.scale, footR.scale);
+    c.lineWidth = Math.max(1.6, scale*0.13);
     c.strokeStyle = "white";
     c.stroke();
   }
