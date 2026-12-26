@@ -94,6 +94,7 @@ const { chromium } = require("playwright");
       const render = e.renderFrame.bind(e);
       e.renderFrame = (...args) => {
         window.packed = args[0];
+        window.displayTick = packed[0] + args[3];
         return render(...args);
       };
       for (let i = 0; i < 4 && !document.querySelector("#pm-side-val").textContent.includes("P1 HOME"); i++) {
@@ -686,11 +687,15 @@ const { chromium } = require("playwright");
       performance.now = clock;
       const overrun = [packed[0] - before, lastButtons() & 15];
       press(1, false);
-      for (let i = 0; i < 11; i++) {
+      // Recover ten missed ticks across mixed display rates. Measure the
+      // interpolated timeline so a double-speed run cannot pass on totals.
+      for (const interval of [1, ...Array(24).fill(1), ...Array(16).fill(2), ...Array(48).fill(0.5)]) {
         const prior = packed[0];
-        frame(step);
-        if (i === 0 && (packed[0] !== prior + 1 || (lastButtons() & 15))) throw new Error("recovery extended the shot past release");
-        if (packed[0] - prior > 2) throw new Error("catch-up burst repeated");
+        const displayed = displayTick;
+        frame(step * interval);
+        if (prior === before + 2 && (packed[0] !== prior + 1 || (lastButtons() & 15))) throw new Error("recovery extended the shot past release");
+        const speed = (displayTick - displayed) / interval;
+        if (speed < 0.999 || speed > 1.126) throw new Error("uneven recovery speed " + speed);
       }
       overrun.push(packed[0] - before, lastButtons() & 15);
       // Start resumes from inside the frame callback. A late callback
@@ -1124,7 +1129,7 @@ const { chromium } = require("playwright");
       afterPause: 0,
       directed: [1, 8, 4, 2].flatMap(bit => [[-127,0,bit], [0,0,0]]),
       chord: [127,0,0xa08], fresh: [127,0], held: [127,0], turned: [0,127], untimed: [0,0,8],
-      overrun: [2,8,23,0], firstUsb: [0,0,8], usb: [0,1,0], usbShot: [127,0,8],
+      overrun: [2,8,93,0], firstUsb: [0,0,8], usb: [0,1,0], usbShot: [127,0,8],
     });
     assert.deepEqual(result.padShot, [0, 0, 8], "a new pad press was backdated");
     assert.deepEqual(result.padRelease, [8, 0, 0], "a pad release erased a previous tick");

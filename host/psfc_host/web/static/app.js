@@ -4493,6 +4493,15 @@ function runFrame(nowMs) {
       // Gamepad resume is detected inside this frame, after measuring
       // frameDelta. The elapsed interval still belongs to the pause.
       simAccumMs += wasPaused ? 0 : frameDelta;
+      // Feed missed time through interpolation. A whole extra tick every
+      // refresh doubles movement at 60 Hz and never catches up at 30 Hz.
+      // Freeze recovery through release so held kicks keep their power.
+      if (stalled) deferredTicks = 0;
+      if (deferredTicks && !wasPaused && !previousFaceButtons && !isAttractMatch && currentScreen === "match") {
+        const recovered = Math.min(deferredTicks, frameDelta / (8 * SIM_STEP_MS), 0.25);
+        simAccumMs += recovered * SIM_STEP_MS;
+        deferredTicks -= recovered;
+      }
       // Rounded frame timestamps (16.6, 16.7, 16.7 ms) can otherwise
       // produce 0, 1, 2 ticks. Borrow only near the expected boundary
       // and keep the signed remainder so real clock drift is paid back.
@@ -4535,15 +4544,6 @@ function runFrame(nowMs) {
     } else {
       if (!paused && currentScreen === "match" && steps === 0) latchPadPresses(Infinity);
       if (!paused && currentScreen === "match" && steps > 0) {
-        // Keep whole deferred ticks separate from the interpolation fraction.
-        // Repay one per normal refresh, never in a second catch-up burst.
-        if (stalled) deferredTicks = 0;
-        // An extra historical tick would extend a held shot or pass even
-        // when its release is already waiting on this display refresh.
-        if (steps === 1 && deferredTicks && !previousFaceButtons && !wasPaused) {
-          steps++;
-          deferredTicks--;
-        }
         const sideMode = SIDE_MODES[pmSideIdx].id;
         const homeHuman = sideMode === "home_vs_cpu" || sideMode === "local_2p";
         const awayHuman = sideMode === "away_vs_cpu" || sideMode === "local_2p";
