@@ -8,6 +8,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, nullcontext
 from datetime import datetime
+from http.client import HTTPException
 from urllib.request import urlopen
 
 from psfc_host.catalogue.clubs import ClubCatalogue
@@ -131,7 +132,7 @@ def read_feed(url: str) -> dict:
 def fetch_schedule() -> tuple[str, dict]:
     try:
         return "FPL", read_feed(FPL)
-    except (OSError, KeyError, TypeError, ValueError):
+    except (OSError, HTTPException, KeyError, TypeError, ValueError):
         # Require independent agreement on each level of detail. A score
         # dispute must not hide a fixture with an agreed date and round.
         with ThreadPoolExecutor(max_workers=2) as pool:
@@ -297,7 +298,7 @@ class SeasonSync:
                     ongoing = apply_schedule(writer, catalogue, provider, schedule)
                 self.status = {"available": True, "provider": provider, "checked": utc_now_iso(),
                                "ongoing": ongoing, "coverage": len(schedule)}
-            except (OSError, ValueError, KeyError, TypeError) as exc:
+            except (OSError, HTTPException, ValueError, KeyError, TypeError) as exc:
                 log.warning("Premier League refresh unavailable: %s", exc)
                 self.status = {"available": False}
             self.next_check = time.monotonic() + 60

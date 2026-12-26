@@ -6,6 +6,7 @@ import json
 import threading
 import time
 from datetime import datetime, timezone
+from http.client import HTTPException
 from urllib.parse import urlsplit
 from urllib.request import urlopen
 
@@ -103,7 +104,7 @@ class FootballUpdates:
             try:
                 rows = _read(feed, month)
                 data = {"items": rows, "available": True, "checked": datetime.now(timezone.utc).isoformat()}
-            except (OSError, KeyError, ValueError, TypeError):
+            except (OSError, HTTPException, KeyError, ValueError, TypeError):
                 data = {**previous, "available": False}
             self.cache[key] = (time.monotonic() + 60, data)
             return data

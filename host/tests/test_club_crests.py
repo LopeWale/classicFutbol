@@ -1,5 +1,6 @@
 import io
 import json
+from http.client import IncompleteRead
 
 import pytest
 
@@ -17,7 +18,8 @@ def test_ambiguous_or_invalid_feed_is_rejected(extra):
         crests.team_codes([ARS, extra], crests.ClubCatalogue())
 
 
-def test_refresh_ignores_reassigned_ids_and_survives_outage(monkeypatch):
+@pytest.mark.parametrize("failure", [TimeoutError(), IncompleteRead(b"partial")])
+def test_refresh_ignores_reassigned_ids_and_survives_outage(monkeypatch, failure):
     now = 100
     code = 3
     calls = []
@@ -25,7 +27,7 @@ def test_refresh_ignores_reassigned_ids_and_survives_outage(monkeypatch):
     def read(url, timeout):
         calls.append(url)
         if url == crests.SOURCES[0] or code is None:
-            raise TimeoutError()
+            raise failure
         teams = [dict(ARS, id=15, code=code), dict(ARS, id=1, name="Another club", code=43)]
         return io.BytesIO(json.dumps({"teams": teams}).encode())
 

@@ -2,6 +2,7 @@
 import json
 import threading
 import time
+from http.client import HTTPException
 from urllib.request import urlopen
 
 from psfc_host.catalogue.clubs import ClubCatalogue
@@ -51,7 +52,7 @@ class ClubCrests:
                     with urlopen(url, timeout=2) as response:
                         teams = json.loads(response.read(5_000_000))["teams"]
                     codes = team_codes(teams, ClubCatalogue())
-                except (OSError, ValueError, KeyError, TypeError):
+                except (OSError, HTTPException, ValueError, KeyError, TypeError):
                     continue
                 self.codes = {**self.codes, **codes}
                 self.retry_at = now + 86400

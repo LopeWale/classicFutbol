@@ -1,4 +1,6 @@
 """Negative cases for the automatic Premier League feed. No network required."""
+from http.client import IncompleteRead
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -118,10 +120,11 @@ def test_unavailable_provider_preserves_saved_world(monkeypatch):
     assert client.get(ROOT + "/overview").json()["fixtures"] == before["fixtures"]
 
 
-def test_mirrors_cannot_decide_disputed_score(monkeypatch):
+@pytest.mark.parametrize("failure", [TimeoutError(), IncompleteRead(b"partial")])
+def test_mirrors_cannot_decide_disputed_score(monkeypatch, failure):
     def mirror(url):
         if url == pl.FPL:
-            raise OSError()
+            raise failure
         return {"agreed": 1, "disputed": url}
     monkeypatch.setattr(pl, "read_feed", mirror)
     assert pl.fetch_schedule()[1] == {"agreed": 1}
@@ -489,3 +492,26 @@ def test_official_stat_correction_replaces_credit_without_replaying_results(tmp_
     assert store.get_fixture("fix-mw1-ars-cov")["accepted_away_goals"] == 1
     assert project_real_player_stats(final, clubs)["players"][0]["footballer_id"] == "ars-fwd-1"
     store.close()
+
+
+def test_truncated_feeds_after_restart_preserve_saved_points(tmp_path, monkeypatch):
+    path = tmp_path / "season.db"
+    with monkeypatch.context() as patch:
+        patch.setattr(pl, "fetch_schedule", lambda: ("test", {
+            ("chelsea", "man-city"): (1, 13, "2026-12-05T15:00:00Z", "final", [2, 1]),
+        }))
+        with TestClient(create_app(db_path=path)) as client:
+            assert client.post(ROOT + "/sync-season").json()["available"]
+            saved = client.get(ROOT + "/overview").json()
+            match = next(f for f in saved["fixtures"] if f["id"] == "fix-mw13-che-mci")
+            assert (match["accepted_home_goals"], match["accepted_away_goals"]) == (2, 1)
+
+    def truncated(url):
+        raise IncompleteRead(b"partial")
+
+    monkeypatch.setattr(pl, "read_feed", truncated)
+    with TestClient(create_app(db_path=path)) as client:
+        assert client.post(ROOT + "/sync-season").json() == {"available": False}
+        after = client.get(ROOT + "/overview").json()
+        assert after["standings"] == saved["standings"]
+        assert after["total_events"] == saved["total_events"]
