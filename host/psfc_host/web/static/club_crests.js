@@ -9,19 +9,22 @@ const fallbackCodes = new Map(Object.entries({
 
 let codes = new Map(fallbackCodes);
 let retryAt = 0;
-export async function refreshClubCrests(request, now = Date.now()) {
-  if (now < retryAt) return false;
+export async function refreshClubCrests(request, signal, now = Date.now()) {
+  if (signal.aborted || now < retryAt) return false;
   retryAt = now + 300000;
   try {
     const response = await request("/api/club-crests", {}, 5000);
-    if (!response.ok) return false;
-    const entries = Object.entries(await response.json());
+    if (!response || signal.aborted) return false;
+    const entries = Object.entries(response);
     if (!entries.length || entries.some(([, code]) => !Number.isSafeInteger(code) || code <= 0)) return false;
     codes = new Map([...codes, ...entries]);
     retryAt = now + 86400000;
     return true;
   } catch {
     return false;
+  } finally {
+    // Leaving the menu is not a provider outage. Retry on the next visit.
+    if (signal.aborted) retryAt = 0;
   }
 }
 

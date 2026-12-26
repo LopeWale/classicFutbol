@@ -23,6 +23,13 @@ const { chromium } = require("playwright");
           sim.sim_pack_render_state();
           window.warmupPlayers = new Int32Array(sim.memory.buffer, sim.wasm_packed_state_ptr(), 7)[6];
         }
+        if (url === "/api/club-crests") {
+          window.crestSignal = options.signal;
+          return Promise.resolve({ ok: true, json: () => new Promise(resolve => {
+            // Simulate a response already queued when the menu closes.
+            window.finishCrests = () => resolve({ arsenal: 987654 });
+          }) });
+        }
         if (String(url).includes("/sync-season?")) {
           window.feedSignal = options.signal;
           return Promise.resolve({ ok: true, json: () => new Promise((_, reject) => {
@@ -105,6 +112,10 @@ const { chromium } = require("playwright");
     });
     await page.waitForFunction(() => !document.querySelector("#screen-match").hidden, null, wait);
     assert.equal(await page.evaluate(() => window.readingBody && window.feedSignal.aborted), true);
+    await page.evaluate(() => window.finishCrests());
+    assert.equal(await page.evaluate(() => document.documentElement.style
+      .getPropertyValue("--crest-arsenal").includes("987654")), false, "late crest response restyled the match");
+    assert.equal(await page.evaluate(() => window.crestSignal.aborted), true);
     await page.evaluate(() => window.finishList());
     assert.equal(await page.evaluate(() => window.overviewDownloads), 0, "season download started during play");
     assert.equal(await page.evaluate(() => window.worldListSignal?.aborted), true);

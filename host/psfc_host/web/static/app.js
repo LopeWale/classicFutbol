@@ -674,8 +674,9 @@ function navigateTo(screen) {
 
   if (["menu", "season", "prematch"].includes(screen)) {
     updateCrestStyles(document.documentElement.style);
-    refreshClubCrests(fetchWithDeadline).then(updated => {
-      if (!updated) return;
+    const { signal } = seasonReads;
+    refreshClubCrests(fetchMenuJson, signal).then(updated => {
+      if (!updated || signal.aborted) return;
       updateCrestStyles(document.documentElement.style);
       if (currentScreen === "prematch") {
         for (const [prefix, id] of [["home", pmHomeClub], ["away", pmAwayClub]]) {
@@ -2804,7 +2805,7 @@ async function startAttractBackgroundMatch() {
   const seedLo = 20261121;
   try {
     try {
-      const res = await fetchWithDeadline("/api/exhibition/snapshot", {
+      const data = await fetchMenuJson("/api/exhibition/snapshot", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -2819,9 +2820,7 @@ async function startAttractBackgroundMatch() {
         }),
       });
       if (seq !== matchSessionSeq || !isAttractMatch || currentScreen === "match") return;
-      if (res.ok) {
-        const data = await res.json();
-        if (seq !== matchSessionSeq || !isAttractMatch || currentScreen === "match") return;
+      if (data) {
         wasmWriteInputText(JSON.stringify(data.snapshot));
         if (wasm.sim_init_from_snapshot_json()) {
           currentSnapshot = data.snapshot;
@@ -4160,12 +4159,23 @@ function formatHalfBadge(half, phase) {
 const BUILD_ID = (document.querySelector('meta[name="psfc-build"]') || {}).content || "";
 const WASM_URL = BUILD_ID ? `/wasm/b/${BUILD_ID}/psfc_wasm.wasm` : "/wasm/psfc_wasm.wasm";
 
-// A request to the season API that gives up after `ms`, so the caller can fall back.
-function fetchWithDeadline(url, opts = {}, ms = 4000) {
-  if (typeof AbortController === "undefined") return fetch(url, opts);
+// Keep both the menu lifetime and the timeout connected until the body
+// finishes. A fetch promise alone settles as soon as headers arrive.
+async function fetchMenuJson(url, opts = {}, ms = 4000) {
+  const { signal } = seasonReads;
   const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), ms);
-  return fetch(url, { ...opts, signal: ctl.signal }).finally(() => clearTimeout(timer));
+  const cancel = () => ctl.abort();
+  signal.addEventListener("abort", cancel, { once: true });
+  const timer = setTimeout(cancel, ms);
+  try {
+    const response = await fetch(url, { ...opts, signal: ctl.signal });
+    if (!response.ok || ctl.signal.aborted) return null;
+    const data = await response.json();
+    return ctl.signal.aborted ? null : data;
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", cancel);
+  }
 }
 
 let lastLoopMs = performance.now();
