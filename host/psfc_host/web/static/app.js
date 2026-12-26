@@ -1124,6 +1124,7 @@ async function pairWebHidUsbReceiver() {
       };
       dev.addEventListener("inputreport", (ev) => {
         const view = new Uint8Array(ev.data.buffer, ev.data.byteOffset, ev.data.byteLength);
+        const oldX = vPad.axes[0], oldY = vPad.axes[1];
         decodeWebHidReport(vPad, view);
         vPad.timestamp = ev.timeStamp;
         // Keep short USB taps even if both reports arrive between draws.
@@ -1132,15 +1133,23 @@ async function pairWebHidUsbReceiver() {
         for (let i = 0; i < vPad.buttons.length; i++) {
           if (vPad.buttons[i].pressed) bits |= 1 << i;
         }
-        if (bits === vPad.lastButtons) return;
+        // Aim can change and return to neutral between draws while a
+        // button stays down. Keep those reports in the same ordered queue.
+        const aimOnly = bits === vPad.lastButtons;
+        if (aimOnly && (!bits || (oldX === vPad.axes[0] && oldY === vPad.axes[1]))) return;
         vPad.lastButtons = bits;
         if (currentScreen !== "match" || paused || replayActive) return;
         const slot = connectedSlots.findIndex(p => p.index === vPad.index && p.id === vPad.id);
         if (slot < 0) return;
         const state = padEdges[slot] ??= { pending: new Set() };
         const reports = state.reports ??= [];
-        if (reports.length >= 64) reports.shift();
-        reports.push({ at: ev.timeStamp, sample: readPhysicalGamepad(vPad) });
+        if (reports.length >= 64) {
+          // Under pressure discard an old stick update before a button edge.
+          const oldestAim = reports.findIndex(report => report.aimOnly);
+          if (oldestAim < 0 && aimOnly) return;
+          reports.splice(Math.max(0, oldestAim), 1);
+        }
+        reports.push({ at: ev.timeStamp, aimOnly, sample: readPhysicalGamepad(vPad) });
       });
       webHidPads.push(vPad);
     }
@@ -1561,6 +1570,14 @@ function latchPadPresses(deadline) {
 function latchPadSample(state, phys) {
   if (state.sample === phys) return;
   const previous = state.sample?.buttons;
+  const attack = controlProfile.attack;
+  const kick = state.kick;
+  // Preserve the last directed sample while charging, even if the stick
+  // and the button both return to neutral before the next simulation tick.
+  if ((phys.lx || phys.ly) && previous && (previous[attack.shoot] || previous[attack.cross] ||
+      previous[attack.pass] || previous[attack.throughBall])) {
+    state.heldAim = phys;
+  }
   const active = Math.hypot(Math.round(phys.rx * 127), Math.round(phys.ry * 127)) > 0.58 * 127;
   if (active && !state.active) state.flick = { rx: phys.rx, ry: phys.ry };
   state.active = active;
@@ -1575,7 +1592,12 @@ function latchPadSample(state, phys) {
       // 120 Hz. Send the release first so a low shot cannot become a hold.
       if (key === controlProfile.attack.shoot && state.shotDown) state.repress = key;
       state.pending.add(key);
-      const attack = controlProfile.attack;
+      if (key === attack.pass && kick && (kick.key === attack.shoot || kick.key === attack.cross)
+          && key !== kick.key && kick.key !== state.repress) {
+        // Retain the order only for distinct samples. Simultaneous button
+        // combinations and defensive inputs still use the normal mapping.
+        state.fakeStart = kick;
+      }
       if (key === attack.pass || key === attack.shoot || key === attack.cross || key === attack.throughBall) {
         state.kick = { key, sample: phys };
       }
@@ -1853,15 +1875,23 @@ function sampleRawGamepad(logicalSlot, isAttacking = true, gameplay = false) {
   const edge = gameplay && padEdges[logicalSlot];
   const phys = gameplay ? edge?.sample : samplePhysicalGamepad(logicalSlot);
   if (!phys) return null;
-  if (edge?.pending?.size || edge?.flick) {
+  const releaseAim = isAttacking && !phys.lx && !phys.ly && edge?.heldAim;
+  if (edge?.pending?.size || edge?.flick || releaseAim) {
     const buttons = { ...phys.buttons };
     for (const key of edge.pending) buttons[key] = true;
     if (edge.repress) buttons[edge.repress] = false;
     // Keep the stick and shoulders that actually overlapped a short kick.
     // A later non-neutral stick can still redirect it before the tick.
-    let { lx, ly } = phys;
-    const kick = edge.kick;
-    if (kick && edge.pending.has(kick.key) && kick.key !== edge.repress) {
+    let { lx, ly } = releaseAim || phys;
+    let kick = edge.kick;
+    if (isAttacking && edge.fakeStart && kick?.key === controlProfile.attack.pass && edge.pending.has(kick.key)) {
+      // The simulation cancels an existing charge on the next Pass edge.
+      edge.nextPass = kick;
+      buttons[kick.key] = false;
+      kick = edge.fakeStart;
+      buttons[kick.key] = true;
+    }
+    if (kick && buttons[kick.key] && kick.key !== edge.repress) {
       if (!lx && !ly) ({ lx, ly } = kick.sample);
       if (!phys.buttons[kick.key]) {
         const { chipRun, finesse } = controlProfile.attack;
@@ -2334,23 +2364,41 @@ function applyKeyDown(code) {
   keysReleasePending.delete(code);
 }
 
-function sampleKeysThrough(deadline) {
+const keyboardFaces = {
+  Space: "south", KeyJ: "south", KeyL: "east", Enter: "east", KeyU: "west", KeyC: "west", KeyK: "north",
+  Numpad1: "south", Period: "south", Numpad2: "east", Slash: "east", Numpad4: "west", Numpad3: "north",
+};
+
+function sampleKeysThrough(deadline, primaryAttack = false, secondaryAttack = false) {
   if (!keyChanges.length) return;
-  let released;
+  let deferred;
   let kept = 0;
   for (const change of keyChanges) {
     const { code, down, at } = change;
     // Preserve a real up edge after a sampled face button. Keep the next
     // press (and its release) for the following tick without delaying
     // movement, modifiers or the other player.
-    if (at > deadline || released?.has(code)) {
+    if (at > deadline || deferred?.has(code)) {
       keyChanges[kept++] = change;
     } else if (down) {
-      applyKeyDown(code);
+      const { pass, shoot, cross } = controlProfile.attack;
+      const seat = keyboardActionSeat(code);
+      if (pass && keyboardFaces[code] === pass && (seat === 1 ? primaryAttack : secondaryAttack)) {
+        for (const prior of keysUnsampled) {
+          const face = keyboardFaces[prior];
+          if (face && face !== pass && (face === shoot || face === cross) && keyboardActionSeat(prior) === seat) {
+            // Keep the pass and its keyup together for the cancellation tick.
+            (deferred ??= new Set()).add(code);
+            break;
+          }
+        }
+      }
+      if (deferred?.has(code)) keyChanges[kept++] = change;
+      else applyKeyDown(code);
     } else if (keysUnsampled.has(code)) {
       keysReleasePending.add(code);
-    } else if (keysDown.delete(code) && /^(Space|Enter|Key[JLKUC]|Numpad[1234]|Period|Slash)$/.test(code)) {
-      (released ??= new Set()).add(code);
+    } else if (keysDown.delete(code) && keyboardFaces[code]) {
+      (deferred ??= new Set()).add(code);
     }
   }
   keyChanges.length = kept;
@@ -4431,8 +4479,6 @@ function runFrame(nowMs) {
           // when its event was delivered after the rAF timestamp.
           const remaining = steps - s - 1;
           const deadline = remaining ? nowMs - simAccumMs - remaining * SIM_STEP_MS : Infinity;
-          sampleKeysThrough(deadline);
-          latchPadPresses(deadline);
           const ownerNow = currSimPacked ? currSimPacked[15] : -1;
           const effOwner = ownerNow === 0 || ownerNow === 1 ? ownerNow : lastKnownOwnerSide;
           const ppsNow = currSimPacked ? currSimPacked[6] : 0;
@@ -4443,6 +4489,9 @@ function runFrame(nowMs) {
           const homeAttacking = hasAuthoritativeCtx ? (holdWord & (1 << 24)) !== 0 : effOwner === 0;
           const awayAttacking = hasAuthoritativeCtx ? (holdWord & (1 << 25)) !== 0 : effOwner === 1;
 
+          sampleKeysThrough(deadline, sideMode === "away_vs_cpu" ? awayAttacking : homeAttacking,
+            sideMode === "local_2p" && awayAttacking);
+          latchPadPresses(deadline);
           engine3d.proSide = sideMode === "away_vs_cpu" ? 1 : 0;
           let hIn = { mx: 0, my: 0, ax: 0, ay: 0, btns: 0 };
           let aIn = { mx: 0, my: 0, ax: 0, ay: 0, btns: 0 };
@@ -4507,8 +4556,17 @@ function runFrame(nowMs) {
             state.shotDown = !state.repress && (state.sample.buttons[shoot] || state.pending.has(shoot));
             const deferred = state.repress && state.pending.has(state.repress);
             state.pending.clear();
-            if (deferred) state.pending.add(state.repress);
-            else state.kick = null;
+            if (state.nextPass) {
+              state.kick = state.nextPass;
+              state.pending.add(state.kick.key);
+              state.nextPass = null;
+            } else if (deferred) {
+              state.pending.add(state.repress);
+            } else {
+              state.kick = null;
+            }
+            state.heldAim = null;
+            state.fakeStart = null;
             state.repress = null;
             state.flick = null;
           }

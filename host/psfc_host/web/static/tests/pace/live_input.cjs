@@ -372,6 +372,19 @@ const { chromium } = require("playwright");
       frame(step); // Replace the synthetic corner frame with live possession.
       for (let i = 0; i < 120 && packed[15] !== 0; i++) frame(step);
       if (packed[15] !== 0) throw new Error("missing live possession before power shot");
+      const dribbler = packed[7];
+      pad.buttons[1] = { pressed: true, value: 1 };
+      frame(step / 2);
+      pad.buttons[1] = { pressed: false, value: 0 };
+      pad.buttons[0] = { pressed: true, value: 1 };
+      frame(step / 2);
+      pad.buttons[0] = { pressed: false, value: 0 };
+      frame(step);
+      const move = packed[18 + packed[6] * 22 + 7 + dribbler] >>> 26;
+      if (move !== 4 || packed[15] !== 0 || packed[7] !== dribbler) {
+        throw new Error("fake shot failed to keep the dribbler in possession " + [move, packed[15], packed[7], dribbler]);
+      }
+      for (let i = 0; i < 14; i++) frame(step);
       for (const i of [1, 4, 5]) pad.buttons[i] = { pressed: true, value: 1 };
       frame(step);
       frame(step);
@@ -448,6 +461,34 @@ const { chromium } = require("playwright");
       };
       const fakeShot = stalledKeys([[4,"keydown","KeyL"], [22,"keyup","KeyL"],
         [26,"keydown","KeyJ"], [41,"keyup","KeyJ"]]);
+      // Both edges can arrive during the first simulation tick. The
+      // pass must cancel an existing charge, never launch a real pass.
+      const inputContext = attacking => {
+        const pos = 18 + packed[6] * 20 + 6;
+        packed[pos] = (packed[pos] & ~0x03000000) | (attacking ? 0x05000000 : 0x06000000);
+      };
+      inputContext(true);
+      const sequence = [[2,"keydown","KeyL"], [5,"keyup","KeyL"],
+        [9,"keydown","KeyJ"], [12,"keyup","KeyJ"]];
+      const quickFake = stalledKeys(sequence);
+      inputContext(false);
+      const defending = stalledKeys(sequence);
+      inputContext(true);
+      const overlappingFake = stalledKeys([[2,"keydown","KeyU"], [8,"keydown","Space"],
+        [10,"keyup","KeyU"], [14,"keyup","Space"]]);
+      inputContext(true);
+      const padFake = [];
+      press(1, true);
+      frame(step / 2);
+      press(1, false);
+      press(0, true);
+      frame(step / 2);
+      padFake.push(lastButtons() & 15);
+      press(0, false);
+      for (let i = 0; i < 2; i++) {
+        frame(step);
+        padFake.push(lastButtons() & 15);
+      }
       const lateShot = stalledKeys([[44,"keydown","KeyL"]]);
       key("keyup","KeyL");
       frame(step);
@@ -580,6 +621,47 @@ const { chromium } = require("playwright");
       frame(step);
       const usbShot = [...lastMove(), lastButtons() & 15];
       frame(step);
+      report(2, 2, 0);
+      report(6, 0, 0);
+      report(9, 1, -127);
+      report(13, 0, 0);
+      inputContext(true);
+      const usbFake = stalledKeys([]);
+      report(2, 2, 0);
+      inputContext(true);
+      report(7, 2, -127);
+      report(12, 0, 0);
+      frame(step);
+      const lateAim = [...lastMove(), lastButtons() & 15];
+      frame(step);
+      report(1, 2, 0);
+      frame(step);
+      inputContext(true);
+      report(5, 2, -127);
+      report(9, 0, 0);
+      frame(step);
+      const releaseAim = [...lastMove(), lastButtons() & 15];
+      frame(step);
+      const afterRelease = lastMove();
+      inputContext(true);
+      report(2, 3, 0);
+      report(9, 0, 0);
+      const simultaneous = stalledKeys([]);
+      inputContext(false);
+      report(2, 2, 0);
+      report(6, 0, 0);
+      report(9, 1, 0);
+      report(13, 0, 0);
+      const usbDefending = stalledKeys([]);
+      // Stick jitter during a later charge must not evict an earlier pass.
+      report(1, 1, 0);
+      report(3, 0, 0);
+      report(22, 2, 0);
+      for (let i = 0; i < 72; i++) report(23 + i / 4, 2, i % 2 ? -110 : -127);
+      report(45, 0, 0);
+      const burst = stalledKeys([]);
+      const compressed = { burst, quickFake, overlappingFake, padFake, usbFake, lateAim, releaseAim,
+        afterRelease, defending, usbDefending, simultaneous };
       report(5, 2, -127);
       report(10, 0, 0);
       document.querySelector("#btn-hud-pause").click();
@@ -794,7 +876,7 @@ const { chromium } = require("playwright");
       if (!(fromLeft < 0 && Math.abs(fromLeft - fromRight) < 1e-8)) {
         throw new Error("turn carried across restart " + [fromLeft, fromRight]);
       }
-      return { commands, lostPlay, shotEdges, meshFormats, fiveSteps, lateStep, heldStep, keeperClock, runError, ballError, windup, releaseFoot, contactReach, strikes, padShot, padRelease, fakeShot, lateShot, doubleTap, jitter, lastTick, playbackTick, resumeTick, stride, halfStride, orbit, cuts, culled, prepared, recovered, rounded, highHz, fast, suspend, weatherRestored, logLength, sizes, release, sequentialKeys, simultaneousKeys, separated, disconnected, resumed, power, wire, setting, occlusion, visible, restartGuide, coverage, projectionError, restored, start, middle, phase, catchupPolls, catchupTicks, motion, ball, restart, distant, close };
+      return { compressed, commands, lostPlay, shotEdges, meshFormats, fiveSteps, lateStep, heldStep, keeperClock, runError, ballError, windup, releaseFoot, contactReach, strikes, padShot, padRelease, fakeShot, lateShot, doubleTap, jitter, lastTick, playbackTick, resumeTick, stride, halfStride, orbit, cuts, culled, prepared, recovered, rounded, highHz, fast, suspend, weatherRestored, logLength, sizes, release, sequentialKeys, simultaneousKeys, separated, disconnected, resumed, power, wire, setting, occlusion, visible, restartGuide, coverage, projectionError, restored, start, middle, phase, catchupPolls, catchupTicks, motion, ball, restart, distant, close };
     });
     const { rounded, highHz, fast, ...details } = result;
     console.log(details);
@@ -807,6 +889,11 @@ const { chromium } = require("playwright");
       assert.ok(gap < .11, "instep missed the ball at release by " + gap + " m");
     }
     assert.ok(result.contactReach > 0.1, "kicking foot was still behind the hips at release");
+    assert.deepEqual(result.compressed, {
+      burst: [1, 8, 0], quickFake: [8, 1, 0], overlappingFake: [4, 1, 0], padFake: [8, 1, 0], usbFake: [8, 1, 0],
+      lateAim: [-127, 0, 8], releaseAim: [-127, 0, 0], afterRelease: [0, 0],
+      defending: [1, 0, 0], usbDefending: [1, 0, 0], simultaneous: [9, 0, 0],
+    });
     assert.deepEqual(result.commands, {
       afterPause: 0,
       directed: [1, 8, 4, 2].flatMap(bit => [[-127,0,bit], [0,0,0]]),
