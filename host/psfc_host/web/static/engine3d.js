@@ -3329,7 +3329,24 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
   actor.prevWy = wy;
   actor.hasPrevPos = true;
   if (discontinuousMove) {
-    // Drop any impact and takeoff momentum left over before a cut.
+    // A restart, replay seek or first pose has no continuous motion history.
+    // Copying the IK targets alone leaves their springs moving next frame.
+    for (const point of [actor.footGoalL, actor.footGoalR, actor.handGoalL, actor.handGoalR]) {
+      point.limbVelocity?.fill(0);
+    }
+    for (const bone of actor.bones) bone?.quaternion.boneVelocity?.fill(0);
+    for (const spring of [actor.hipBobSpring, actor.torsoPitchSpring, actor.torsoRollSpring,
+                          actor.armImpulseL, actor.armImpulseR]) {
+      spring.x = spring.v = 0;
+    }
+    actor.saveStaleAction = -1;
+    actor.saveStaleCount = 0;
+    actor.prevAction = actor.prevCharge = 0;
+    actor.kickSwingTimer = actor.throwFollowTimer = 0;
+    actor.headerSnapTimer = actor.headerTurnYaw = actor.smoothHeaderIntent = 0;
+    actor.smoothAccelFwd = actor.smoothAccelLat = actor.smoothBankRoll = 0;
+    actor.smoothJumpY = jumpZ;
+    actor.smoothJumpVel = jumpVel;
     actor.motionVelocity.fill(0);
     actor.smoothContactFull = 0;
     actor.footPinL.active = false;
@@ -3485,9 +3502,6 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
   if (simStepped) actor.prevYielded = contactDriven && cYielded;
 
   // Jump takeoff lead-leg selection + Landing 2nd-Order Spring Impulses!
-  if (discontinuousMove) {
-    actor.smoothJumpVel = 0;
-  }
   if (!discontinuousMove && actor.prevJumpY <= 0.025 && jumpZ > 0.025) {
     actor.jumpLeadLeg = Math.sin(actor.stridePhase) >= 0 ? 1 : -1;
     actor.headerSnapTimer = 0;
@@ -3984,7 +3998,7 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
     }
   }
 
-  actor.smoothJumpY = dampScalar(actor.smoothJumpY, targetJumpLift, actor.motionVelocity, 5, 0.040, dt);
+  actor.smoothJumpY = discontinuousMove ? targetJumpLift : dampScalar(actor.smoothJumpY, targetJumpLift, actor.motionVelocity, 5, 0.040, dt);
   actor.smoothJumpVel = dampScalar(actor.smoothJumpVel, jumpVel, actor.motionVelocity, 6, 0.065, dt);
   actor.bodyScaleGroup.position.y = actor.smoothJumpY;
   actor.turfPlane.update(actor.root, actor.bodyScaleGroup);
@@ -4218,11 +4232,11 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
     // Rise from the turf with a slower ease, never faster than the stand-up pace.
     targetHipY = actor.smoothHipY + Math.min(targetHipY - actor.smoothHipY, 2.4 * dt);
   }
-  actor.smoothHipY = dampScalar(actor.smoothHipY, targetHipY, actor.motionVelocity, 8, 0.042 + 0.10 * recoverW, dt);
+  actor.smoothHipY = discontinuousMove ? targetHipY : dampScalar(actor.smoothHipY, targetHipY, actor.motionVelocity, 8, 0.042 + 0.10 * recoverW, dt);
   hipsRz += idleShift * 0.035;
   bones[B_HIPS].position.set(idleShift * 0.014, actor.smoothHipY, 0);
-  const torsoSmooth = (headerSnapWeight > 0.3 ? 0.034 : 0.048) + 0.12 * recoverW;
-  dampBoneEuler(bones[B_HIPS], hipsRx, hipsRy, hipsRz, 0.048 + 0.12 * recoverW, dt);
+  const torsoSmooth = discontinuousMove ? 0 : (headerSnapWeight > 0.3 ? 0.034 : 0.048) + 0.12 * recoverW;
+  dampBoneEuler(bones[B_HIPS], hipsRx, hipsRy, hipsRz, discontinuousMove ? 0 : 0.048 + 0.12 * recoverW, dt);
   if (jostleShoulderRoll > 0 && action !== 3 && action !== 4 && action !== 5 && action !== 8) {
     // Shoulder into the contact (top of the chest rolls toward the other body; see the lean cap above).
     spineRz -= oppSideSign * jostleShoulderRoll * 0.4;
@@ -4275,7 +4289,7 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
     headPitchMin,
     Math.min(0.52, rawHeadPitch * 0.6 * (1 - headerSnapWeight * 0.7) + headerNod) * (1 - lookUp) - 0.1 * lookUp
   );
-  const neckSmooth = headerSnapWeight > 0.3 ? 0.032 : 0.065;
+  const neckSmooth = discontinuousMove ? 0 : headerSnapWeight > 0.3 ? 0.032 : 0.065;
 
   // Keep the head near level while the shoulder rolls into a contact (eyes stay on the ball).
   const neckRollComp =
@@ -7433,6 +7447,7 @@ export class ClassicFifa3DEngine {
     this.discardSubstitute();
     this.lastSnapshot = snapshot;
     this._lastAnimTick = -1;
+    this._wasReplaying = false;
     if (this.stadiumData) {
       this.scene.remove(this.stadiumData.stadium);
       // Dispose all three pitch maps even if the lightweight material is active.
@@ -7844,7 +7859,13 @@ export class ClassicFifa3DEngine {
       const hasPlayerContactWords = currPacked.length >= contactBase + pps * 2;
       // Contact and save timers advance once per simulation tick, even
       // when the match clock is stopped and all positions are unchanged.
-      const simStepped = currPacked[0] !== this._lastAnimTick;
+      const inReplay = !!replayOpts?.active;
+      const tickDelta = currPacked[0] - this._lastAnimTick;
+      // A seek can change the pose without changing a player's location.
+      // Multi-tick catch-up during live play remains continuous.
+      const replayCut = inReplay !== this._wasReplaying || (inReplay && (tickDelta < 0 || replayOpts.seek));
+      this._wasReplaying = inReplay;
+      const simStepped = tickDelta !== 0;
       this._lastAnimTick = currPacked[0];
 
       this.ballMesh.position.set(ballX, this.ballRadius + Math.max(0, ballZ), ballY);
@@ -7894,6 +7915,10 @@ export class ClassicFifa3DEngine {
         const vx1 = currPacked[b + 6] / 1000;
         const vy1 = currPacked[b + 7] / 1000;
         const actorI = this.actors[n];
+        if (replayCut) {
+          actorI.hasPrevPos = false;
+          actorI.interpOffX = actorI.interpOffY = 0;
+        }
 
         // Non-velocity displacement this tick (separation push, set-piece nudge): the part of
         // the step not explained by v1*h. Up to INTERP_CORRECTION_MAX_M it is absorbed into a
@@ -8156,7 +8181,6 @@ export class ClassicFifa3DEngine {
         // Instant replays re-render recorded frames that carry no referee state: freeze the official
         // where he stood when the replay started instead of re-simulating him from the replayed ball
         // (he used to shadow the carrier), and hide him if the replayed ball comes within 3.5 m.
-        const inReplay = !!(replayOpts && replayOpts.active);
         const prevRx = this.refPos.x;
         const prevRy = this.refPos.y;
         let nextRx = prevRx;

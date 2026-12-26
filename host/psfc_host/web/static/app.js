@@ -561,6 +561,7 @@ function replayFrame(index) {
 }
 let replayActive = false;
 let replayCursor = 0.0;
+let replaySeek = false;
 let replayCamIdx = 0;
 const REPLAY_RATE = 0.5;
 const REPLAY_CAM_MODES = ["orbit", "closeup", "broadcast"];
@@ -3760,6 +3761,7 @@ function toggleInstantReplay() {
   document.getElementById("pause-modal").hidden = true;
   replayActive = true;
   document.getElementById("hud-prompt-strip").hidden = true;
+  replaySeek = false;
   replayCursor = Math.max(0, replayCount - 180);
   const bar = document.getElementById("replay-bar");
   const scrub = document.getElementById("replay-scrub");
@@ -4434,11 +4436,13 @@ function runFrame(nowMs) {
           active: true,
           camMode,
           playbackRate: REPLAY_RATE,
+          seek: replaySeek,
           orbitAngle: replayCursor * 0.025 + 0.65,
         },
         replayFrame(idx0),
         rAlpha, false, nowMs
       );
+      replaySeek = false;
       replayCursor += (frameDelta / SIM_STEP_MS) * REPLAY_RATE;
       if (replayCursor >= replayCount) {
         replayCursor = 0;
@@ -6099,6 +6103,7 @@ document.getElementById("btn-pause-quit").addEventListener("click", () => {
 
 document.getElementById("replay-scrub").addEventListener("input", (ev) => {
   replayCursor = parseFloat(ev.currentTarget.value) || 0;
+  replaySeek = true;
 });
 document.getElementById("btn-replay-cam").addEventListener("click", (ev) => {
   replayCamIdx = (replayCamIdx + 1) % REPLAY_CAM_MODES.length;

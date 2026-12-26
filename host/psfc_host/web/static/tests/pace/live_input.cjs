@@ -999,6 +999,34 @@ const { chromium } = require("playwright");
       if (!(left[1] * right[1] < 0 && guarding[0] + 0.025 < Math.min(right[0], released[0]))) {
         throw new Error("off-ball stance did not follow play " + JSON.stringify({ left, right, guarding, released }));
       }
+      // A restart moves an airborne player to a grounded position in one tick.
+      // Old takeoff momentum must not lift them again on the following frame.
+      runner[elevation] = 450 | (9192 << 12);
+      for (let i = 0; i < 6; i++) pose();
+      if (body.smoothJumpY < 0.3) throw new Error("jump never left turf");
+      runner[elevation] = 8192 << 12;
+      runner[runnerBase+4] += 7000;
+      for (let i = 0; i < 2; i++) {
+        pose();
+        if (body.bodyScaleGroup.position.y !== 0 || body.smoothJumpVel !== 0)
+          throw new Error("airborne after restart " + [body.smoothJumpY, body.smoothJumpVel]);
+      }
+      runner[runnerBase+4] -= 7000;
+      // A stationary replay seek still invalidates the pose, including
+      // the transition from a mid-air replay back to grounded live play.
+      const replayPose = (delta, height) => {
+        runner[0] += delta;
+        runner[elevation] = height | (8192 << 12);
+        renderLive(runner, { active: true, camMode: "broadcast", seek: delta > 0 }, runner, 0, false, e.lastTime + step);
+        if (Math.abs(body.smoothJumpY - height / 1000) > 1e-6)
+          throw new Error("replay inherited jump " + [height, body.smoothJumpY]);
+      };
+      replayPose(-120, 400);
+      replayPose(-30, 0);
+      replayPose(150, 400);
+      runner[elevation] = 8192 << 12;
+      pose();
+      if (body.smoothJumpY !== 0) throw new Error("replay changed live stance");
       // Restart while turning. The first small adjustment after the cut
       // must be independent of the direction of the previous sprint.
       const afterCut = direction => {
