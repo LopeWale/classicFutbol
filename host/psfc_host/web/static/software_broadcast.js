@@ -155,6 +155,10 @@ function pastLastSample(origin, step, size, width) {
   return width;
 }
 
+// Allow 1 ms of timestamp jitter around three refreshes on a 120 Hz
+// panel. Use the same threshold for the WebGL and software budgets.
+export const LONG_FRAME_MS = 26;
+
 export class SoftwareBroadcast {
   constructor(original) {
     this.canvas = document.createElement("canvas");
@@ -172,8 +176,10 @@ export class SoftwareBroadcast {
 
   // Called once per quality window. A single stall or a slow display
   // alone should not lower resolution. Recover more slowly than we step down.
-  adapt(slowFrameMs, renderMs, live = false) {
-    if (slowFrameMs > 25 && renderMs > 9) {
+  adapt(slowFrameMs, renderMs, live = false, sustained = false) {
+    // Three refreshes at 120 Hz take exactly 25 ms. Also honor the
+    // engine's sustained sub-55 fps signal when rendering is expensive.
+    if ((slowFrameMs > LONG_FRAME_MS || sustained) && renderMs > 9) {
       this.pressure = Math.min(2, this.pressure + 1);
       this.stableWindows = 0;
     } else if (!live && this.pressure && slowFrameMs < 20 && renderMs < 7) {

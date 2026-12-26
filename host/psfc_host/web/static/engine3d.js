@@ -15,7 +15,7 @@
 
 import * as THREE from "./vendor/three.module.js";
 import { TurfPlane, dampBone, dampFacing, dampLimbTarget, dampScalar } from "./bone_motion.js";
-import { SoftwareBroadcast, usesSoftwareGL } from "./software_broadcast.js";
+import { LONG_FRAME_MS, SoftwareBroadcast, usesSoftwareGL } from "./software_broadcast.js";
 import {
   BloomEffect,
   EffectComposer,
@@ -7134,13 +7134,17 @@ export class ClassicFifa3DEngine {
     // and require variation so a fixed 50 Hz panel keeps its detail.
     const trimmedMs = sorted.length >= 20
       ? (sum - sorted[sorted.length - 1]) / (sorted.length - 1) : this.frameMs;
-    const uneven = trimmedMs > 1000 / 55 && slow > QUALITY_DROP_MS && slow - median > 2;
-    const misses = live && sorted.length >= 20 && (sorted[sorted.length - 2] > 25 || uneven);
+    // When most frames miss, the median is itself a slow frame. Compare
+    // against the faster end of the window to distinguish a fixed cadence.
+    const fast = sorted[Math.floor(sorted.length * 0.1)];
+    const uneven = trimmedMs > 1000 / 55 && slow > QUALITY_DROP_MS && slow - fast > 2;
+    const misses = live && sorted.length >= 20 && (sorted[sorted.length - 2] > LONG_FRAME_MS || uneven);
     this.qualityMissWindows = misses ? this.qualityMissWindows + 1 : 0;
-    const typical = sorted.length >= 20 && slow > 25 ? slow :
+    const typical = sorted.length >= 20 && slow > LONG_FRAME_MS ? slow :
       this.qualityMissWindows >= 2 ? sorted[sorted.length - 2] : median;
     if (this.broadcastActive && sorted.length >= 10) {
-      this.broadcast.adapt(Math.max(typical, slow), this.broadcastCostMs, live);
+      const sustained = uneven && this.qualityMissWindows >= 2;
+      this.broadcast.adapt(Math.max(typical, slow), this.broadcastCostMs, live, sustained);
     }
     const settle = () => {
       this.qualityMissWindows = 0;

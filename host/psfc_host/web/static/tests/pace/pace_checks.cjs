@@ -68,7 +68,8 @@ async function ladder(browser) {
     await page.addInitScript(() => localStorage.clear());
     await page.goto(URL, { waitUntil: "load" });
     await engineReady(page);
-    const res = await page.evaluate(() => {
+    const res = await page.evaluate(async () => {
+      const { SoftwareBroadcast } = await import("/static/software_broadcast.js");
       const e = window.__psfcDiagnostics.engine3d;
       const feed = Object.getPrototypeOf(e).noteFrameTime.bind(e);
       e.noteFrameTime = () => {}; // the page's own (software-rendered, slow) frames are kept out
@@ -135,6 +136,31 @@ async function ladder(browser) {
       out.isolated = run(120, (lv, t, i) => i % 300 === 299 ? 33.3 : 16.7);
       out.burst = run(120, (lv, t, i) => i < 5 ? 33.3 : 16.7);
       out.stable = run(120, (lv, t) => t < 1500 && lv === 0 ? 33.3 : 16.7);
+      // Run the same display clock through the software renderer's own
+      // budget. Once a smaller canvas meets the target, hold it in play.
+      const originalBroadcast = e.broadcast;
+      const softwareLoad = (cost, frameFor) => {
+        fresh();
+        e.setQualityLevel(6);
+        e.broadcastActive = true;
+        e.broadcast = Object.assign(Object.create(SoftwareBroadcast.prototype), { pressure: 0, stableWindows: 0 });
+        e.broadcastCostMs = cost;
+        for (let i = 0, t = 0; t < 30000; i++) {
+          const ms = e.broadcast.pressure ? 1000/60 : frameFor(i, t);
+          t += ms;
+          feed(ms, t);
+        }
+        e.broadcastActive = false;
+        return e.broadcast.pressure;
+      };
+      out.cpuUneven = softwareLoad(12, uneven);
+      out.cpuFrequent = softwareLoad(12, i => i % 3 ? 25 : 2000/120);
+      out.cpuCheap = softwareLoad(4, uneven);
+      out.cpuShort = softwareLoad(12, (i, t) => t < 900 ? uneven(i) : 16.7);
+      out.cpuCapped = softwareLoad(12, i => i % 2 ? 25.1 : 24.9);
+      out.cpuRounded = softwareLoad(12, (i, t) => t < 900 && i % 3 === 0 ? 25.1 : 16.7);
+      out.cpuHitch = softwareLoad(12, i => i % 300 === 299 ? 250 : 16.7);
+      e.broadcast = originalBroadcast;
       e.setQualityLevel(2);
       let resizes = 0;
       const resize = e.renderer.setSize.bind(e.renderer);
@@ -147,6 +173,10 @@ async function ladder(browser) {
       return out;
     });
     const tag = `dpr ${dpr}`;
+    check(tag + " software rendering responds once to sustained 51 fps", res.cpuUneven === 1 && res.cpuFrequent === 1, [res.cpuUneven, res.cpuFrequent].join(","));
+    check(tag + " software canvas holds for transient, capped or inexpensive frames",
+      !res.cpuCheap && !res.cpuShort && !res.cpuCapped && !res.cpuRounded && !res.cpuHitch,
+      JSON.stringify([res.cpuCheap, res.cpuShort, res.cpuCapped, res.cpuRounded, res.cpuHitch]));
     check(tag + " uneven 120 Hz play escapes 51 fps and holds", res.uneven.level === 4 && res.uneven.changes <= 4, JSON.stringify(res.uneven));
     check(tag + " no resize on a capped 50 Hz display or short-lived load", !res.fixed50.changes && !res.shortLoad.changes);
     check(`${tag}: live play escapes a 30 fps plateau and holds`, res.halfRefresh.level === 4 && res.halfRefresh.changes <= 4, JSON.stringify(res.halfRefresh));
