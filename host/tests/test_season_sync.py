@@ -328,3 +328,28 @@ def test_real_records_do_not_depend_on_playing_a_human_fixture(tmp_path, monkeyp
     stale = TestClient(create_app(db_path=path)).post(ROOT + "/sync-season?include_overview=true").json()
     assert stale["available"] is False
     assert stale["overview"]["real_player_stats"] == first["real_player_stats"]
+
+
+@pytest.mark.parametrize("state,score", [
+    ("scheduled", None), ("provisional", [0, 2]), ("final", [1, 2]), ("final", [0, 2]),
+])
+def test_stale_feed_cannot_move_confirmed_human_match_before_takeover(tmp_path, monkeypatch, state, score):
+    path = tmp_path / "confirmed.db"
+    client = TestClient(create_app(db_path=path))
+    client.post(ROOT + "/assignments", json={
+        "club_id": "chelsea", "participant_id": "part-che", "display_name": "Chris",
+        "effective_from_round": 30,
+    }).raise_for_status()
+
+    def sync(row):
+        monkeypatch.setattr(pl, "fetch_schedule", lambda: ("test", {("man-city", "chelsea"): row}))
+        with TestClient(create_app(db_path=path)) as worker:
+            worker.post(ROOT + "/sync-season").raise_for_status()
+            return next(f for f in worker.get(ROOT + "/overview").json()["fixtures"]
+                        if f["id"] == "fix-mw30-mci-che")
+
+    before = sync((2, 30, "2027-03-20T15:00:00Z", "final", [0, 2]))
+    assert before["real_away_goals"] == 2
+    assert before["result_source"] == "played_vs_cpu"
+    after = sync((2, 13, "2026-12-05T15:00:00Z", state, score))
+    assert after == before

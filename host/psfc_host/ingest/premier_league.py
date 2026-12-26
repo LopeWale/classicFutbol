@@ -170,6 +170,13 @@ def apply_schedule(store: WorldLedgerStore, catalogue: ClubCatalogue, provider: 
             code, week, kickoff, state, score = row[:5]
             events = row[5] if len(row) > 5 else None
             fx = fixtures.get((home, away))
+            # A real final can coexist with an open human playing window.
+            # Never move it across a takeover boundary on a stale refresh.
+            # Matching finals may still supply missing player statistics.
+            if fx and fx["real_home_goals"] is not None:
+                if state != "final" or [fx["real_home_goals"], fx["real_away_goals"]] != score:
+                    continue
+                week, kickoff = fx["round"], fx["kickoff_utc"]
             if not week or not kickoff:
                 # Keep the old slot for audit, but remove it from play and
                 # deadline processing until the provider assigns a new one.
@@ -214,8 +221,6 @@ def apply_schedule(store: WorldLedgerStore, catalogue: ClubCatalogue, provider: 
                                            aggregate_type="fixture", aggregate_id=fid, caused_by=provider,
                                            payload={"fixture_id": fid, "result_source": source})
                         fx["result_source"] = source
-            if fx["real_home_goals"] is not None and [fx["real_home_goals"], fx["real_away_goals"]] != score:
-                continue
             if state != "final":
                 if score is not None and fx["real_home_goals"] is None:
                     ongoing[fid] = {"state": state, "score": score}
