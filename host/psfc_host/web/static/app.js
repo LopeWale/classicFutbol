@@ -623,6 +623,11 @@ const SCREEN_TITLES = {
 };
 
 function navigateTo(screen) {
+  if (screen !== currentScreen && kickoffRequest) {
+    kickoffRequest.abort();
+    kickoffRequest = null;
+    document.getElementById("btn-pm-kickoff").disabled = false;
+  }
   if (screen !== "controllers" && calibState) {
     calibState = null;
     const banner = document.getElementById("pad-calib-banner");
@@ -2992,8 +2997,32 @@ function setupLiveMatchHud(snapshot, contextLabel) {
   GameAudio.playWhistle(false);
 }
 
+// Keyboard and controller shortcuts bypass the button's disabled state.
+// A delayed response must never replace a later match or reopen one after Back.
+let kickoffRequest = null;
 async function launchSelectedMatch() {
-  if (!wasm) return;
+  if (!wasm || kickoffRequest) return;
+  const request = new AbortController();
+  kickoffRequest = request;
+  const button = document.getElementById("btn-pm-kickoff");
+  button.disabled = true;
+  const timer = setTimeout(() => request.abort(), pendingOfficialFixture ? 15000 : 4000);
+  try {
+    await startSelectedMatch(request);
+  } catch (error) {
+    if (kickoffRequest === request) {
+      alert("Could not start the match. Try again.");
+    }
+  } finally {
+    clearTimeout(timer);
+    if (kickoffRequest === request) {
+      kickoffRequest = null;
+      button.disabled = false;
+    }
+  }
+}
+
+async function startSelectedMatch(request) {
   ++matchSessionSeq;
   GameAudio.uiConfirm();
 
@@ -3008,7 +3037,7 @@ async function launchSelectedMatch() {
     const rep = getOfficialFixtureRepresentation(fx);
 
     const res = await fetch(`/api/fixtures/${encodeURIComponent(fx.id)}/sessions`, {
-      method: "POST",
+      method: "POST", signal: request.signal,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         actor_id: rep.actorId,
@@ -3020,10 +3049,11 @@ async function launchSelectedMatch() {
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
-      alert(`Could not open official match session: ${err.detail || res.statusText}`);
+      if (kickoffRequest === request) alert(err.detail || "Could not start the match. Try again.");
       return;
     }
     const payload = await res.json();
+    if (kickoffRequest !== request) return;
     wasmWriteInputText(JSON.stringify(payload.snapshot));
     if (!wasm.sim_init_from_snapshot_json()) {
       alert(`Engine snapshot error: ${wasmReadText()}`);
@@ -3048,22 +3078,9 @@ async function launchSelectedMatch() {
   // Exhibition Kick Off Match
   activeOfficialSession = null;
   const seedLo = (Date.now() & 0x7fffffff) >>> 0;
-  const kickBtn = document.getElementById("btn-pm-kickoff");
-  const kickLabel = kickBtn ? kickBtn.textContent : "";
-  if (kickBtn) {
-    // The press is acknowledged at once; the squads arrive from the API or, past the deadline,
-    // from the built-in snapshot.
-    kickBtn.textContent = "KICKING OFF…";
-    kickBtn.disabled = true;
-  }
-  const restoreKickBtn = () => {
-    if (!kickBtn) return;
-    kickBtn.textContent = kickLabel;
-    kickBtn.disabled = false;
-  };
   try {
-    const res = await fetchWithDeadline("/api/exhibition/snapshot", {
-      method: "POST",
+    const res = await fetch("/api/exhibition/snapshot", {
+      method: "POST", signal: request.signal,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         world_id: activeWorldId,
@@ -3078,20 +3095,20 @@ async function launchSelectedMatch() {
     });
     if (res.ok) {
       const data = await res.json();
+      if (kickoffRequest !== request) return;
       wasmWriteInputText(JSON.stringify(data.snapshot));
       if (wasm.sim_init_from_snapshot_json()) {
         setupLiveMatchHud(
           data.snapshot,
           `EXHIBITION · ${data.snapshot.format.name} · ${data.snapshot.home.formation} vs ${data.snapshot.away.formation}`
         );
-        restoreKickBtn();
         return;
       }
     }
   } catch (_e) {
     // Offline 2026–27 snapshot fallback
   }
-  restoreKickBtn();
+  if (kickoffRequest !== request) return;
 
   const offlineSnap = buildOffline2026Snapshot(
     fmtName,

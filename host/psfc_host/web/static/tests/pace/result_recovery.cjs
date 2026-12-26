@@ -23,9 +23,13 @@ const origin = "http://127.0.0.1:" + Number(process.argv[2]);
         data.fixtures = data.fixtures.filter(f => f.id === fixture);
         await r.fulfill({response, json: data});
       });
-      await page.route("**/fixtures/*/sessions", r => r.continue({
-        postData: JSON.stringify({...r.request().postDataJSON(), half_duration_ticks: 360})
-      }));
+      let starts = 0;
+      await page.route("**/fixtures/*/sessions", r => {
+        starts++;
+        return r.continue({
+          postData: JSON.stringify({...r.request().postDataJSON(), half_duration_ticks: 360})
+        });
+      });
       let attempts = 0, body, accepted;
       await page.route("**/sessions/*/complete", async r => {
         attempts++;
@@ -38,6 +42,9 @@ const origin = "http://127.0.0.1:" + Number(process.argv[2]);
           return r.abort("connectionreset");
         }
         assert.equal(r.request().postData(), body);
+        if (!lostReply && attempts === 2) {
+          return r.fulfill({status: 503, json: {detail: "Match verification timed out. Retry saving."}});
+        }
         const response = await r.fetch();
         accepted = await response.json();
         return r.fulfill({ response });
@@ -47,9 +54,37 @@ const origin = "http://127.0.0.1:" + Number(process.argv[2]);
       await page.waitForFunction(() => window.__psfcDiagnostics?.engine3d.actors.length &&
         document.querySelector("#hub-next-matchup").textContent.includes(" vs "), null, wait);
       await page.keyboard.press("Enter");
+      if (!lostReply) {
+        // The response has arrived but the user backs out before JSON decoding finishes.
+        await page.evaluate(() => {
+          const original = window.fetch;
+          window.fetch = async (...args) => {
+            const response = await original(...args);
+            if (!String(args[0]).endsWith("/sessions")) return response;
+            window.fetch = original;
+            const snapshot = await response.json();
+            response.json = () => new Promise(resolve => {
+              window.finishOpening = () => resolve(snapshot);
+            });
+            return response;
+          };
+          document.querySelector("#btn-hub-play-official").click();
+          document.querySelector("#btn-pm-kickoff").click();
+        });
+        await page.waitForFunction(() => !!window.finishOpening, null, wait);
+        await page.evaluate(() => {
+          document.querySelector("#btn-pm-back").click();
+          window.finishOpening();
+        });
+        assert.ok(await page.locator("#screen-match").isHidden());
+        assert.ok(await page.locator("#btn-pm-kickoff").isEnabled());
+        starts = 0;
+      }
       await page.evaluate(() => {
         document.querySelector("#btn-hub-play-official").click();
         document.querySelector("#btn-pm-kickoff").click();
+        // Enter and controller shortcuts can bypass a disabled button.
+        window.dispatchEvent(new KeyboardEvent("keydown", {code: "Enter"}));
       });
       await page.waitForFunction(() => !document.querySelector("#screen-match").hidden, null, wait);
       await page.evaluate(() => {
@@ -57,7 +92,14 @@ const origin = "http://127.0.0.1:" + Number(process.argv[2]);
         document.querySelector("#btn-pause-sim").click();
       });
       await page.waitForFunction(() => document.querySelector("#verify-banner").textContent.includes("pending"), null, wait);
+      assert.equal(starts, 1, "one kickoff must open one match");
       assert.equal(attempts, 1);
+      if (!lostReply) {
+        await page.evaluate(() => window.dispatchEvent(new Event("online")));
+        await page.waitForFunction(() => !document.querySelector("#btn-submit-session").disabled, null, wait);
+        assert.equal(attempts, 2);
+        assert.match(await page.innerText("#verify-banner"), /pending/);
+      }
       await page.reload();
       await page.waitForFunction(() => window.__psfcDiagnostics?.engine3d.actors.length, null, wait);
       const done = page.waitForResponse(r => r.url().endsWith("/complete"));
@@ -75,7 +117,7 @@ const origin = "http://127.0.0.1:" + Number(process.argv[2]);
         db.close();
         return new Promise(resolve => { count.onsuccess = () => resolve(!count.result); });
       }, null, wait);
-      assert.equal(attempts, 2);
+      assert.equal(attempts, lostReply ? 2 : 3);
       assert.deepEqual(errors, []);
       await page.waitForFunction(() => document.querySelector("#hub-next-matchup").textContent === "NO OPEN MATCH", null, wait);
       await page.unrouteAll({ behavior: "wait" });

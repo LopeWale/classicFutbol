@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 import secrets
+import subprocess
 from pathlib import Path
 from urllib.parse import quote
 from typing import Any
@@ -762,6 +763,9 @@ def create_app(
             )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except (TimeoutError, subprocess.TimeoutExpired) as exc:
+            # A 422 tells the browser to discard its only copy of the finished match.
+            raise HTTPException(status_code=503, detail="Match verification timed out. Retry saving.") from exc
         except ReplayValidationError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         except ValueError as exc:
