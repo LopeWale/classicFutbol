@@ -3504,8 +3504,9 @@ function renderPauseSubsPanel() {
   awayBtn.classList.toggle("active", subsSide === 1);
 
   const used = subsUsedCount[subsSide] || 0;
-  const rem = Math.max(0, 3 - used);
-  document.getElementById("subs-remaining-pill").textContent = `SUBS LEFT: ${rem} / 3`;
+  // Match the team limit enforced by Sim::apply_substitution.
+  const rem = Math.max(0, 5 - used);
+  document.getElementById("subs-remaining-pill").textContent = `${rem} ${rem === 1 ? "substitution" : "substitutions"} left`;
 
   const team = subsSide === 0 ? currentSnapshot.home : currentSnapshot.away;
   const starters = team.starters || [];
@@ -3517,7 +3518,7 @@ function renderPauseSubsPanel() {
   if (!bench.length) {
     hintEl.textContent = "All 11 official squad members are already on the pitch in 11v11 mode.";
   } else if (rem <= 0) {
-    hintEl.textContent = `${team.short_name} has used all 3 substitutions in this match.`;
+    hintEl.textContent = `${team.short_name} has no substitutions left.`;
   } else if (subsArmedSlot !== null && starters[subsArmedSlot]) {
     const outM = starters[subsArmedSlot];
     const reqRole = subsArmedSlot === 0 ? "Goalkeeper" : "Outfielder";

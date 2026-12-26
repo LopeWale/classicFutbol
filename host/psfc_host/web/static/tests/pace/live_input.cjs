@@ -783,6 +783,24 @@ const { chromium } = require("playwright");
     assert.ok(result.distant && result.close);
     assert.ok(result.visible && result.coverage > 100 && result.projectionError < 0.001);
     assert.ok(result.restored && result.restartGuide);
+    await page.evaluate(() => {
+      const diag = window.__psfcDiagnostics;
+      for (let used = 0; used <= 5; used++) {
+        document.getElementById("btn-hud-pause").click();
+        document.getElementById("btn-pause-subs-toggle").click();
+        document.getElementById("btn-subs-home").click();
+        const bench = document.querySelector("#subs-bench-list .subs-row:not(.disabled)");
+        if (used === 5) {
+          if (bench) throw new Error("sixth substitution enabled");
+          break;
+        }
+        if (!bench) throw new Error("bench blocked after " + used + " substitutions");
+        bench.click();
+        frame(1000 / 60);
+        if (diag.getSubsUsed()[0] !== used + 1) throw new Error("substitution failed at " + used);
+      }
+    });
+    assert.deepEqual(errors, []);
   } finally {
     await browser.close();
   }
