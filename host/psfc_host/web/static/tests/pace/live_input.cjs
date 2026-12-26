@@ -563,6 +563,21 @@ const { chromium } = require("playwright");
       // A slightly early callback followed by a late one every five seconds.
       // Keep a full replay ring wrapping throughout the live 5v5 match.
       const jitter = [];
+      // Force turnovers without advancing the simulation or changing bindings.
+      const hold = 18 + packed[6] * 20 + 6;
+      const savedHold = packed[hold];
+      const prompt = attacking => {
+        packed[hold] = (savedHold & ~0x03000000) | 0x04000000 | (attacking ? 0x01000000 : 0x02000000);
+        frame(0);
+        return document.querySelector("#hud-prompt-strip .hud-prompt-row");
+      };
+      const attackRow = prompt(true);
+      const defenseRow = prompt(false);
+      if (!attackRow?.classList.contains("hud-prompt-attack") || !defenseRow?.classList.contains("hud-prompt-defense"))
+        throw new Error("wrong prompt after turnover");
+      if (prompt(true) !== attackRow || prompt(false) !== defenseRow)
+        throw new Error("prompt tree rebuilt during possession change");
+      packed[hold] = savedHold;
       for (let i = 0; i < 1200; i++) {
         const ticks = advance(step + (i % 300 === 298 ? -0.6 : i % 300 === 299 ? 0.6 : 0));
         if (ticks !== 1) jitter.push([i, ticks]);

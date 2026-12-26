@@ -475,9 +475,14 @@ const contextPassLatches = [createContextPassLatch(), createContextPassLatch()];
 let lastPrimaryInputKind = "keyboard";
 let lastPrimaryPadIndex = 0;
 
+// Keep the small set of attack, defence and corner rows for this profile.
+// Possession can flip several times while challenging for a loose ball.
+const hudPromptRows = new Map();
+
 let controlRevision = 0;
 function saveControlProfile() {
   controlRevision++;
+  hudPromptRows.clear();
   try {
     // Persist the canonical snake_case schema form (sanitizeControlProfile reads both spellings)
     localStorage.setItem(CONTROL_PROFILE_STORAGE_KEY, JSON.stringify(profileToCanonical(controlProfile)));
@@ -4158,13 +4163,15 @@ function updateHudPromptStrip(packed) {
   hudPromptCacheKey = key;
   const resolved = [{ slot: 0, ctx, family }];
   if (local) resolved.push({ slot: 1, ctx: otherCtx, family: otherFamily });
-  strip.innerHTML = "";
-  for (const r of resolved) {
+  const rows = resolved.map(r => {
+    const takingCorner = corner && r.ctx === "attack";
+    const rowKey = `${local ? r.slot : "solo"}|${r.family}|${r.ctx}|${takingCorner}`;
+    const cached = hudPromptRows.get(rowKey);
+    if (cached) return cached;
     const row = document.createElement("div");
     row.className = `hud-prompt-row hud-prompt-${r.ctx}`;
     const tag = document.createElement("span");
     tag.className = "hud-prompt-tag";
-    const takingCorner = corner && r.ctx === "attack";
     tag.textContent = `${local ? `P${r.slot + 1} ` : ""}${takingCorner ? "CORNER" : r.ctx === "attack" ? "ATTACK" : "DEFEND"}`;
     row.appendChild(tag);
     const bindings = controlProfile.attack;
@@ -4187,8 +4194,10 @@ function updateHudPromptStrip(packed) {
       item.appendChild(l);
       row.appendChild(item);
     }
-    strip.appendChild(row);
-  }
+    hudPromptRows.set(rowKey, row);
+    return row;
+  });
+  strip.replaceChildren(...rows);
   strip.hidden = false;
 }
 
