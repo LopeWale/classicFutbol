@@ -574,6 +574,50 @@ const { chromium } = require("playwright");
       let basis = rail;
       e.getInputBasis = () => basis;
       frame(step);
+      // Keep a running line across a camera cut. A new attack command
+      // must instead follow the direction visible when it was pressed.
+      for (const [face, bit] of [[0,1],[1,8],[2,4],[3,2]]) {
+        for (const delay of [0, 4]) {
+          basis = rail;
+          pad.axes[0] = -1;
+          frame(step);
+          basis = pro;
+          for (let i = 0; i < delay; i++) {
+            frame(step);
+            if (lastMove()[0] !== -127) throw Error("camera cut redirected held run");
+          }
+          inputContext(true);
+          press(face, true);
+          frame(step);
+          const [x,y] = lastMove();
+          if (x || y !== -127 || (lastButtons() & 15) !== bit)
+            throw Error("kick used previous camera " + [face, delay, x, y]);
+          press(face, false);
+          frame(step);
+          if (lastMove()[1] !== -127) throw Error("release reverted to previous camera");
+          pad.axes[0] = 0;
+          frame(step);
+        }
+      }
+      // The same button is a tackle on defence. Neither a tackle nor
+      // carrying a shot charge through the cut should rotate a held run.
+      for (const charging of [false, true]) {
+        basis = rail;
+        pad.axes[0] = -1;
+        inputContext(charging);
+        press(1, charging);
+        frame(step);
+        basis = pro;
+        inputContext(charging);
+        press(1, true);
+        frame(step);
+        if (lastMove()[0] !== -127) throw Error("camera cut rotated tackle or charge");
+        press(1, false);
+        pad.axes[0] = 0;
+        frame(step);
+      }
+      basis = rail;
+      frame(step);
       // Start a command with held aim and modifiers. Release those
       // before the next tick, while the kick itself remains held.
       const layout = document.getElementById("pad-profile-select");

@@ -9,7 +9,7 @@ import {
 } from "./engine3d.js";
 
 import {
-  BTN_PASS,
+  BTN_PASS, BTN_SHOOT, BTN_LOB, BTN_THROUGH,
   PHYSICAL_BINDABLE_INPUTS,
   CONTROL_PRESETS,
   ATTACK_ACTION_META,
@@ -4183,9 +4183,10 @@ function simInterpPairBroken(prev, curr) {
   return !prev || prev.length !== curr.length || prev[2] !== curr[2];
 }
 
+const KICK_BUTTONS = BTN_PASS | BTN_SHOOT | BTN_LOB | BTN_THROUGH;
 const camBasisLatch = [
-  { prevKey: "rail", prevBasis: null, latchedBasis: null, ticksLeft: 0, refX: 0, refY: 0, lastX: 0, lastY: 0 },
-  { prevKey: "rail", prevBasis: null, latchedBasis: null, ticksLeft: 0, refX: 0, refY: 0, lastX: 0, lastY: 0 },
+  { prevKey: "rail", prevBasis: null, latchedBasis: null, ticksLeft: 0, lastKickButtons: 0, refX: 0, refY: 0, lastX: 0, lastY: 0 },
+  { prevKey: "rail", prevBasis: null, latchedBasis: null, ticksLeft: 0, lastKickButtons: 0, refX: 0, refY: 0, lastX: 0, lastY: 0 },
 ];
 
 function projectStickAxes(sx, sy, basis) {
@@ -4197,7 +4198,7 @@ function projectStickAxes(sx, sy, basis) {
   return [wx, wy];
 }
 
-function projectInputToCameraBasis(inObj, slotIdx) {
+function projectInputToCameraBasis(inObj, slotIdx, attacking) {
   if (!inObj || !engine3d || typeof engine3d.getInputBasis !== "function") return inObj;
   const liveBasis = engine3d.getInputBasis() || {
     rightX: 1,
@@ -4225,6 +4226,16 @@ function projectInputToCameraBasis(inObj, slotIdx) {
     }
     st.prevKey = liveBasis.basisKey;
   }
+
+  // A fresh kick aims in the visible camera, even with the same stick
+  // direction as the run. Shared defensive buttons and a charge already
+  // underway must not turn that run. Two-button passes resolve later.
+  const kicks = (inObj.btns | inObj.ctxPassMask) & KICK_BUTTONS;
+  if (attacking && (kicks & ~st.lastKickButtons)) {
+    st.latchedBasis = null;
+    st.ticksLeft = 0;
+  }
+  st.lastKickButtons = kicks;
 
   let moveBasis = liveBasis;
   if (st.ticksLeft > 0 && st.latchedBasis) {
@@ -4392,6 +4403,7 @@ function resetSimInterpState() {
   deferredTicks = 0;
   previousFaceButtons = 0;
   for (const st of camBasisLatch) {
+    st.lastKickButtons = 0;
     st.prevKey = "rail";
     st.prevBasis = null;
     st.lastX = st.lastY = 0;
@@ -4580,12 +4592,12 @@ function runFrame(nowMs) {
           let hIn = { mx: 0, my: 0, ax: 0, ay: 0, btns: 0 };
           let aIn = { mx: 0, my: 0, ax: 0, ay: 0, btns: 0 };
           if (sideMode === "local_2p") {
-            hIn = projectInputToCameraBasis(samplePrimaryHumanInput(false, homeAttacking), 0);
-            aIn = projectInputToCameraBasis(sampleSecondaryHumanInput(awayAttacking), 1);
+            hIn = projectInputToCameraBasis(samplePrimaryHumanInput(false, homeAttacking), 0, homeAttacking);
+            aIn = projectInputToCameraBasis(sampleSecondaryHumanInput(awayAttacking), 1, awayAttacking);
           } else if (sideMode === "away_vs_cpu") {
-            aIn = projectInputToCameraBasis(samplePrimaryHumanInput(true, awayAttacking), 1);
+            aIn = projectInputToCameraBasis(samplePrimaryHumanInput(true, awayAttacking), 1, awayAttacking);
           } else if (sideMode === "home_vs_cpu") {
-            hIn = projectInputToCameraBasis(samplePrimaryHumanInput(true, homeAttacking), 0);
+            hIn = projectInputToCameraBasis(samplePrimaryHumanInput(true, homeAttacking), 0, homeAttacking);
           }
 
           // Two-Button: collapse shared pass-family presses into ONE latched bit from match context

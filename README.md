@@ -24,7 +24,7 @@ needed when you change the Rust code), `--port 9000` / `-Port 9000`, `--no-open`
 
 ### Playing 5v5 with Classic controls
 
-Use the left stick or WASD to aim relative to the camera. Choose pass, through ball, cross and shot assistance separately in controller settings.
+Use the left stick or WASD to aim relative to the camera. After a camera change, a held run briefly keeps its direction. A new pass, cross or shot follows the new view immediately. Choose pass, through ball, cross and shot assistance separately in controller settings.
 
 | Xbox | PlayStation | Keyboard | With the ball | Defending |
 |---|---|---|---|---|
