@@ -112,6 +112,11 @@ async function ladder(browser) {
       // are off. A 2x display can spend three reductions stuck at 30 fps.
       e.viewMode = "match";
       e.broadcastActive = false;
+      // A 120 Hz panel can lose refreshes without exceeding 25 ms.
+      const uneven = i => i % 3 === 0 ? 25 : 2000 / 120;
+      out.uneven = run(120, (lv, t, i) => lv < 4 ? uneven(i) : 2000 / 120);
+      out.shortLoad = run(120, (lv, t, i) => t < 900 ? uneven(i) : 16.7);
+      out.fixed50 = run(120, (lv, t, i) => i % 2 ? 20.1 : 19.9);
       out.halfRefresh = run(120, lv => lv < 4 ? 33.3 : 16.7);
       // Both loads have a 33 ms p90. The first one ignores detail changes,
       // then the match drops to 30 fps. Turning off post effects recovers
@@ -142,6 +147,8 @@ async function ladder(browser) {
       return out;
     });
     const tag = `dpr ${dpr}`;
+    check(tag + " uneven 120 Hz play escapes 51 fps and holds", res.uneven.level === 4 && res.uneven.changes <= 4, JSON.stringify(res.uneven));
+    check(tag + " no resize on a capped 50 Hz display or short-lived load", !res.fixed50.changes && !res.shortLoad.changes);
     check(`${tag}: live play escapes a 30 fps plateau and holds`, res.halfRefresh.level === 4 && res.halfRefresh.changes <= 4, JSON.stringify(res.halfRefresh));
     check(`${tag}: a later 30 fps plateau can escape an earlier failed reduction`, res.changedLoad.level === 4, JSON.stringify(res.changedLoad));
     check(`${tag}: periodic long tasks do not restart ineffective quality changes`,

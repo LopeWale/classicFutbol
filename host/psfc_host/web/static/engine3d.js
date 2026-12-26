@@ -7125,9 +7125,10 @@ export class ClassicFifa3DEngine {
   noteFrameTime(ms, nowMs) {
     if (!(ms > 0) || ms > 1000) return;
     const fr = this.qualityFrames;
+    // Empty windows also follow camera and quality resets.
+    const sum = fr.length ? this.qualitySumMs + ms : ms;
+    this.qualitySumMs = sum;
     fr.push(ms);
-    let sum = 0;
-    for (let i = 0; i < fr.length; i++) sum += fr[i];
     if (sum < QUALITY_WINDOW_MS && fr.length < 240) return;
     // Count all frames for the readout. For adaptation, ignore isolated hitches,
     // but act on sustained drops even when the median is still 16.7 ms.
@@ -7140,7 +7141,14 @@ export class ClassicFifa3DEngine {
     const live = this.viewMode === "match";
     // Two or more missed refreshes per second can hide below p90. Require
     // consecutive windows so a single long task or camera cut is ignored.
-    const misses = live && sorted.length >= 20 && sorted[sorted.length - 2] > 25;
+    // On a 120 Hz display two refreshes take 16.7 ms and three take
+    // 25 ms. Recurring three-refresh frames can pull play below 55 fps
+    // without crossing the long-frame threshold. Exclude the worst frame
+    // and require variation so a fixed 50 Hz panel keeps its detail.
+    const trimmedMs = sorted.length >= 20
+      ? (sum - sorted[sorted.length - 1]) / (sorted.length - 1) : this.frameMs;
+    const uneven = trimmedMs > 1000 / 55 && slow > QUALITY_DROP_MS && slow - median > 2;
+    const misses = live && sorted.length >= 20 && (sorted[sorted.length - 2] > 25 || uneven);
     this.qualityMissWindows = misses ? this.qualityMissWindows + 1 : 0;
     const typical = sorted.length >= 20 && slow > 25 ? slow :
       this.qualityMissWindows >= 2 ? sorted[sorted.length - 2] : median;
@@ -7168,8 +7176,7 @@ export class ClassicFifa3DEngine {
       // give a 33 ms p90. Compare means for progress and retries, excluding
       // one outlier in a full window. A single long task otherwise restarts
       // ineffective shader and buffer changes. The FPS readout counts it.
-      const cost = !live ? typical : sorted.length < 20 ? this.frameMs
-        : (sum - sorted[sorted.length - 1]) / (sorted.length - 1);
+      const cost = live ? trimmedMs : typical;
       if (this.qualityFutileMs > 0 && cost <= this.qualityFutileMs * 1.25) return;
       // Once the workload changes, let the retry finish even if its first
       // step only recovers part of the lost frame rate.
