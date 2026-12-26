@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { renderClubCrest } from "../club_crests.js";
+import { refreshClubCrests, renderClubCrest } from "../club_crests.js";
 
 test("late images, offline failures and changed artwork keep the selected club", t => {
   const requests = [];
@@ -27,4 +27,23 @@ test("late images, offline failures and changed artwork keep the selected club",
   requests[3].onload();
   assert.equal(slot.textContent, "NEW");
   assert.equal(requests.length, 4);
+});
+
+test("a changed code wins over a late fallback image and survives a failed lookup", async t => {
+  const images = [];
+  globalThis.Image = class { constructor() { images.push(this); } };
+  t.after(() => { delete globalThis.Image; });
+  const slot = { dataset: {}, replaceChildren(image) { this.textContent = image.src; } };
+  const now = Date.now();
+  renderClubCrest(slot, "arsenal", "ARS", now);
+  const ok = async () => ({ ok: true, json: async () => ({ arsenal: 999 }) });
+  assert.equal(await refreshClubCrests(ok, now), true);
+  renderClubCrest(slot, "arsenal", "ARS", now);
+  images[1].onload();
+  images[0].onload();
+  assert.match(slot.textContent, /badges\/t999\.png/);
+  const tomorrow = now + 86400000;
+  assert.equal(await refreshClubCrests(async () => { throw Error("offline"); }, tomorrow), false);
+  renderClubCrest(slot, "arsenal", "ARS", tomorrow);
+  assert.match(images[2].src, /badges\/t999\.png/);
 });

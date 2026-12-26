@@ -1,18 +1,36 @@
 // FPL bootstrap-static teams[].code, keyed by catalogue identity. The
 // season-specific teams[].id changes when clubs are promoted or relegated.
-const codes = new Map(Object.entries({
+const fallbackCodes = new Map(Object.entries({
   arsenal: 3, "aston-villa": 7, bournemouth: 91, brentford: 94, brighton: 36,
   chelsea: 8, coventry: 9, "crystal-palace": 31, everton: 11, fulham: 54,
   hull: 88, ipswich: 40, leeds: 2, liverpool: 14, "man-city": 43,
   "man-utd": 1, newcastle: 4, "nottm-forest": 17, tottenham: 6, sunderland: 56,
 }));
 
+let codes = new Map(fallbackCodes);
+let retryAt = 0;
+export async function refreshClubCrests(request, now = Date.now()) {
+  if (now < retryAt) return false;
+  retryAt = now + 300000;
+  try {
+    const response = await request("/api/club-crests", {}, 5000);
+    if (!response.ok) return false;
+    const entries = Object.entries(await response.json());
+    if (!entries.length || entries.some(([, code]) => !Number.isSafeInteger(code) || code <= 0)) return false;
+    codes = new Map([...codes, ...entries]);
+    retryAt = now + 86400000;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // Keep assets out of builds and frozen fixture snapshots. On the next
 // menu visit each UTC day, request fresh artwork even for unchanged URLs.
 export function renderClubCrest(slot, clubId, initials, now = Date.now()) {
   const code = codes.get(clubId);
   const day = Math.floor(now / 86400000);
-  const key = clubId + ":" + day;
+  const key = clubId + ":" + code + ":" + day;
   const retryAt = Number(slot.dataset.retryAt || Infinity);
   if (slot.dataset.crest === key && now < retryAt) return;
   delete slot.dataset.retryAt;

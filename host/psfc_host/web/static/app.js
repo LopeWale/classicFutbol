@@ -1,4 +1,4 @@
-import { renderClubCrest } from "./club_crests.js";
+import { refreshClubCrests, renderClubCrest } from "./club_crests.js";
 import { submitResult, retryResults } from "./official_results.js";
 import {
   ClassicFifa3DEngine,
@@ -674,6 +674,13 @@ function navigateTo(screen) {
   } else if (screen === "prematch") {
     engine3d.setViewMode("showcase");
     renderPreMatchScreen();
+    refreshClubCrests(fetchWithDeadline).then(updated => {
+      if (updated && currentScreen === "prematch") {
+        for (const [prefix, id] of [["home", pmHomeClub], ["away", pmAwayClub]]) {
+          renderClubCrest(document.getElementById(`pm-${prefix}-crest`), id, getClubRosterWithFallback(id)?.short_name || "");
+        }
+      }
+    });
   } else if (screen === "squad") {
     engine3d.setViewMode("squad");
     renderSquadBuilder();

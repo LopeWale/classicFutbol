@@ -24,6 +24,7 @@ from psfc_host.community.cartridge import CartridgeSyncService
 from psfc_host.competition.engine import CompetitionEngine
 from psfc_host.ingest.adapters import ProviderFeedAdapter
 from psfc_host.ingest.premier_league import SeasonSync
+from psfc_host.ingest.club_crests import ClubCrests
 from psfc_host.ingest.football_updates import FEEDS, FootballUpdates
 from psfc_host.ingest.proposal_gate import ProposalGate
 from psfc_host.ledger.projections import project_player_stats, project_real_player_stats, project_standings
@@ -357,7 +358,7 @@ def create_app(
 
         @app.middleware("http")
         async def persistent_world(request, call_next):
-            if not request.url.path.startswith("/api/") or request.url.path in ("/api/health", "/api/build", "/api/football-updates"):
+            if not request.url.path.startswith("/api/") or request.url.path in ("/api/health", "/api/build", "/api/football-updates", "/api/club-crests"):
                 return await call_next(request)
             token = state_holder.current.set({})
             store = None
@@ -490,6 +491,12 @@ def create_app(
     def get_proposals(world_id: str) -> dict[str, Any]:
         gate: ProposalGate = state_holder["gate"]
         return {"world_id": world_id, "proposals": gate.list_proposals(world_id)}
+
+    crests = ClubCrests()
+
+    @app.get("/api/club-crests")
+    def club_crests() -> dict[str, int]:
+        return crests.get()
 
     football_updates = FootballUpdates()
 
