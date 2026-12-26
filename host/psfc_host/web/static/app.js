@@ -396,6 +396,7 @@ let activeCompFilter = "all";
 let latestOverview = null;
 let feedStatus = null;
 let feedRequest = null;
+let seasonReads = new AbortController();
 let seasonTimer;
 let overviewRevision = 0;
 let currentSnapshot = null;
@@ -631,6 +632,14 @@ function navigateTo(screen) {
     previousScreen = currentScreen;
   }
   if (currentScreen === "match" && screen !== "match") resetMatchKeys();
+  if (screen === "match") {
+    // Stop pending menu downloads and invalidate any completed response
+    // still waiting to render. Official match submissions use separate requests.
+    overviewRevision++;
+    seasonReads.abort();
+    seasonReads = new AbortController();
+    feedRequest = null;
+  }
   currentScreen = screen;
 
   document.querySelectorAll(".game-screen").forEach((el) => {
@@ -4788,18 +4797,29 @@ async function saveActiveClubLineup() {
 // --- Parallel Season World Hub Sync ---
 
 // Never poll the season API or rebuild hundreds of fixture cards during play.
-async function fetchLiveSeason(world) {
+async function fetchLiveSeason(world, signal) {
   const url = `/api/worlds/${world}/sync-season?include_overview=true`;
-  const active = () => world === activeWorldId && ["season", "menu"].includes(currentScreen);
-  let response = await fetchWithDeadline(url, { method: "POST" }, 12000);
-  // A competing worker may already have committed this refresh. Read the
-  // winner once, without retrying any user action or polling during play.
-  if (response.status === 409 && active()) {
-    const error = await response.json();
-    if (error.code !== "world_revision_conflict" || !active()) return null;
-    response = await fetchWithDeadline(url, { method: "POST" }, 12000);
+  const active = () => !signal.aborted && world === activeWorldId && ["season", "menu"].includes(currentScreen);
+  // Keep cancellation connected through the response body, including
+  // when the server sends headers well before the full season arrives.
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  signal.addEventListener("abort", cancel, { once: true });
+  const timer = setTimeout(cancel, 12000);
+  try {
+    const opts = { method: "POST", signal: controller.signal };
+    let response = await fetch(url, opts);
+    // A competing worker may already have committed this refresh.
+    if (response.status === 409 && active()) {
+      const error = await response.json();
+      if (error.code !== "world_revision_conflict" || !active()) return null;
+      response = await fetch(url, opts);
+    }
+    return response.ok && active() ? await response.json() : null;
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", cancel);
   }
-  return response.ok && active() ? response.json() : null;
 }
 
 async function refreshLiveSeason() {
@@ -4813,8 +4833,11 @@ async function refreshLiveSeason() {
       const revision = ++overviewRevision;
       if (!feedStatus) status.textContent = "Checking Premier League fixtures…";
       if (!feedRequest) {
-        feedRequest = fetchLiveSeason(world)
-          .catch(() => null).finally(() => { feedRequest = null; });
+        const { signal } = seasonReads;
+        feedRequest = fetchLiveSeason(world, signal)
+          .catch(() => null).finally(() => {
+            if (!signal.aborted) feedRequest = null;
+          });
       }
       const result = await feedRequest;
       if (world !== activeWorldId || !["season", "menu"].includes(currentScreen)) return;
@@ -4848,13 +4871,6 @@ function canPlayOfficial(fx) {
   return ["open", "scheduled"].includes(fx.state) &&
     (!fx.window_open_utc || now >= Date.parse(fx.window_open_utc)) &&
     (!fx.window_close_utc || now <= Date.parse(fx.window_close_utc));
-}
-
-async function refreshWorldsDropdown() {
-  const res = await fetch("/api/worlds");
-  if (!res.ok) return;
-  const data = await res.json();
-  renderWorldsDropdown(data.worlds);
 }
 
 function renderWorldsDropdown(worlds) {
@@ -5033,15 +5049,27 @@ function renderFixtureList(data) {
 }
 
 async function refreshWorldOverview() {
+  if (currentScreen === "match") return;
   const revision = ++overviewRevision;
   const world = activeWorldId;
-  await refreshWorldsDropdown();
-  const res = await fetch(`/api/worlds/${encodeURIComponent(world)}/overview`);
-  if (!res.ok) throw new Error("Season overview unavailable");
-  if (currentScreen === "match") return;
-  const data = await res.json();
-  if (revision !== overviewRevision || world !== activeWorldId || currentScreen === "match") return;
-  renderWorldOverview(data);
+  const { signal } = seasonReads;
+  const stale = () => signal.aborted || revision !== overviewRevision || world !== activeWorldId;
+  try {
+    const list = await fetch("/api/worlds", { signal });
+    if (stale()) return;
+    if (list.ok) {
+      const data = await list.json();
+      if (!stale()) renderWorldsDropdown(data.worlds);
+    }
+    if (stale()) return;
+    const res = await fetch(`/api/worlds/${encodeURIComponent(world)}/overview`, { signal });
+    if (stale()) return;
+    if (!res.ok) throw new Error("Season overview unavailable");
+    const data = await res.json();
+    if (!stale()) renderWorldOverview(data);
+  } catch (err) {
+    if (!stale()) throw err;
+  }
 }
 
 const leagueView = document.getElementById("league-view");

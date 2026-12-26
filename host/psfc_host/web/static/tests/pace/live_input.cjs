@@ -14,6 +14,26 @@ const { chromium } = require("playwright");
     const errors = [];
     page.on("pageerror", (e) => errors.push(e.message));
     await page.addInitScript(() => {
+      // A slow world list must not start a full season download at kickoff.
+      const fetchNormally = window.fetch;
+      window.overviewDownloads = 0;
+      window.fetch = (url, options) => {
+        if (String(url).includes("/sync-season?")) {
+          window.feedSignal = options.signal;
+          return Promise.resolve({ ok: true, json: () => new Promise((_, reject) => {
+            window.readingBody = true;
+            options.signal.addEventListener("abort", () => reject(options.signal.reason));
+          }) });
+        }
+        if (url === "/api/worlds") {
+          window.worldListSignal = options?.signal;
+          return new Promise(resolve => {
+            window.finishList = () => resolve(Response.json({worlds: []}));
+          });
+        }
+        if (String(url).endsWith("/overview")) window.overviewDownloads++;
+        return fetchNormally(url, options);
+      };
       let time = 1000;
       performance.now = () => time;
       window.elapseWithoutFrame = ms => { time += ms; };
@@ -62,6 +82,7 @@ const { chromium } = require("playwright");
         elapseWithoutFrame(650);
         return load(...args);
       };
+      document.getElementById("btn-press-start").click();
       window.present = e._presentScene.bind(e);
       e._presentScene = () => {};
       const render = e.renderFrame.bind(e);
@@ -76,6 +97,10 @@ const { chromium } = require("playwright");
       document.querySelector("#btn-pm-kickoff").click();
     });
     await page.waitForFunction(() => !document.querySelector("#screen-match").hidden, null, wait);
+    assert.equal(await page.evaluate(() => window.readingBody && window.feedSignal.aborted), true);
+    await page.evaluate(() => window.finishList());
+    assert.equal(await page.evaluate(() => window.overviewDownloads), 0, "season download started during play");
+    assert.equal(await page.evaluate(() => window.worldListSignal?.aborted), true);
     const result = await page.evaluate(async () => {
       const e = window.__psfcDiagnostics.engine3d;
       const step = 1000 / 60;
