@@ -1233,6 +1233,8 @@ pub struct MatchState {
     pub(crate) directed_five: bool,
     #[serde(skip)]
     pub(crate) box_handoffs: bool,
+    #[serde(skip)]
+    pub(crate) continuous_strike: bool,
     pub fixture_id: String,
     pub format: MatchFormat,
     pub rules: RuleSet,

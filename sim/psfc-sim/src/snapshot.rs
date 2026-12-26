@@ -3,7 +3,7 @@
 use crate::config::{MatchFormat, RuleSet};
 use serde::{Deserialize, Serialize};
 
-pub const GAMEPLAY_VERSION: &str = "0.1.5-5v5";
+pub const GAMEPLAY_VERSION: &str = "0.1.6-5v5";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum PlayerRole {

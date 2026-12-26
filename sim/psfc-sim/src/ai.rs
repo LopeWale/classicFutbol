@@ -1331,6 +1331,14 @@ pub const GK_SPREAD_REACH_MM: i64 = 950;
 /// still blocks with the ordinary standing reach above it once he has reacted).
 pub const GK_SPREAD_MAX_Z_MM: i64 = 1_500;
 
+fn strike_wind_up(state: &MatchState, shooter: &PlayerState) -> bool {
+    match shooter.action {
+        PlayerActionState::Charging { button, .. } => button & BTN_SHOOT != 0,
+        PlayerActionState::Striking { .. } => state.continuous_strike,
+        _ => false,
+    }
+}
+
 /// This tick's strike cue for `side`'s keeper: the tick an opponent carrier within
 /// [`gk_spread_range_mm`] of him, with the keeper goal-side and on his feet, started winding up a
 /// shot (his power-bar charge), held while the shot that follows is live; 0 otherwise. The keeper
@@ -1356,10 +1364,7 @@ pub fn gk_strike_cue_tick(state: &MatchState, side: TeamSide, prev_cue: u32) -> 
         return 0;
     }
     let shooter = &state.players[o_side.index()][o_idx];
-    let winding_up = matches!(
-        shooter.action,
-        PlayerActionState::Charging { button, .. } if (button & BTN_SHOOT) != 0
-    );
+    let winding_up = strike_wind_up(state, shooter);
     let on_feet = matches!(keeper.action, PlayerActionState::Normal);
     let geo = GkGeo::new(state, side);
     let goal = geo.goal_center();
@@ -1392,10 +1397,7 @@ pub fn gk_shot_wind_up(state: &MatchState, side: TeamSide) -> bool {
     }
     let shooter = &state.players[o_side.index()][o_idx];
     let geo = GkGeo::new(state, side);
-    matches!(
-        shooter.action,
-        PlayerActionState::Charging { button, .. } if (button & BTN_SHOOT) != 0
-    ) && geo.depth(state.ball.pos.xy()) < Fp::from_milli(GK_SHOT_REACT_DIST_MM)
+    strike_wind_up(state, shooter) && geo.depth(state.ball.pos.xy()) < Fp::from_milli(GK_SHOT_REACT_DIST_MM)
 }
 
 /// `side`'s keeper is in a set spread: a strike cue was read and his reaction to it

@@ -810,6 +810,49 @@ const { chromium } = require("playwright");
         pose();
         strikes.push([body.activeKickFoot, sign, contactError(sign)]);
       }
+      // A diagonal delivery crosses the body before the shot. The foot
+      // preparing to strike must be the foot that contacts the ball.
+      for (const sign of [-1, 1]) {
+        runner[elevation] = 0;
+        runner[12] = runner[13] = 0;
+        for (let i = 0; i < 18; i++) pose();
+        runner[cues] = 4;
+        runner[runnerBase+9] = 420 << 15;
+        runner[12] = sign * 2000;
+        runner[13] = -10000;
+        for (let i = 12; i >= 0; i--) {
+          runner[9] = sign * Math.round(170 - i * 2000 / 60);
+          runner[10] = Math.round(300 + i * 10000 / 60);
+          pose();
+          if (i <= 5 && body.activeKickFoot !== sign) throw Error("wrong foot prepared for diagonal pass");
+        }
+        runner[runnerBase+9] = runner[cues] = 0;
+        runner[12] = -sign * 7000;
+        runner[13] = 18000;
+        runner[14] = 600;
+        runner[elevation] = 4 << 29;
+        pose();
+        strikes.push([body.activeKickFoot, sign, contactError(sign)]);
+      }
+      // Follow-through must reflect launch height, even after a rebound.
+      const followHeight = vz => {
+        runner[elevation] = 0;
+        runner[9] = 170;
+        runner[10] = 300;
+        runner[11] = 110;
+        runner[12] = runner[13] = runner[14] = 0;
+        for (let i = 0; i < 24; i++) pose();
+        runner[elevation] = 4 << 29;
+        runner[13] = 19000;
+        runner[14] = vz;
+        pose();
+        runner[14] = -2000;
+        for (let i = 0; i < 5; i++) pose();
+        body.root.updateMatrixWorld(true);
+        return body.bones[12].matrixWorld.elements[13];
+      };
+      const lowHeight = followHeight(650), highHeight = followHeight(6000);
+      if (lowHeight + .06 >= highHeight) throw Error("identical low and lifted swings " + [lowHeight, highHeight]);
       // A first-time header turns with the outgoing ball and must never
       // start a leg swing. A subsequent deflection cannot reverse the nod.
       for (const sign of [-1, 1]) {

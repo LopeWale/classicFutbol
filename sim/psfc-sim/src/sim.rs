@@ -76,6 +76,7 @@ fn charge_norm_for(button: u16, ticks: u16) -> Fp {
 }
 /// 15 ticks at 60 Hz = exact 250ms pre-contact input buffer window.
 const INPUT_BUFFER_TTL_TICKS: u8 = 15;
+const QUICK_LOW_MAX_TICKS: u16 = 8;
 /// Unified Right-Stick deflection threshold (`0.58`) for rising-edge directional switches, skill moves, and knock-ons.
 const RSTICK_FLICK_THRESH_MM: i64 = 580;
 /// "Air Balls" auto-switching: the height at which a free ball counts as an air ball. The only
@@ -359,13 +360,23 @@ impl MatchSimulation {
         let default_ctrl_home = snapshot.format.players_per_side.saturating_sub(1).max(1);
         let default_ctrl_away = snapshot.format.players_per_side.saturating_sub(1).max(1);
 
+        // Frozen fixtures retain the behaviour they started with. As before,
+        // unversioned five-a-side presets use the current rules.
+        let five_revision = match (snapshot.format.players_per_side, snapshot.gameplay_version.as_str()) {
+            (5, "0.1.0-5v5") => 0,
+            (5, "0.1.1-5v5") => 1,
+            (5, "0.1.2-5v5") => 2,
+            (5, "0.1.3-5v5") => 3,
+            (5, "0.1.4-5v5") => 4,
+            (5, "0.1.5-5v5") => 5,
+            (5, _) => 6,
+            _ => 0,
+        };
         let mut sim = Self {
             state: MatchState {
-                box_handoffs: snapshot.format.players_per_side == 5
-                    && !matches!(snapshot.gameplay_version.as_str(),
-                        "0.1.0-5v5" | "0.1.1-5v5" | "0.1.2-5v5" | "0.1.3-5v5" | "0.1.4-5v5"),
-                directed_five: snapshot.format.players_per_side == 5
-                    && !matches!(snapshot.gameplay_version.as_str(), "0.1.0-5v5" | "0.1.1-5v5"),
+                continuous_strike: five_revision >= 6,
+                box_handoffs: five_revision >= 5,
+                directed_five: five_revision >= 2,
                 fixture_id: snapshot.fixture_id.clone(),
                 format: snapshot.format.clone(),
                 rules: snapshot.rules.clone(),
@@ -437,13 +448,9 @@ impl MatchSimulation {
                 recorded_events: Vec::new(),
             },
             virtual_user_frame: [false; 2],
-            track_manual_receiver: snapshot.format.players_per_side == 5
-                && !matches!(snapshot.gameplay_version.as_str(),
-                    "0.1.0-5v5" | "0.1.1-5v5" | "0.1.2-5v5" | "0.1.3-5v5"),
-            preserve_pass_direction: snapshot.format.players_per_side == 5
-                && !matches!(snapshot.gameplay_version.as_str(), "0.1.0-5v5" | "0.1.1-5v5" | "0.1.2-5v5"),
-            short_corner_support: snapshot.format.players_per_side == 5
-                && snapshot.gameplay_version != "0.1.0-5v5",
+            track_manual_receiver: five_revision >= 4,
+            preserve_pass_direction: five_revision >= 3,
+            short_corner_support: five_revision >= 1,
         };
         sim.arrange_kickoff(TeamSide::Home);
         sim.emit_event(
@@ -538,6 +545,7 @@ impl MatchSimulation {
             serde_json::from_slice(bytes).map_err(|e| SimError(e.to_string()))?;
         restored.directed_five = self.state.directed_five;
         restored.box_handoffs = self.state.box_handoffs;
+        restored.continuous_strike = self.state.continuous_strike;
         self.state = restored;
         Ok(())
     }
@@ -704,6 +712,13 @@ impl MatchSimulation {
                         self.state.input_buffer[s_idx] = Some(buf);
                     }
                 } else {
+                    // First-time shots stay steerable through contact, just
+                    // like an on-ball wind-up. Neutral retains the last aim.
+                    if self.state.continuous_strike && dual_map && !is_cpu
+                        && !side_in.is_virtual_user_frame() && buf.button & BTN_SHOOT != 0
+                    {
+                        buf.aim = resolve_kick_aim(side_in, false, true, buf.aim);
+                    }
                     // EA FC 26 Double-Tap Shoot (`power up B -> tap B before contact`) = Low Driven!
                     if (buf.button & BTN_SHOOT) != 0
                         && side_in.pressed(BTN_SHOOT)
@@ -4059,7 +4074,7 @@ impl MatchSimulation {
                                     let ground_shot = next_button == BTN_SHOOT && side_dual_map
                                         && !side_is_cpu && !side_input.is_virtual_user_frame()
                                         && ball_z_now <= Fp::from_milli(300) && !still_held;
-                                    let quick_low = ground_shot && next_ticks <= 8 && !next_finesse;
+                                    let quick_low = ground_shot && next_ticks <= QUICK_LOW_MAX_TICKS && !next_finesse;
                                     if ground_shot && !quick_low && next_ticks < max_charge_ticks_for(next_button) {
                                         p.action = PlayerActionState::Striking {
                                             ticks: next_ticks, finesse: next_finesse, aim, contact_in: 5,
@@ -8649,6 +8664,17 @@ impl MatchSimulation {
                     };
                 } else {
                     self.state.players[s_idx][idx].action = PlayerActionState::Cooldown { ticks_left: 6 };
+                    // Test the actual tap before the minimum first-time
+                    // power floor raises its charge above the low-shot window.
+                    let controller = match side {
+                        TeamSide::Home => self.state.rules.home_controller,
+                        TeamSide::Away => self.state.rules.away_controller,
+                    };
+                    let quick_low = self.state.continuous_strike && self.state.dual_map_controls[s_idx]
+                        && !self.virtual_user_frame[s_idx] && !buffered.charging
+                        && buffered.button == BTN_SHOOT && !buffered.finesse
+                        && buffered.charge_ticks <= QUICK_LOW_MAX_TICKS && ball_z <= Fp::from_milli(300)
+                        && !controller.is_cpu();
                     let min_one_touch: u16 = charge_units_to_ticks(
                         if (buffered.button & BTN_SHOOT) != 0 { 6 } else { 5 },
                         buffered.button,
@@ -8660,7 +8686,7 @@ impl MatchSimulation {
                         buffered.button,
                         eff_charge,
                         buffered.finesse,
-                        buffered.low_driven,
+                        buffered.low_driven || quick_low,
                         buffered.aim,
                     );
                 }
@@ -14606,6 +14632,87 @@ mod tests {
         s.state.ball.owner = Some((TeamSide::Home, 1));
         s.state.ball.pos = Vec3::from_milli(350, 0, 0);
         s
+    }
+
+    #[test]
+    fn first_time_tap_stays_low_and_reads_the_last_stick_direction() {
+        for (y, modifier, expected) in [
+            (-75, 0, "drills low"), (75, 0, "drills low"),
+            (-75, BTN_CALL_RUN, "chips"), (75, BTN_FINESSE, "curls"),
+            (-75, BTN_FINESSE | BTN_CALL_RUN, "powers a shot"),
+        ] {
+            let mut s = combination_lab();
+            place(&mut s, 0, 1, 19_000, 0);
+            place(&mut s, 0, 2, 4_000, 8_000);
+            s.state.players[0][1].attributes.shooting = 96;
+            s.state.ball.owner = None;
+            s.state.ball.pos = Vec3::from_milli(16_800, 0, 110);
+            s.state.ball.vel = Vec3::from_milli(10_000, 0, 0);
+            s.state.ball.last_touch_team = Some(TeamSide::Home);
+            s.state.ball.last_touch_player = Some((TeamSide::Home, 2));
+            for tick in 0..20 {
+                let buttons = if tick < 2 { BTN_SHOOT | modifier } else { 0 };
+                let mut input = hold(buttons, 100, if tick < 3 { -y } else { y });
+                input.reserved = crate::input::RESERVED_DUAL_MAP_FLAG;
+                s.tick(&[input, InputFrame::IDLE]);
+                if tick == 2 {
+                    let queued = s.state.input_buffer[0].unwrap();
+                    assert!(!queued.charging);
+                }
+                if s.state.player_stats[0][1].shots > 0 { break; }
+            }
+            assert_eq!(s.state.player_stats[0][1].shots, 1);
+            let shot = s.state.recorded_events.iter().find(|e| e.event_type == MatchEventType::Shot).unwrap();
+            assert!(shot.detail.split(" (").next().unwrap().ends_with(expected), "{}", shot.detail);
+            if modifier != 0 { continue; }
+            let (side, height) = fly_ball_to_x(&s, s.state.format.half_length());
+            assert!(height < Fp::from_milli(230), "height {height:?}, side {side:?}");
+            assert_eq!(side.to_milli().signum(), i64::from(y.signum()));
+        }
+    }
+
+    #[test]
+    fn frozen_five_a_side_rules_survive_rollback() {
+        for rev in 0..=6 {
+            let mut snap = FixtureSnapshot::sample_five_a_side(7);
+            snap.gameplay_version = format!("0.1.{rev}-5v5");
+            let mut s = MatchSimulation::new(&snap).unwrap();
+            let bytes = s.save_state().unwrap();
+            s.load_state(&bytes).unwrap();
+            assert_eq!(s.short_corner_support, rev >= 1);
+            assert_eq!(s.state.directed_five, rev >= 2);
+            assert_eq!(s.preserve_pass_direction, rev >= 3);
+            assert_eq!(s.track_manual_receiver, rev >= 4);
+            assert_eq!(s.state.box_handoffs, rev >= 5);
+            assert_eq!(s.state.continuous_strike, rev >= 6);
+        }
+    }
+
+    #[test]
+    fn keeper_keeps_the_strike_cue_until_contact_and_releases_on_turnover() {
+        let mut s = combination_lab();
+        place(&mut s, 0, 1, 27_000, 0);
+        place(&mut s, 1, 0, 30_000, 0);
+        s.state.ball.pos = Vec3::from_milli(27_350, 0, 110);
+        s.state.tick = 90;
+        let aim = Vec2::from_milli(1_000, 0);
+        s.state.players[0][1].action = PlayerActionState::Charging {
+            button: BTN_SHOOT, ticks: 20, finesse: false, aim,
+        };
+        let side = TeamSide::Away;
+        let cue = crate::ai::gk_strike_cue_tick(&s.state, side, 0);
+        assert_eq!(cue, 90);
+        for contact_in in (1..=5).rev() {
+            s.state.tick += 1;
+            s.state.players[0][1].action = PlayerActionState::Striking {
+                ticks: 20, finesse: false, aim, contact_in,
+            };
+            assert_eq!(crate::ai::gk_strike_cue_tick(&s.state, side, cue), cue);
+            assert!(crate::ai::gk_shot_wind_up(&s.state, side));
+        }
+        s.state.ball.owner = Some((side, 2));
+        assert_eq!(crate::ai::gk_strike_cue_tick(&s.state, side, cue), 0);
+        assert!(!crate::ai::gk_shot_wind_up(&s.state, side));
     }
 
     #[test]

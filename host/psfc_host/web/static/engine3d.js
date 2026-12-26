@@ -3012,6 +3012,7 @@ function createFootballerActor(spec) {
     stridePhase: phaseSeed,
     prevAction: 0,
     prevCharge: 0,
+    preparingFirstTouch: false,
     prevJumpY: 0,
     jumpLeadLeg: 1,
     headerSnapTimer: 0,
@@ -3030,6 +3031,7 @@ function createFootballerActor(spec) {
     lastKickFinesse: 0,
     lastKickRelYaw: 0,
     lastKickBallY: SOLE_HEIGHT + 0.06,
+    lowStrikeBlend: 0,
     smoothYaw: side === 0 ? Math.PI * 0.5 : -Math.PI * 0.5,
     smoothAccelFwd: 0,
     smoothAccelLat: 0,
@@ -3588,10 +3590,20 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
       ? wrapAngleRad(Math.PI * 0.5 - effAimRad - actor.smoothYaw)
       : Math.atan2(ballLocalX, Math.max(0.18, ballLocalZ));
 
-  // Latch Dynamic Left (+1) vs. Right (-1) Striking Foot & Kick Kind across Charge -> Follow-Through
-  if (charge > 0.02 && !isThrowInTaker) {
+  // The buffer can fill several metres before a diagonal pass arrives.
+  // Select the foot as the ball comes into reach, using its position
+  // relative to the moving receiver at the front of the stance.
+  const firstTouch = action === 0 && !isBallCarrier && kickKind > 0 && charge > 0
+    && ballDistHoriz < 1.75 && ballZ < 0.85 && jumpZ <= 0.1 && !isThrowInTaker;
+  if ((charge > 0.02 || firstTouch) && !isThrowInTaker) {
     const effKind = kickKind || actor.lastKickKind || 1;
-    if (actor.prevCharge <= 0.02) {
+    if (firstTouch && (!actor.preparingFirstTouch || discontinuousMove)) {
+      const relativeX = ballVx - vx, relativeZ = ballVy - vy;
+      const along = relativeX * fwdX + relativeZ * fwdZ;
+      const time = Math.abs(along) > 0.5 ? Math.max(0, Math.min(0.16, (0.30 - ballLocalZ) / along)) : 0;
+      const contactSide = ballLocalX + time * (relativeX * leftX + relativeZ * leftZ);
+      actor.activeKickFoot = contactSide >= 0.03 ? 1 : -1;
+    } else if (!firstTouch && actor.prevCharge <= 0.02) {
       if (effKind === 1) {
         // Inside-of-boot pass: open hip naturally on the ball side or opposite the cross-angle!
         actor.activeKickFoot =
@@ -3649,7 +3661,8 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
       // The strike cue marks ball departure. Its new position may already
       // be on the other side of the body. Keep the foot and contact height
       // chosen during the wind-up, including a pass across the body.
-      const woundUp = actor.prevAction === 1 && actor.prevCharge > 0.02;
+      const woundUp = (actor.prevAction === 1 && actor.prevCharge > 0.02)
+        || (actor.preparingFirstTouch && !discontinuousMove);
       // Project the last reachable ball into the current stance. A skipped
       // approach or replay seek can leave the previous sample out of reach.
       const dx = actor.prevBallX - wx, dz = actor.prevBallY - wy;
@@ -3676,6 +3689,10 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
           Math.min(0.92, Math.atan2(bVelLocX, Math.max(0.15, bVelLocZ)))
         );
       }
+      // A low drive follows through closer to the turf. Sample the launch
+      // once so a block or bounce cannot change a swing already in progress.
+      actor.lowStrikeBlend = actor.lastKickKind === 4 && actor.lastKickBallY < 0.38
+        ? 1 - smoothstep(1.4, 3.5, ballVz) : 0;
       // Start at contact, then follow through. Starting the entire swing
       // here used to put peak extension 140 ms after the ball left.
       actor.kickSwingTimer = 0.20;
@@ -3701,6 +3718,7 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
 
   actor.prevAction = action;
   actor.prevCharge = charge;
+  actor.preparingFirstTouch = firstTouch;
   actor.prevBallSpeed = ballSpeedHoriz;
   actor.prevBallX = ballX;
   actor.prevBallY = ballY;
@@ -3793,10 +3811,11 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
   // boot down before departure, including when a skipped frame shortens the swing.
   const toContact = action === 1 && (actionTicks & 128) ? actionTicks & 127 : 0;
   const approach = toContact ? smoothstep(0, 5, 5 - toContact + subTick) : 0;
-  const chargeCockBlend =
-    !isThrowInTaker && (action === 1 || (charge > 0.02 && ballDistHoriz < 1.75))
-      ? Math.min(1, smoothstep(0.02, 0.74, charge) * (0.56 + 0.44 * stationaryFactor))
-      : 0;
+  const preparation = firstTouch ? smoothstep(0, 0.9, 1.75 - ballDistHoriz) : 0;
+  const chargeCockBlend = !isThrowInTaker && (action === 1 || firstTouch)
+    ? Math.max(0.32 * preparation, smoothstep(0.02, 0.74, charge) *
+        (0.56 + 0.44 * stationaryFactor) * (firstTouch ? preparation : 1))
+    : 0;
   const throwCoil = isThrowInTaker ? smoothstep(0.0, 0.85, charge) : 0;
   const swingProgress = actor.kickSwingTimer > 0 ? 1.0 - actor.kickSwingTimer / 0.28 : -1;
   const whipArc = swingProgress >= 0 ? Math.sin(swingProgress * Math.PI) : 0;
@@ -4717,7 +4736,7 @@ function animateLegs(actor, state, dt, motion, ankleWorldFloorY, kneeWorldFloorY
       const sDirZ = Math.cos(actor.lastKickRelYaw);
       const followLift = isInsidePass
         ? Math.min(0.24, actor.lastKickBallY * 0.65 + 0.08)
-        : Math.max(0.34, actor.lastKickBallY + 0.16);
+        : Math.max(0.34, actor.lastKickBallY + 0.16) - 0.15 * actor.lowStrikeBlend;
       const followSpan = isInsidePass ? 0.44 : 0.62;
       const crossBodyX = isInsidePass ? -kSign * 0.04 : -kSign * 0.13;
 
