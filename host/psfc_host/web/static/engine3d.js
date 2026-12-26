@@ -5610,6 +5610,7 @@ class TurfParticleSystem {
     this.wetMode = false;
 
     this.cursor = 0;
+    this.active = false;
     this.particles = Array.from({ length: this.capacity }, () => ({
       life: 0,
       x: 0,
@@ -5636,6 +5637,7 @@ class TurfParticleSystem {
   }
 
   spawnBurst(x, y, z, baseVx, baseVz, count = 3) {
+    this.active = true;
     const mult = this.wetMode ? 1.5 : 1.0;
     const n = Math.min(8, Math.round(count * mult));
     for (let k = 0; k < n; k++) {
@@ -5652,6 +5654,7 @@ class TurfParticleSystem {
   }
 
   step(dt) {
+    if (!this.active) return;
     let anyActive = false;
     for (let i = 0; i < this.capacity; i++) {
       const p = this.particles[i];
@@ -5673,6 +5676,7 @@ class TurfParticleSystem {
       this.dummy.updateMatrix();
       this.mesh.setMatrixAt(i, this.dummy.matrix);
     }
+    this.active = anyActive;
     if (anyActive) {
       this.mesh.instanceMatrix.needsUpdate = true;
     }
@@ -7383,12 +7387,15 @@ export class ClassicFifa3DEngine {
     }
   }
 
+  _usesBroadcast() {
+    return this.softwareGL && this.qualityLevel === QUALITY_LEVELS.length - 1;
+  }
+
   _updateSceneDetail(now) {
     const { camera, stadiumData } = this;
     stadiumData.pitchMesh.material = this.qualityLevel >= 5 ? stadiumData.lightPitchMat : stadiumData.pitchMat;
     camera.updateMatrixWorld();
     this.viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
-    this.viewFrustum.setFromProjectionMatrix(this.viewProjection);
 
     // Project a 1.8 m body to drawing-buffer pixels. Hysteresis prevents
     // toggling geometry on every stride at the switch distance.
@@ -7401,6 +7408,10 @@ export class ClassicFifa3DEngine {
       actor.bodyMesh.geometry = height < threshold ? actor.distantBody : actor.closeBody;
     }
 
+    // The software pass uses the projection above and its own terrace
+    // texture. Only WebGL culls stadium screens and updates crowd instances.
+    if (this._usesBroadcast()) return;
+    this.viewFrustum.setFromProjectionMatrix(this.viewProjection);
     const cheering = this.goalExcitement > 0.01;
     for (const section of stadiumData.crowdSections) {
       const { torsos, faces, bounds, seats } = section;
@@ -7427,7 +7438,7 @@ export class ClassicFifa3DEngine {
   _presentScene() {
     // Low cameras, replays and the captains use the same animated skeletons.
     // A camera cut must never switch a CPU-only device back to WebGL.
-    const useBroadcast = this.softwareGL && this.qualityLevel === QUALITY_LEVELS.length - 1;
+    const useBroadcast = this._usesBroadcast();
     // Don't queue WebGL frames behind the loader while waiting for a pitch.
     if (useBroadcast && !this.stadiumData) return;
     if (!useBroadcast && !this.envRT) this._prepareEnvironment();
@@ -7529,7 +7540,7 @@ export class ClassicFifa3DEngine {
     this.setWeatherPreset(this.weatherMode);
     // Pay the texture readback and lighting cost during scene construction,
     // before the first live input and before starting the match clock.
-    if (this.softwareGL && this.qualityLevel === QUALITY_LEVELS.length - 1) {
+    if (this._usesBroadcast()) {
       this.broadcast ??= new SoftwareBroadcast(this.canvas);
       this.broadcast.preparePitch(this.stadiumData, this.weatherMode);
       // Include off-camera players so a pan or zoom never needs to read
@@ -7582,7 +7593,7 @@ export class ClassicFifa3DEngine {
     this.discardSubstitute();
     const actor = this.createTeamActor(side, idx, member, team);
     this.substitute = { side, idx, id: member.footballer_id, actor };
-    if (this.softwareGL && this.qualityLevel === QUALITY_LEVELS.length - 1) {
+    if (this._usesBroadcast()) {
       this.broadcast ??= new SoftwareBroadcast(this.canvas);
       this.broadcast.prepareAthlete(actor);
     } else {
@@ -7696,6 +7707,9 @@ export class ClassicFifa3DEngine {
     const motionDt = dt * playbackRate;
     const strideDt = elapsed * playbackRate;
 
+    // Let existing turf particles finish on a renderer change, but never
+    // create new WebGL instances for invisible spray on a software device.
+    const turf = this._usesBroadcast() ? null : this.particles;
     this.particles.step(dt);
 
     if (!this.stadiumData) {
@@ -7819,7 +7833,7 @@ export class ClassicFifa3DEngine {
       }
 
       if (this.prevBallZ > 0.28 && ballZ <= 0.06) {
-        this.particles.spawnBurst(ballX, 0.04, ballY, ballVx * 0.15, ballVy * 0.15, 5);
+        turf?.spawnBurst(ballX, 0.04, ballY, ballVx * 0.15, ballVy * 0.15, 5);
       }
       this.prevBallZ = ballZ;
 
@@ -8099,7 +8113,7 @@ export class ClassicFifa3DEngine {
         pose.oppWorldDy = oppWorldDy;
         pose.celebrating = celebrating;
         pose.teleported = teleported;
-        animateFootballerActor(actor, pose, motionDt, nowSec, replayOpts?.active ? null : this.particles, strideDt);
+        animateFootballerActor(actor, pose, motionDt, nowSec, replayOpts?.active ? null : turf, strideDt);
         if (phase === 3 || phase === 5 || phase === 6) {
           actor.nameplate.visible = false;
         }
@@ -8536,7 +8550,7 @@ export class ClassicFifa3DEngine {
     this._updateSceneDetail(now);
     // Avoid repainting and uploading an off-camera stadium clock. Check
     // the current frustum so the score is fresh on the first frame of a cut.
-    if (currPacked && jumbotron && !(this.softwareGL && this.qualityLevel === QUALITY_LEVELS.length - 1) &&
+    if (currPacked && jumbotron && !this._usesBroadcast() &&
         jumbotron.screens.some(screen => this.viewFrustum.intersectsObject(screen))) {
       const seconds = Math.floor(currPacked[1] / 60);
       const mm = String(Math.floor(seconds / 60)).padStart(2, "0");

@@ -370,13 +370,15 @@ impl MatchSimulation {
             (5, "0.1.4-5v5") => 4,
             (5, "0.1.5-5v5") => 5,
             (5, "0.1.6-5v5") => 6,
-            (5, _) => 7,
+            (5, "0.1.7-5v5") => 7,
+            (5, _) => 8,
             _ => 0,
         };
         let mut sim = Self {
             state: MatchState {
                 continuous_strike: five_revision >= 6,
                 stride_passes: five_revision >= 7,
+                defensive_handoffs: five_revision >= 8,
                 box_handoffs: five_revision >= 5,
                 directed_five: five_revision >= 2,
                 fixture_id: snapshot.fixture_id.clone(),
@@ -549,6 +551,7 @@ impl MatchSimulation {
         restored.box_handoffs = self.state.box_handoffs;
         restored.continuous_strike = self.state.continuous_strike;
         restored.stride_passes = self.state.stride_passes;
+        restored.defensive_handoffs = self.state.defensive_handoffs;
         self.state = restored;
         Ok(())
     }
@@ -14703,7 +14706,7 @@ mod tests {
 
     #[test]
     fn frozen_five_a_side_rules_survive_rollback() {
-        for rev in 0..=7 {
+        for rev in 0..=8 {
             let mut snap = FixtureSnapshot::sample_five_a_side(7);
             snap.gameplay_version = format!("0.1.{rev}-5v5");
             let mut s = MatchSimulation::new(&snap).unwrap();
@@ -14716,6 +14719,7 @@ mod tests {
             assert_eq!(s.state.box_handoffs, rev >= 5);
             assert_eq!(s.state.continuous_strike, rev >= 6);
             assert_eq!(s.state.stride_passes, rev >= 7);
+            assert_eq!(s.state.defensive_handoffs, rev >= 8);
         }
     }
 

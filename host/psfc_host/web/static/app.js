@@ -2712,7 +2712,7 @@ function buildOffline2026Snapshot(formatName, seed, halfTicks, homeCtrl, awayCtr
 
   return {
     fixture_id: "offline-2026-27",
-    gameplay_version: "0.1.7-5v5",
+    gameplay_version: "0.1.8-5v5",
     seed,
     format: is11
       ? {
@@ -6162,10 +6162,10 @@ async function bootGame() {
     });
     titlePill.textContent = "STARTING MATCH ENGINE…";
     const { instance } = await WebAssembly.instantiate(bytes, {});
-    // Compile the open-play WASM paths once during startup. The first
+    // Compile the 5v5 open-play paths once during startup. The first
     // snapshot initialization replaces this throwaway session and its log.
     const sim = instance.exports;
-    if (sim.sim_init_preset(1, 1, 0, 60, 0, 2)) {
+    if (sim.sim_init_preset(0, 1, 0, 60, 0, 3)) {
       sim.sim_tick(0, 0, 0, 0, BTN_PASS, 0, 0, 0, 0, 0);
       sim.sim_auto_step(3);
     }

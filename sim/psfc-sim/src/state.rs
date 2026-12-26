@@ -1237,6 +1237,8 @@ pub struct MatchState {
     pub(crate) continuous_strike: bool,
     #[serde(skip)]
     pub(crate) stride_passes: bool,
+    #[serde(skip)]
+    pub(crate) defensive_handoffs: bool,
     pub fixture_id: String,
     pub format: MatchFormat,
     pub rules: RuleSet,

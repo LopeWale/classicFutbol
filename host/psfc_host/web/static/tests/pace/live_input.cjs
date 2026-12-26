@@ -18,6 +18,11 @@ const { chromium } = require("playwright");
       const fetchNormally = window.fetch;
       window.overviewDownloads = 0;
       window.fetch = (url, options) => {
+        if (url === "/api/exhibition/snapshot" && window.warmupPlayers === undefined) {
+          const sim = window.__psfcDiagnostics.getWasm();
+          sim.sim_pack_render_state();
+          window.warmupPlayers = new Int32Array(sim.memory.buffer, sim.wasm_packed_state_ptr(), 7)[6];
+        }
         if (String(url).includes("/sync-season?")) {
           window.feedSignal = options.signal;
           return Promise.resolve({ ok: true, json: () => new Promise((_, reject) => {
@@ -71,6 +76,7 @@ const { chromium } = require("playwright");
     await page.goto("http://127.0.0.1:" + (process.argv[2] || 8765));
     const wait = { polling: 50, timeout: 90000 };
     await page.waitForFunction(() => window.__psfcDiagnostics?.engine3d.actors.length, null, wait);
+    assert.equal(await page.evaluate(() => window.warmupPlayers), 5, "startup warmed the wrong match format");
     await page.evaluate(() => {
       const e = window.__psfcDiagnostics.engine3d;
       e.softwareGL = true;
@@ -162,7 +168,12 @@ const { chromium } = require("playwright");
         e.renderFrame(curr, null, prev, alpha, live);
         return Math.round(actor.root.position.x * 1000);
       }
+      e.viewFrustum.setFromProjectionMatrix = () => { throw Error("WebGL crowd culling in software"); };
+      e.particles.spawnBurst = () => { throw Error("invisible turf particles in software"); };
+      e.prevBallZ = 1;
       const motion = [position(0, true), position(0.5, true), position(0.5, false)];
+      delete e.viewFrustum.setFromProjectionMatrix;
+      delete e.particles.spawnBurst;
       const edge = Math.round(e.stadiumData.halfL * 1000);
       function ballX(x, newOwner) {
         prev[9] = x - 100;
