@@ -1191,6 +1191,7 @@ const CONTACT_OTHER_CARRIER_BIT = 27;
 const CONTACT_YIELDED_BIT = 28;
 // Keeper live-ball branch (contract §3.2): 0 dead-ball, 1 gather, 2 chained re-dive, 3 scramble.
 const CONTACT_GK_BRANCH_SHIFT = 29;
+const CONTACT_JOCKEY_BIT = 31;
 const GK_BRANCH_GATHER = 1;
 // Renderer-side tuning (not mirrored): ticks of an unchanged Diving/GettingUp counter (while the sim is
 // stepping) before the pose is advanced on its own, so a stalled counter never freezes the keeper mid-air.
@@ -3800,18 +3801,21 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
   // Keep the feet on their travel line. Ease out for a sprint or contact.
   const tracking = !actor.isGk && !actor.isReferee && action === 0 && !inWall
     ? (1 - smoothstep(3.2, 6.0, speed)) * (1 - smoothstep(0, 0.15, jumpZ)) : 0;
-  const guard = defending ? tracking * (1 - smoothstep(2, 6, ballDistHoriz)) : 0;
+  // Follow the actual movement constraint, including loose-ball jockeying.
+  const jockey = hasContactWord && (contactWord >>> CONTACT_JOCKEY_BIT) !== 0;
+  const guard = tracking * (jockey ? 1 : defending ? 1 - smoothstep(2, 6, ballDistHoriz) : 0);
+  const watchBall = supporting || defending || jockey;
   // A ball directly behind the runner straddles atan2's discontinuity.
   // Keep the chosen shoulder through a narrow cone behind the hips. Use
   // hip space so the chest turn cannot trigger its own reversal.
-  const checking = (supporting || defending) && action === 0 && !inWall &&
+  const checking = watchBall && action === 0 && !inWall &&
     ballLocalZ < -1 && jumpZ <= 0.1 && !firstTouch;
   if (!checking) actor.checkShoulder = 0;
   else if (discontinuousMove || !actor.checkShoulder || Math.abs(ballLocalX) > -ballLocalZ * 0.32) {
     actor.checkShoulder = ballLocalX < 0 ? -1 : 1;
   }
   const frontWeight = smoothstep(-3, 0, ballLocalZ);
-  const openBody = tracking && (supporting || defending)
+  const openBody = tracking && watchBall
     ? tracking * (Math.atan2(ballLocalX, Math.max(0.5, ballLocalZ)) *
       (0.18 + guard * 0.13) * frontWeight + actor.checkShoulder * 0.24 * (1 - frontWeight)) : 0;
   const stationaryFactor = 1.0 - smoothstep(0.25, 2.4, speed);

@@ -7521,6 +7521,15 @@ pub(crate) fn start_return_run(state: &MatchState, side: TeamSide, passer: usize
     commit_manual_run(state, side, passer, RUN_CALLED, Vec2::new(x, pos.y));
 }
 
+pub(crate) fn direct_return_run(state: &MatchState, side: TeamSide, passer: usize, stick: Vec2) {
+    let pos = state.players[side.index()][passer].pos;
+    let target = pos + stick.normalize_or_zero().scale(Fp::from_milli(state.format.along(12_000)));
+    let x = state.format.half_length() - Fp::from_int(1);
+    let y = state.format.half_width() - Fp::from_int(1);
+    let end = Vec2::new(target.x.clamp(-x, x), target.y.clamp(-y, y));
+    commit_manual_run(state, side, passer, RUN_CALLED, end);
+}
+
 /// `BTN_CALL_RUN` (round 4): among the outfielders other than the keeper and the controlled
 /// carrier, the teammate inside the carrier's facing cone with the best Control at his 1 s
 /// look-ahead (onside players first; if nobody is inside the cone, the one most in line with the

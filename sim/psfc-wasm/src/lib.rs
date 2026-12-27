@@ -660,10 +660,11 @@ pub extern "C" fn sim_pack_render_state() -> usize {
             //   decay per tick while the contact persists)
             // - bit `26`: `in_contact`, bit `27`: `other_is_carrier`, bit `28`: `yielded_this_tick`
             // - bits `29..=30`: keeper live-ball branch `PlayerState::gk_recovery.branch` (0 dead-ball,
-            //   1 gather, 2 chained re-dive, 3 scramble; 0 for everyone else), bit `31`: reserved (0)
-            for side_players in &st.players {
-                for p in side_players {
-                    out.push(contact_render_word(p) as i32);
+            //   1 gather, 2 chained re-dive, 3 scramble; 0 for everyone else), bit `31`: jockey stance
+            for (side, side_players) in st.players.iter().enumerate() {
+                for (idx, p) in side_players.iter().enumerate() {
+                    let jockey = u32::from((st.jockey_pose[side] >> idx) & 1);
+                    out.push((contact_render_word(p) | (jockey << 31)) as i32);
                 }
             }
             // Keep the stride constant across restarts and replay frames.

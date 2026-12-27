@@ -1203,6 +1203,15 @@ const { chromium } = require("playwright");
       if (!(left[1] * right[1] < 0 && guarding[0] + 0.025 < Math.min(right[0], released[0]))) {
         throw new Error("off-ball stance did not follow play " + JSON.stringify({ left, right, guarding, released }));
       }
+      // Loose ball outside automatic guarding range. Jockey stance must
+      // respond to the live movement cue and release when it clears.
+      const contact = elevation + runner[6]*2;
+      runner[contact] = 1 << 31;
+      const jockey = stance(-1, 8000);
+      runner[contact] = 0;
+      const upright = stance(-1, 8000);
+      if (!(jockey[0] + 0.035 < upright[0])) throw Error("jockey stance missing or stuck");
+      stance(0, -1400);
       // A restart moves an airborne player to a grounded position in one tick.
       // Old takeoff momentum must not lift them again on the following frame.
       runner[elevation] = 450 | (9192 << 12);

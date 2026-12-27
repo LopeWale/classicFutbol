@@ -373,7 +373,8 @@ impl MatchSimulation {
             (5, "0.1.7-5v5") => 7,
             (5, "0.1.8-5v5") => 8,
             (5, "0.1.9-5v5") => 9,
-            (5, _) => 10,
+            (5, "0.1.10-5v5") => 10,
+            (5, _) => 11,
             _ => 0,
         };
         let mut sim = Self {
@@ -383,6 +384,8 @@ impl MatchSimulation {
                 defensive_handoffs: five_revision >= 8,
                 five_defensive_reads: five_revision >= 9,
                 five_outlets_and_cover: five_revision >= 10,
+                directed_returns: five_revision >= 11,
+                jockey_pose: [0; 2],
                 box_handoffs: five_revision >= 5,
                 directed_five: five_revision >= 2,
                 fixture_id: snapshot.fixture_id.clone(),
@@ -558,6 +561,7 @@ impl MatchSimulation {
         restored.defensive_handoffs = self.state.defensive_handoffs;
         restored.five_defensive_reads = self.state.five_defensive_reads;
         restored.five_outlets_and_cover = self.state.five_outlets_and_cover;
+        restored.directed_returns = self.state.directed_returns;
         self.state = restored;
         Ok(())
     }
@@ -569,6 +573,7 @@ impl MatchSimulation {
         }
 
         self.state.tick = self.state.tick.saturating_add(1);
+        self.state.jockey_pose = [0; 2];
 
         // Time on the ball, counted before any decision of this tick reads it.
         if self.state.ball.owner.is_some() && self.state.ball.owner == self.state.ball.owner_ticks_of {
@@ -1146,7 +1151,29 @@ impl MatchSimulation {
                 && self.state.input_buffer[s_idx].is_none()
                 && !side_ctrl.is_cpu();
 
-            if switch_rising || rstick_switch_rising {
+            // A pass in flight is classified as loose. Keep control on the receiver
+            // for a directed give-and-go, leaving the last two metres for first touch.
+            let return_pass = self.state.ball.pass_in_flight.as_ref().filter(|pass| {
+                rstick_switch_rising && self.state.directed_returns && !switch_rising
+                    && matches!(ctx, PossessionContext::LooseBall)
+                    && !inp.is_virtual_user_frame()
+                    && inp.buttons & (BTN_JOCKEY | BTN_CONTAIN | BTN_TEAMMATE_CONTAIN) == 0
+                    && pass.team == side && !pass.receiver_was_offside
+                    && pass.passer_idx != 0 && pass.passer_idx != pass.intended_receiver_idx
+                    && self.state.controlled_idx[s_idx] == pass.intended_receiver_idx
+                    && !self.state.players[s_idx][pass.passer_idx].sent_off
+            }).and_then(|pass| {
+                let receiver = &self.state.players[s_idx][pass.intended_receiver_idx];
+                let first_touch = receiver.pos.dist(self.state.ball.pos.xy()) <= Fp::from_int(2);
+                (first_touch || self.state.tick.saturating_sub(pass.launched_tick) <= 12)
+                    .then_some((pass.passer_idx, first_touch))
+            });
+            if let Some((passer, first_touch)) = return_pass {
+                if !first_touch {
+                    crate::ai::direct_return_run(&self.state, side, passer, inp.aim_vec());
+                    self.state.players[s_idx][passer].run_boost_ticks = crate::ai::RUN_CALLED_TICKS as u16;
+                }
+            } else if switch_rising || rstick_switch_rising {
                 let sw_dir = if rstick_switch_rising {
                     inp.aim_vec()
                 } else {
@@ -4636,6 +4663,9 @@ impl MatchSimulation {
                     let mut top_speed = Fp::from_milli(pace_mm_s).mul(stamina_scale);
                     let max_sprint_bonus = crate::avoidance::MAX_SPRINT_BONUS_PM;
                     if jockey && !has_ball {
+                        if self.state.directed_returns {
+                            self.state.jockey_pose[s_idx] |= 1 << idx;
+                        }
                         // FIFA 23 *ML-Jockey* + FC 27 Boosted Manual Jockey: speed scales with `Defensive Awareness` (`tackling + positioning`)!
                         let def_aware_base =
                             755 + (p.attributes.tackling as i64 + p.attributes.positioning as i64) / 4;
@@ -14674,6 +14704,54 @@ mod tests {
     }
 
     #[test]
+    fn five_pass_flick_keeps_receiver_and_moves_passer_only_in_the_command_window() {
+        for (delay, buttons, direct) in [(0, 0, true), (12, 0, false), (0, BTN_JOCKEY, false)] {
+            let mut s = combination_lab();
+            s.execute_kick(TeamSide::Home, 1, BTN_PASS, 8, false, false, Vec2::new(Fp::ONE, Fp::ZERO));
+            assert_eq!(s.state.controlled_idx[0], 2);
+            for _ in 0..delay {
+                s.tick(&[InputFrame::IDLE; 2]);
+            }
+            let flick = InputFrame { aim_y: -127, buttons, ..InputFrame::IDLE };
+            s.tick(&[flick, InputFrame::IDLE]);
+            assert_eq!(s.state.players[0][1].run_boost_ticks > 0, direct);
+            if direct {
+                assert_eq!(s.state.controlled_idx[0], 2);
+                for _ in 0..20 {
+                    s.tick(&[InputFrame::IDLE; 2]);
+                }
+                assert!(s.state.players[0][1].vel.y < -Fp::ONE);
+            }
+        }
+    }
+
+    #[test]
+    fn five_jockey_cue_follows_the_defender_and_clears_on_release() {
+        let mut s = combination_lab();
+        let jockey = hold(BTN_JOCKEY, 0, 0);
+        s.tick(&[jockey, jockey]);
+        let defender = 1 << s.state.controlled_idx[1];
+        assert_ne!(s.state.jockey_pose[1] & defender, 0);
+        assert_eq!(s.state.jockey_pose[0] & (1 << 1), 0);
+        s.tick(&[InputFrame::IDLE; 2]);
+        assert_eq!(s.state.jockey_pose[1] & defender, 0);
+    }
+
+    #[test]
+    fn five_late_flick_near_receiver_preserves_first_touch() {
+        let mut s = combination_lab();
+        place(&mut s, 0, 3, 12_000, -4_000);
+        s.execute_kick(TeamSide::Home, 1, BTN_PASS, 8, false, false, Vec2::new(Fp::ONE, Fp::ZERO));
+        s.state.tick += 20;
+        s.state.ball.pos = Vec3::from_milli(10_500, 0, 110);
+        let flick = InputFrame { aim_y: -127, ..InputFrame::IDLE };
+        s.tick(&[flick, InputFrame::IDLE]);
+        assert_eq!(s.state.controlled_idx[0], 2);
+        assert_eq!(s.state.players[0][1].run_boost_ticks, 0);
+        assert_eq!(s.state.manual_switch_lock[0], 0);
+    }
+
+    #[test]
     fn first_time_tap_stays_low_and_reads_the_last_stick_direction() {
         for (y, modifier, expected) in [
             (-75, 0, "drills low"), (75, 0, "drills low"),
@@ -14712,7 +14790,7 @@ mod tests {
 
     #[test]
     fn frozen_five_a_side_rules_survive_rollback() {
-        for rev in 0..=10 {
+        for rev in 0..=11 {
             let mut snap = FixtureSnapshot::sample_five_a_side(7);
             snap.gameplay_version = format!("0.1.{rev}-5v5");
             let mut s = MatchSimulation::new(&snap).unwrap();
@@ -14728,6 +14806,7 @@ mod tests {
             assert_eq!(s.state.defensive_handoffs, rev >= 8);
             assert_eq!(s.state.five_defensive_reads, rev >= 9);
             assert_eq!(s.state.five_outlets_and_cover, rev >= 10);
+            assert_eq!(s.state.directed_returns, rev >= 11);
         }
     }
 
