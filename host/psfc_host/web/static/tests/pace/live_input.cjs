@@ -934,6 +934,26 @@ const { chromium } = require("playwright");
         runner[0]++;
         renderLive(runner, null, runner, 0, true, e.lastTime + step);
       };
+      // A trailing pass drifts across the runner's back. Small changes
+      // behind him should not snap his head from shoulder to shoulder.
+      const scanState = runner.slice();
+      runner[15] = 0;
+      runner[16] = 3;
+      runner[runnerBase+9] = runner[cues] = 0;
+      runner[10] = -6000;
+      const glance = x => {
+        runner[9] = x;
+        for (let i = 0; i < 20; i++) pose();
+        return body.bones[4].rotation.y + body.bones[5].rotation.y;
+      };
+      const firstLook = glance(2600);
+      const drift = glance(-700);
+      const switched = glance(-4000);
+      if (!(firstLook > .35 && drift > .35 && switched < -.35))
+        throw Error("unstable shoulder check " + [firstLook, drift, switched]);
+      scanState[0] = runner[0];
+      runner.set(scanState);
+      body.hasPrevPos = false;
       for (let i = 0; i < 8; i++) pose();
       const windup = body.activeKickFoot;
       runner[9] = -140;
@@ -1131,6 +1151,26 @@ const { chromium } = require("playwright");
       // At a dead ball, time and coordinates can be unchanged across
       // simulation ticks. Repainting one tick must not age the keeper.
       const keeper = e.actors[0], keeperCue = cues - slot;
+      // A set keeper should prepare his gloves for an incoming shot,
+      // without reaching for a high ball travelling away from him.
+      const saveState = runner.slice();
+      runner[22] = runner[23] = runner[24] = runner[25] = runner[27] = 0;
+      runner[26] = 16384;
+      runner[keeperCue] = runner[keeperCue + runner[6]*2] = 0;
+      runner[9] = runner[12] = runner[14] = 0;
+      runner[10] = 3500;
+      const gloves = (z, vy) => {
+        runner[11] = z;
+        runner[13] = vy;
+        for (let i = 0; i < 24; i++) pose();
+        keeper.root.updateMatrixWorld(true);
+        return (keeper.bones[16].matrixWorld.elements[13] + keeper.bones[17].matrixWorld.elements[13]) / 2;
+      };
+      const low = gloves(0, -13000), high = gloves(1500, -13000), away = gloves(1500, 13000);
+      if (!(low + .07 < away && away + .09 < high))
+        throw Error("gloves ignore approaching shot height " + [low, high, away]);
+      saveState[0] = runner[0];
+      runner.set(saveState);
       runner[18+9] = 4;
       runner[keeperCue] = (2 << 29) | (8 << 4);
       runner[keeperCue + runner[6]*4] = 0;

@@ -2955,7 +2955,7 @@ function createFootballerActor(spec) {
     pose: {
       wx: 0, wy: 0, vx: 0, vy: 0, axTick: 0, ayTick: 0, facingRad: 0, aimRad: null,
       action: 0, charge: 0, jumpZ: 0, jumpVel: 0, inWall: false, isThrowInTaker: false,
-      refSignal: 0, defending: false, supporting: false, isControlled: false, isNextSwitch: false, isBallCarrier: false,
+      refSignal: 0, keeperTracking: false, defending: false, supporting: false, isControlled: false, isNextSwitch: false, isBallCarrier: false,
       gkHoldTicks: 0, dribbleTouchCd: 0, kickKind: 0, kickFinesse: false, skillKind: 0,
       recentKickKind: 0, hasAuthoritativeKickCue: false, actionTicks: 0, actionDirRad: null,
       diveKind: 0, subTick: 1, simStepped: true, hasContactWord: false, contactWord: 0,
@@ -2988,6 +2988,7 @@ function createFootballerActor(spec) {
     jumpLeadLeg: 1,
     headerSnapTimer: 0,
     headerTurnYaw: 0,
+    checkShoulder: 0,
     smoothHeaderIntent: 0,
     prevBallSpeed: 0,
     prevBallX: 0, prevBallY: 0, prevBallZ: 0,
@@ -3800,9 +3801,19 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
   const tracking = !actor.isGk && !actor.isReferee && action === 0 && !inWall
     ? (1 - smoothstep(3.2, 6.0, speed)) * (1 - smoothstep(0, 0.15, jumpZ)) : 0;
   const guard = defending ? tracking * (1 - smoothstep(2, 6, ballDistHoriz)) : 0;
+  // A ball directly behind the runner straddles atan2's discontinuity.
+  // Keep the chosen shoulder through a narrow cone behind the hips. Use
+  // hip space so the chest turn cannot trigger its own reversal.
+  const checking = (supporting || defending) && action === 0 && !inWall &&
+    ballLocalZ < -1 && jumpZ <= 0.1 && !firstTouch;
+  if (!checking) actor.checkShoulder = 0;
+  else if (discontinuousMove || !actor.checkShoulder || Math.abs(ballLocalX) > -ballLocalZ * 0.32) {
+    actor.checkShoulder = ballLocalX < 0 ? -1 : 1;
+  }
+  const frontWeight = smoothstep(-3, 0, ballLocalZ);
   const openBody = tracking && (supporting || defending)
-    ? Math.atan2(ballLocalX, Math.max(0.5, ballLocalZ)) * tracking *
-      (0.18 + guard * 0.13) * smoothstep(-3, 0, ballLocalZ) : 0;
+    ? tracking * (Math.atan2(ballLocalX, Math.max(0.5, ballLocalZ)) *
+      (0.18 + guard * 0.13) * frontWeight + actor.checkShoulder * 0.24 * (1 - frontWeight)) : 0;
   const stationaryFactor = 1.0 - smoothstep(0.25, 2.4, speed);
   // The sim locks power on release. Unwind the hip and start bringing the
   // boot down before departure, including when a skipped frame shortens the swing.
@@ -4282,7 +4293,9 @@ function animateFootballerActor(actor, state, dt, nowSec, particleSystem, stride
     ? Math.max(smoothstep(0, 0.25, charge), smoothstep(0.5, 3, speed) * (0.55 + 0.35 * smoothstep(1, 8, dribbleTouchCd)))
     : 0;
   const lookYaw = effAimRad !== null ? relAimYaw : Math.atan2(vLat, Math.max(1, vFwd));
-  const trackingYaw = rawHeadYaw + (lookYaw - rawHeadYaw) * lookUp;
+  const trackingYaw = actor.checkShoulder && _auxVecA.z < 0
+    ? actor.checkShoulder * Math.abs(rawHeadYaw)
+    : rawHeadYaw + (lookYaw - rawHeadYaw) * lookUp;
   const gazeYaw = trackingYaw + (actor.headerTurnYaw * 0.68 - trackingYaw) * headerSnapWeight;
   const clampedHeadYaw = Math.max(-0.76, Math.min(0.76, gazeYaw * 0.72 + yawRate * 0.035)) + idleNoise;
   const airHead = !actor.isGk && airborneBlend > 0.05 ? airborneBlend : 0;
@@ -5159,9 +5172,24 @@ function animateArms(actor, state, dt, motion, wristWorldFloorY) {
       const runCarrier = locoWeight * (1 - strafeRatio * 0.65);
       // Lead a lateral shuffle with the glove on the ball side.
       const reach = gkAlert * Math.max(-1, Math.min(1, vLat / 3)) * strafeRatio;
-      const readyX = 0.21 + gkAlert * 0.045 + strafeRatio * 0.05;
-      const readyY = 0.94 + gkAlert * 0.045 + idleBreathe * 1.5;
-      const readyZ = 0.23 + gkAlert * 0.095;
+      // Set the gloves for a central delivery before contact. Only the
+      // simulation can initiate a dive, claim or spread.
+      let gather = 0, lift = 0;
+      if (state.keeperTracking && action === 0 && motion.ballLocalZ > 0 && ballDistHoriz < 9) {
+        const dx = ballX - wx, dy = ballY - wy;
+        const speedSq = ballVx * ballVx + ballVy * ballVy;
+        const approach = -(dx * ballVx + dy * ballVy);
+        if (approach > 0 && speedSq > 25) {
+          const t = approach / speedSq;
+          const miss = Math.hypot(dx + ballVx * t, dy + ballVy * t);
+          gather = (1 - smoothstep(0.22, 0.52, t)) * (1 - smoothstep(0.55, 1.6, miss)) * (1 - runCarrier);
+          const height = ballWorldCenterY + t * (ballVz - 4.905 * t);
+          lift = gather * Math.max(-0.18, Math.min(0.32, (height - 0.86) * 0.55));
+        }
+      }
+      const readyX = 0.21 + gkAlert * 0.045 + strafeRatio * 0.05 - gather * 0.105;
+      const readyY = 0.94 + gkAlert * 0.045 + idleBreathe * 1.5 + lift;
+      const readyZ = 0.23 + gkAlert * 0.095 + gather * 0.065;
 
       const swingZ_L = -gc * 0.26 * runCarrier;
       const swingZ_R = gc * 0.26 * runCarrier;
@@ -8128,6 +8156,7 @@ export class ClassicFifa3DEngine {
         pose.isControlled = isControlled;
         pose.isNextSwitch = isNextSwitch;
         pose.isBallCarrier = isBallCarrier;
+        pose.keeperTracking = actor.isGk && pps === 5 && phase === 1 && ownerSide < 0;
         pose.defending = pps === 5 && phase === 1 && ownerSide === 1 - side;
         pose.supporting = pps === 5 && phase === 1 && ownerSide === side && !isBallCarrier;
         pose.gkHoldTicks = actor.isGk && isBallCarrier ? gkHoldTicks : 0;

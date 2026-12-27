@@ -673,6 +673,9 @@ pub fn choose_safe_gk_distribution(state: &MatchState, side: TeamSide) -> (u16, 
             continue;
         }
         let to_mate = mate.pos - gk_pos;
+        if state.five_outlets_and_cover && (to_mate.dot(forward_vec) < Fp::ZERO || !available_for_shape(mate)) {
+            continue;
+        }
         let dist = to_mate.len();
         if dist < Fp::from_milli(3_200) {
             continue;
@@ -691,6 +694,13 @@ pub fn choose_safe_gk_distribution(state: &MatchState, side: TeamSide) -> (u16, 
             if along > Fp::from_milli(900) && along < dist + Fp::from_milli(600) {
                 let closest = gk_pos + dir.scale(along);
                 lane_clear = lane_clear.min(opp.pos.dist(closest));
+                // A presser can close the lane before the pass gets there.
+                // Limit the read to the first 350 ms and keep today's blocker.
+                if state.five_outlets_and_cover {
+                    let horizon = Fp::from_milli((along.to_milli() / 16).min(350));
+                    let future = opp.pos + opp.vel.scale(horizon);
+                    lane_clear = lane_clear.min(future.dist(closest_on_segment(gk_pos, mate.pos, future)));
+                }
             }
         }
 
@@ -1696,7 +1706,7 @@ fn gk_one_v_one_carrier(state: &MatchState, side: TeamSide, geo: &GkGeo, staying
     let seg_len = to_goal.len().max(Fp::ONE);
     let seg_dir = to_goal.normalize_or_zero();
     for mate in state.players[side.index()].iter().skip(1) {
-        if mate.sent_off {
+        if mate.sent_off || (state.five_outlets_and_cover && !available_for_shape(mate)) {
             continue;
         }
         let m_depth = geo.depth(mate.pos);
@@ -5814,6 +5824,7 @@ fn update_team_plan(state: &MatchState, side: TeamSide) {
                 && slot.is_some()
                 && phase_ok
                 && !p.sent_off
+                && (!state.five_outlets_and_cover || available_for_shape(p))
                 && i != controlled
                 && i as u8 != chaser
                 && i as u8 != new_presser
@@ -5834,6 +5845,7 @@ fn update_team_plan(state: &MatchState, side: TeamSide) {
         players.iter().enumerate().skip(1).any(|(j, t)| {
             j != me
                 && !t.sent_off
+                && (!state.five_outlets_and_cover || available_for_shape(t))
                 && ctx.prog(t.pos.x) < op_p
                 && closest_on_segment(op, own_goal, t.pos).dist(t.pos) <= Fp::from_milli(COVER_LA_MM)
         })
@@ -8158,6 +8170,7 @@ fn outfield_shape_intent(state: &MatchState, side: TeamSide, idx: usize) -> AiMo
                 let covered = state.players[side.index()].iter().enumerate().skip(1).any(|(j, t)| {
                     j != idx
                         && !t.sent_off
+                        && (!state.five_outlets_and_cover || available_for_shape(t))
                         && ctx.prog(t.pos.x) < ctx.prog(opp.pos.x)
                         && closest_on_segment(opp.pos, own_goal, t.pos).dist(t.pos) <= Fp::from_milli(COVER_LA_MM)
                 });
@@ -8785,8 +8798,13 @@ fn marking_shift(velocity: Vec2, to_goal: Vec2, read_ms: i64) -> Vec2 {
     across.scale(lead.clamp(-cap, cap))
 }
 
-// Check out of a defender's shadow before the pass. Preserve depth
-// (including the offside limit) and leave committed runs to the arbiter.
+// A committed slide or recovery cannot cover a runner or receive a rollout.
+fn available_for_shape(p: &PlayerState) -> bool {
+    p.can_control_ball() && !matches!(p.action, PlayerActionState::Sliding { .. })
+}
+
+// Check out of a defender's shadow before the pass. Never advance beyond
+// the original target and leave committed runs to the arbiter.
 fn open_passing_lane(state: &MatchState, side: TeamSide, idx: usize, ball: Vec2, target: Vec2) -> Vec2 {
     let range = ball.dist(target);
     if range < Fp::from_int(3) || range > Fp::from_int(16) {
@@ -8809,8 +8827,15 @@ fn open_passing_lane(state: &MatchState, side: TeamSide, idx: usize, ball: Vec2,
     let offset = Fp::from_milli(if mates[idx].pos.y < target.y { -1_850 } else { 1_850 });
     let mut best = target;
     let mut best_gap = initial + Fp::from_milli(300);
-    for dy in [offset, -offset] {
-        let option = Vec2::new(target.x, target.y + dy);
+    // On a square pass both lateral steps stay in the same shadow.
+    // Check towards our own end, never farther beyond the offside line.
+    let square = state.five_outlets_and_cover && (target.x - ball.x).abs() < (target.y - ball.y).abs();
+    let back = Fp::from_milli(-1_850 * side.attack_sign(state.second_half_swapped()));
+    for option in [Vec2::new(target.x, target.y + offset), Vec2::new(target.x, target.y - offset),
+                   Vec2::new(target.x + back, target.y)].into_iter().take(if square { 3 } else { 2 }) {
+        if option.x != target.x && option.x.abs() > state.format.half_length() - Fp::from_milli(1_500) {
+            continue;
+        }
         if option.y.abs() > state.format.half_width() - Fp::from_milli(1_500)
             || mates.iter().enumerate().any(|(j, m)| j != idx && !m.sent_off && m.pos.dist(option) < Fp::from_int(2))
         {
@@ -9482,6 +9507,97 @@ mod difficulty_tests {
         update_team_plan(&state, TeamSide::Home);
         assert_eq!(elected_chaser(&state, TeamSide::Home), None);
         assert_eq!(move_priority(&state, TeamSide::Home, 0), 0);
+    }
+
+    #[test]
+    fn five_square_outlet_checks_back_without_running_offside_or_into_a_teammate() {
+        let snap = FixtureSnapshot::sample_five_a_side(7);
+        let mut state = MatchSimulation::new(&snap).unwrap().state().clone();
+        for side in [TeamSide::Home, TeamSide::Away] {
+            for team in &mut state.players {
+                for p in team { p.pos = Vec2::from_milli(12_000, -8_000); }
+            }
+            let target = Vec2::from_milli(0, 8_000);
+            let outlet = |s: &MatchState| open_passing_lane(s, side, 2, Vec2::ZERO, target);
+            state.players[side.opponent().index()][1].pos = Vec2::from_milli(0, 4_000);
+            let check = outlet(&state);
+            assert!(check.x.to_milli() * side.attack_sign(false) < -1_000);
+            assert_eq!(check.y, target.y);
+            state.players[side.index()][3].pos = check;
+            assert_eq!(outlet(&state), target);
+        }
+    }
+
+    #[test]
+    fn five_keeper_avoids_incoming_press_and_backwards_outlet() {
+        let snap = FixtureSnapshot::sample_five_a_side(7);
+        let mut state = MatchSimulation::new(&snap).unwrap().state().clone();
+        for side in [TeamSide::Home, TeamSide::Away] {
+            let sign = side.attack_sign(false);
+            let team = side.index();
+            let other = side.opponent().index();
+            for players in &mut state.players {
+                for p in players { p.sent_off = true; p.vel = Vec2::ZERO; }
+            }
+            for i in 0..=2 { state.players[team][i].sent_off = false; }
+            state.players[team][0].pos = Vec2::from_milli(-22_000 * sign, 0);
+            state.players[team][1].pos = Vec2::from_milli(-10_000 * sign, 0);
+            state.players[team][2].pos = Vec2::from_milli(-24_000 * sign, 6_000);
+            state.players[other][3].sent_off = false;
+            state.players[other][3].pos = Vec2::from_milli(-14_000 * sign, 3_000);
+            let choose = |s: &MatchState| choose_safe_gk_distribution(s, side);
+            assert_eq!(choose(&state).2.y, Fp::ZERO);
+            state.players[other][3].vel = Vec2::from_milli(0, -6_000);
+            assert_eq!(choose(&state).0, BTN_LOB);
+            state.players[team][2].pos = Vec2::from_milli(-16_000 * sign, -9_000);
+            let (button, _, aim) = choose(&state);
+            assert_eq!(button, BTN_PASS);
+            assert!(aim.y < Fp::ZERO);
+        }
+    }
+
+    #[test]
+    fn five_keeper_steps_out_when_cover_goes_to_ground() {
+        let snap = FixtureSnapshot::sample_five_a_side(7);
+        let mut state = MatchSimulation::new(&snap).unwrap().state().clone();
+        for side in [TeamSide::Home, TeamSide::Away] {
+            let geo = GkGeo::new(&state, side);
+            let ball = geo.point(Fp::from_int(6), Fp::ZERO);
+            state.ball.owner = Some((side.opponent(), 4));
+            state.ball.pos = Vec3::new(ball.x, ball.y, Fp::from_milli(110));
+            for p in state.players[side.index()].iter_mut().skip(1) { p.pos = Vec2::ZERO; }
+            state.players[side.index()][2].pos = geo.point(Fp::from_int(3), Fp::ZERO);
+            let reads_break = |s: &MatchState| gk_one_v_one_carrier(s, side, &geo, false).is_some();
+            assert!(!reads_break(&state));
+            state.players[side.index()][2].action = PlayerActionState::Stumbled { ticks_left: 15 };
+            assert!(reads_break(&state));
+            state.players[side.index()][2].action = PlayerActionState::Normal;
+            assert!(!reads_break(&state));
+        }
+    }
+
+    #[test]
+    fn five_fallen_marker_releases_his_runner() {
+        let snap = FixtureSnapshot::sample_five_a_side(7);
+        let mut state = MatchSimulation::new(&snap).unwrap().state().clone();
+        state.ball.owner = Some((TeamSide::Away, 4));
+        state.controlled_idx[0] = 4;
+        state.ball.pos = Vec3::from_milli(-21_000, 12_000, 110);
+        for (i, y) in [(1, 10_000), (2, 2_000), (3, 7_000), (4, 12_000)] {
+            state.players[0][i].pos = Vec2::from_milli(-22_000, y);
+            state.players[1][i].pos = Vec2::from_milli(-21_000, y);
+        }
+        state.players[1][1].pos.x = Fp::from_milli(14_000);
+        state.players[1][3].pos.x = Fp::from_milli(14_000);
+        state.tick = 1;
+        update_team_plan(&state, TeamSide::Home);
+        assert_eq!(state.ai_memory.borrow()[0].mark_of[2], 2);
+        state.players[0][2].action = PlayerActionState::Stumbled { ticks_left: 15 };
+        state.tick += 1;
+        update_team_plan(&state, TeamSide::Home);
+        let mem = &state.ai_memory.borrow()[0];
+        assert_eq!(mem.mark_of[2], AI_NONE);
+        assert_eq!(mem.mark_of[3], 2);
     }
 
     #[test]

@@ -1241,6 +1241,8 @@ pub struct MatchState {
     pub(crate) defensive_handoffs: bool,
     #[serde(skip)]
     pub(crate) five_defensive_reads: bool,
+    #[serde(skip)]
+    pub(crate) five_outlets_and_cover: bool,
     pub fixture_id: String,
     pub format: MatchFormat,
     pub rules: RuleSet,
