@@ -2755,7 +2755,7 @@ function buildOffline2026Snapshot(formatName, seed, halfTicks, homeCtrl, awayCtr
 
   return {
     fixture_id: "offline-2026-27",
-    gameplay_version: "0.1.10-5v5",
+    gameplay_version: "0.1.11-5v5",
     seed,
     format: is11
       ? {

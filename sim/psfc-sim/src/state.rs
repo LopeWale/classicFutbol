@@ -1243,6 +1243,11 @@ pub struct MatchState {
     pub(crate) five_defensive_reads: bool,
     #[serde(skip)]
     pub(crate) five_outlets_and_cover: bool,
+    #[serde(skip)]
+    pub(crate) directed_returns: bool,
+    /// Render-only mask of players who moved under jockey constraints this tick.
+    #[serde(skip)]
+    pub jockey_pose: [u16; 2],
     pub fixture_id: String,
     pub format: MatchFormat,
     pub rules: RuleSet,

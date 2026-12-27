@@ -111,7 +111,7 @@ frames check `length >= cornerBase + 2` before accessing the coordinates.
   grounded, 1 GatherFromGround, 2 chained re-dive, 3 ScrambleUp); always 0 for outfielders. Added after
   round 5 (`contact_render_word` in `sim/psfc-wasm/src/lib.rs`); the renderer reads 1 to suspend its
   stalled-dive detector.
-- bit 31: reserved, 0
+- bit 31 carries the jockey stance for the current tick in 5v5 from `0.1.11-5v5`. Earlier versions leave it clear.
 
 The renderer uses `in_contact`/`contact_dir`/`strength` to drive the shoulder lean, shielding arm and head
 turn instead of the current distance-only `jostleWeight`.
@@ -120,7 +120,7 @@ turn instead of the current distance-only `jostleWeight`.
 `docs/body-contact-and-jostling.md`):**
 - Packing: `ContactInfo::pack_word()` / `unpack_word()` (psfc-sim), pushed as `i32` per player in
   `st.players` order (home 0..n, then away 0..n), exactly the bit layout above; bits 29..=30 carry the
-  keeper live-ball branch (see above) and bit 31 is always 0.
+  keeper live-ball branch (see above) and the WASM renderer adds the current jockey mask at bit 31.
 - `contact_strength_permille = clamp(closing / 6 m/s, 0, 1) * 1000` (`CONTACT_FULL_MM_S = 6000`), so the
   sim's 4.8 m/s hard-contact threshold is 800. `closing` = the larger of the start-of-tick velocity
   closing along the contact normal and the centre approach rate over the tick. While the contact persists

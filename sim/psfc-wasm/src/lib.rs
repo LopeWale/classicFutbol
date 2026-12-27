@@ -660,10 +660,11 @@ pub extern "C" fn sim_pack_render_state() -> usize {
             //   decay per tick while the contact persists)
             // - bit `26`: `in_contact`, bit `27`: `other_is_carrier`, bit `28`: `yielded_this_tick`
             // - bits `29..=30`: keeper live-ball branch `PlayerState::gk_recovery.branch` (0 dead-ball,
-            //   1 gather, 2 chained re-dive, 3 scramble; 0 for everyone else), bit `31`: reserved (0)
-            for side_players in &st.players {
-                for p in side_players {
-                    out.push(contact_render_word(p) as i32);
+            //   1 gather, 2 chained re-dive, 3 scramble; 0 for everyone else), bit `31`: jockey stance
+            for (side, side_players) in st.players.iter().enumerate() {
+                for (idx, p) in side_players.iter().enumerate() {
+                    let jockey = u32::from((st.jockey_pose[side] >> idx) & 1);
+                    out.push((contact_render_word(p) | (jockey << 31)) as i32);
                 }
             }
             // Keep the stride constant across restarts and replay frames.
@@ -800,13 +801,14 @@ mod tests {
         // 5v5, both sides human-controlled and auto-piloted by `sim_auto_step`.
         assert_eq!(sim_init_preset(0, 7, 0, 2 * 60 * 60, 0, 0), 1);
         let mut seen = 0;
+        let mut outfield_jockey = false;
         // Every tick of 40 s: the auto-pilot's controlled players move through the virtual
         // user's intent layer (full avoidance) since the parity round, so a contact is rarer at
         // any one sampled instant than it was with a sample per second.
         for _ in 0..40 * 60 {
             sim_auto_step(1);
             let len = sim_pack_render_state();
-            let (pps, words, expect) = SESSION.with(|cell| {
+            let (pps, words, expect, jockey) = SESSION.with(|cell| {
                 let guard = cell.borrow();
                 let st = guard.as_ref().unwrap().sim.state();
                 let expect: Vec<i32> = st
@@ -816,14 +818,25 @@ mod tests {
                     .map(|p| contact_render_word(p) as i32)
                     .collect();
                 let words = PACKED_STATE.with(|b| b.borrow().clone());
-                (st.format.players_per_side, words, expect)
+                (st.format.players_per_side, words, expect, st.jockey_pose)
             });
             assert_eq!(len, words.len());
             assert_eq!(expect.len(), 2 * pps);
             // Header 18 + 10 per player + 7 trailing ball words + cue + elev + contact.
             let contact_end = 18 + 10 * 2 * pps + 7 + 3 * 2 * pps;
             assert_eq!(words.len(), contact_end + 2);
-            assert_eq!(&words[contact_end - 2 * pps..contact_end], &expect[..]);
+            let contacts = &words[contact_end - 2 * pps..contact_end];
+            for (side, team) in contacts.chunks_exact(pps).enumerate() {
+                let mut mask = 0u16;
+                for (idx, &word) in team.iter().enumerate() {
+                    assert_eq!(word & i32::MAX, expect[side * pps + idx]);
+                    if word < 0 {
+                        mask |= 1 << idx;
+                    }
+                }
+                assert_eq!(mask, jockey[side]);
+                outfield_jockey |= mask & !1 != 0;
+            }
             if words[3] != 3 {
                 assert_eq!(&words[contact_end..], &[0, 0]);
             }
@@ -835,5 +848,6 @@ mod tests {
             }
         }
         assert!(seen > 0, "no contact word set in 40 s");
+        assert!(outfield_jockey, "no outfielder jockeyed in 40 s");
     }
 }
